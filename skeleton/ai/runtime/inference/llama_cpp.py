@@ -37,7 +37,7 @@ from skeleton.skills.tool_contract import (
 )
 
 from .kv_placement import observe_native_kv_placement
-from .lease_custody import gguf_child_fd_scope
+from .lease_custody import gguf_child_fd_scope, gguf_child_pass_fds
 from .process_group_custody import observe_worker_exit, terminate_owned_process_group
 from .local import (
     LocalInferenceCancelled,
@@ -322,6 +322,7 @@ class LlamaCppConfig:
     # Optional integrity inventory for files adjacent to the executable. This
     # does not attest system libraries or the dynamic loader's complete closure.
     runtime_libraries: tuple[tuple[str, str], ...] = ()
+    model_shard_sha256: tuple[str, ...] = ()
     # Opt-in single-model speculation. None preserves the historical profile.
     speculation_runtime_sha256: str | None = None
     speculation_ngram: int = 0

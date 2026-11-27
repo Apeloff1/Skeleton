@@ -3408,6 +3408,52 @@ class ProviderRegistry:
         self._failover_adapter: FailoverProviderAdapter | None = None
 
     @classmethod
+    def from_trusted_local_adapter(
+        cls, adapter: Any, *, admission_runtime: AdmissionRuntime | None = None,
+        timeout_seconds: float = 45.0,
+    ) -> ProviderRegistry:
+        """Register the exact activated owner supplied by trusted startup.
+
+        No model is loaded here. Only an exact guarded native adapter with its
+        own active Mongo barrier can enter this path; requests and environment
+        values cannot select a Python factory or replace its backend.
+        """
+        from skeleton.ai.runtime.inference.local import LocalModelAdapter
+        from skeleton.ai.runtime.inference.native_transformer import NativeTransformerModel
+        from skeleton.ai.runtime.inference.resident_guarded_gguf import ResidentGuardedGGUF
+        from skeleton.ai.runtime.inference.compose_activation import MongoGuardedActivation, ActivationPhase
+        from skeleton.ai.runtime.inference.guarded_service import CanonicalGuardedLocalService
+        try:
+            if (type(adapter) is not LocalModelAdapter or adapter.provider_id != "local"
+                    or adapter.require_guarded_inference is not True
+                    or adapter.engine.require_guarded_context is not True):
+                raise ValueError("exact protected local adapter required")
+            backend=adapter.engine.model
+            service=adapter.guarded_service
+            if (type(backend) not in (NativeTransformerModel,ResidentGuardedGGUF)
+                    or type(service) is not CanonicalGuardedLocalService
+                    or service.guard.engine is not adapter.engine):
+                raise ValueError("exact protected native owner required")
+            gate=service.activation_gate
+            if (type(gate) is not MongoGuardedActivation or gate._backend is not backend
+                    or gate.phase is not ActivationPhase.ACTIVE):
+                raise ValueError("same active canonical Mongo barrier required")
+            if (type(timeout_seconds) not in (int,float) or not math.isfinite(timeout_seconds)
+                    or not 1<=timeout_seconds<=86400):
+                raise ValueError("bounded local timeout required")
+            backend.assert_identity()
+            service.guard._attest_tokenizer_identity()
+            from skeleton.ai.jeeves_local_policy import is_local_only
+            if is_local_only() and adapter.model!="jeeves":
+                raise ValueError("exact local Jeeves identity required")
+        except (AttributeError,TypeError,ValueError,RuntimeError) as exc:
+            raise _LocalGuardUnavailable("trusted native activation is unavailable",
+                readiness_code="local_guard_unavailable") from exc
+        return cls([_GovernedLocalAdapter(adapter,
+            admission_runtime=admission_runtime or AdmissionRuntime(),
+            timeout_seconds=float(timeout_seconds))],active="local")
+
+    @classmethod
     def from_env(
         cls,
         *,
@@ -3415,12 +3461,14 @@ class ProviderRegistry:
         retain_unavailable: bool = False,
         guarded_components: Any | None = None,
         require_guarded_local: bool | None = None,
+        trusted_local_adapter: Any | None = None,
     ) -> ProviderRegistry:
         try:
             return cls._from_env(
                 admission_runtime=admission_runtime,
                 guarded_components=guarded_components,
                 require_guarded_local=require_guarded_local,
+                trusted_local_adapter=trusted_local_adapter,
             )
         except ProviderUnavailableError as exc:
             if not retain_unavailable or os.getenv("AI_PROVIDER", "openai").strip().lower() != "local":
@@ -3458,6 +3506,7 @@ class ProviderRegistry:
         admission_runtime: AdmissionRuntime | None = None,
         guarded_components: Any | None = None,
         require_guarded_local: bool | None = None,
+        trusted_local_adapter: Any | None = None,
     ) -> ProviderRegistry:
         # Jeeves primary chat is a pinned, local, TEXT-generation model.
         # Reject a hosted active provider before constructing any SDK/client.
@@ -3498,15 +3547,18 @@ class ProviderRegistry:
             )
         guarded_required = (
             jeeves_local_only
+            or (active == "local" and not development_legacy)
             or raw_guard in {"1", "true"}
             or require_guarded_local is True
             or guarded_components is not None
+            or trusted_local_adapter is not None
         )
         if guarded_required and active != "local":
             raise ProviderUnavailableError("guarded local dependencies require AI_PROVIDER=local")
         if guarded_required:
             from skeleton.ai.runtime.inference.guarded_composition import ProtectedLocalComponents
-            if not isinstance(guarded_components, ProtectedLocalComponents):
+            if (trusted_local_adapter is None
+                    and not isinstance(guarded_components, ProtectedLocalComponents)):
                 raise _LocalGuardUnavailable(
                     "guard-required local startup lacks trusted dependencies",
                     readiness_code="local_guard_unavailable",
@@ -3538,6 +3590,14 @@ class ProviderRegistry:
                 )
             if verification_model:
                 raise ProviderUnavailableError("local provider mode forbids semantic verifier configuration")
+            if trusted_local_adapter is not None:
+                if require_guarded_local is False or raw_guard in {"0", "false"}:
+                    raise _LocalGuardUnavailable("trusted local activation cannot disable its guard",
+                        readiness_code="local_guard_configuration_invalid")
+                return cls.from_trusted_local_adapter(
+                    trusted_local_adapter, admission_runtime=admission_runtime,
+                    timeout_seconds=timeout,
+                )
             model_path = os.getenv("AI_LOCAL_MODEL_PATH", "").strip()
             deployment_path = os.getenv("AI_LOCAL_DEPLOYMENT_PATH", "").strip()
             if sum(bool(value) for value in (model_path, deployment_path, catalog_path)) != 1:
@@ -3551,8 +3611,6 @@ class ProviderRegistry:
             local_admission = admission_runtime or AdmissionRuntime()
 
             def guarded(adapter: ProviderAdapter) -> ProviderAdapter:
-                if not guarded_required:
-                    return adapter
                 return _GovernedLocalAdapter(
                     adapter, admission_runtime=local_admission, timeout_seconds=timeout
                 )
