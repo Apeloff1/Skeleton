@@ -4183,5 +4183,102 @@
     "effects": "read-only source audit; no storage admission, source mutation, transfer application, model call, provider, native engine execution, new collection or physical store",
     "failure": "deny unauthenticated or foreign ownership, malformed or out-of-bounds proposals, stale source interpretation and divergent independent replay; never replace strict protocol validation with a stub",
     "qualification": "source_reference_only true, native_engine_executed false, transport_actions_applied false and release_certified false; source connectivity is not a native Godot journey or competitive-quality qualification"
+  },
+  "guarded_local_stack_v2_2026_11_27": {
+    "contract": "machine/ai_app_construction.json#guarded_local_stack_v2_2026_11_27",
+    "status": "construction-in-progress",
+    "activation_authorized_by_declaration": false,
+    "local_only": true,
+    "existing_planes": [
+      "model-provider",
+      "prompt-context",
+      "memory",
+      "retrieval",
+      "data-persistence",
+      "security-safety",
+      "application-api",
+      "engine-api",
+      "operator-control",
+      "deployment-release"
+    ],
+    "source_custody": {
+      "contract": "Closed deployment-owned binding declares replica-set/deployment identity, conversation database, memory database, epoch database and fixed collections; distinct source databases are allowed on one attested deployment and must never silently merge or relocate.",
+      "in_process": "All participating local source owners share the exact epoch object. Source collections themselves require majority+journal acknowledgement before STABLE publication.",
+      "cross_process": "Different clients/processes prove the same physical epoch witness and explicit source bindings. Authenticated Mongo challenge/response records carry Ed25519-signed live writer custody, exact nonce, scope, deployment generation, release/protocol inventory and namespace binding. No engine import of application code or reverse application HTTP dependency is required.",
+      "collections": [
+        "canonical_source_epochs",
+        "canonical_source_writer_sessions",
+        "canonical_source_custody_challenges",
+        "canonical_source_custody_responses",
+        "canonical_source_migrations"
+      ],
+      "epoch_required": "Protected owners cannot revert to unfenced mutation by clearing/replacing their epoch. Every admitted source mutation and recovery path is inventoried. Projection delivery bookkeeping is explicitly derived.",
+      "administrative_boundary": "Cold freeze/thaw/restore/eviction cannot mutate protected canonical collections, including force/admin callers. Only the audited source migration/reconciliation owner may act under explicit maintenance custody.",
+      "new_actor": "Explicit authenticated onboarding, not source reads, may create an initial epoch only for an admitted new identity after deployment migration, with no pre-existing canonical data and no existing/malformed/writing epoch; concurrency remains create-only.",
+      "migration": "Fresh isolated namespaces require proven new deployment custody. Upgrades preserve all source databases/data, inventory actual scopes, require backup/restore references and verifiable old-process/credential/session retirement, initialize absent epochs create-only and quarantine uncertain records. No caller quiescent boolean, heartbeat-only proof, automatic WRITING reset, merge or lease takeover.",
+      "revocation_delivery": "Review, generation and final delivery bind current actor epoch, source versions, principal/role/primary generation and custody. An atomic delivery authorization boundary must define ordering against acknowledged revocation; a pair of read windows alone does not claim atomic delivery custody."
+    },
+    "review_v2": {
+      "operations": [
+        "POST /v2/review",
+        "POST /v2/attest"
+      ],
+      "envelope": [
+        "schema",
+        "stage",
+        "nonce",
+        "issued_at",
+        "expires_at",
+        "generation_id",
+        "request_id",
+        "trusted_scope",
+        "policy_version",
+        "policy_sha256",
+        "ordered_roles_and_text",
+        "role_merkle_root",
+        "source_snapshot_version",
+        "source_epoch",
+        "request_sha256",
+        "model_artifact_pins",
+        "runtime_artifact_pins",
+        "tokenizer_profile_pins",
+        "execution_session_custody",
+        "delivery_contract_sha256",
+        "exact_postflight_output_and_sha256",
+        "binding_sha256"
+      ],
+      "verdict": "Closed canonical Ed25519-signed nonce/stage/binding/policy/authority/domain verdict with bounded reason code. Preflight cannot substitute for postflight; protected v2 refuses v1 downgrade.",
+      "transport": "Local-only authenticated TLS/mTLS, validating trust roots, no redirects/proxy credential leakage/compressed or unbounded response; exact challenge parsing is not a generic signing oracle.",
+      "limits": {
+        "request_bytes": 1048576,
+        "verdict_bytes": 8192,
+        "challenge_bytes": 4096,
+        "maximum_roles": 256,
+        "maximum_concurrency": 1,
+        "maximum_queue": 8,
+        "review_deadline_seconds": 30
+      },
+      "evaluator": "Real pinned local evaluator/model and independently versioned policy, explicit positive/negative checks, uncertainty/invalid result denies. No approve-all, generated self-verdict or signing fixture as final acceptance.",
+      "custody": "Private signing/TLS keys only in reviewer role, public anchor and client identity in consumer roles; observe OS/container/filesystem separation. Local cryptographic/process separation is not a claim of independent organizational administration.",
+      "release": "Revalidate binding, scope, snapshot, epoch, reviewer identity/policy, backend session and activation after awaited postflight before releasing any answer."
+    },
+    "native_backend_contract": {
+      "exact_backends": [
+        "NativeTransformerModel",
+        "ResidentGuardedGGUF"
+      ],
+      "cpu_profile": "Explicit single-slot CPU/no-spill/no-affinity resident mode; GPU modes still require their real observed offload evidence. No fake GPU status or generic tokenizer.",
+      "provenance": "Operator-pinned deterministic model/server/library/rendering/tokenizer artifact identities are separate from fresh process/session custody. One private child performs actual tokenize/detokenize and generation with exact prepared native token IDs.",
+      "registry": "Trusted assembly installs the SAME attested guarded backend into the existing ProviderRegistry before protected execution/recovery; no second CLI backend, remote provider or unguarded fallback.",
+      "profiles": "Use existing explicitly selected licensed chat/coding acquisition profiles. Server executable is admitted only from the same verified pinned runtime release, with its own declared digest before use. New semantic embedding artifacts require their own pinned local provenance.",
+      "resource_rule": "Measured CPU/memory/storage budgets, bounded cancellation and physical child drainage; a logical timeout never releases still-occupied native/reviewer capacity."
+    },
+    "full_retrieval_contract": {
+      "client": "Pinned chromadb-client HTTP transport through existing RAG owners; no in-process MockChromaClient, local Client or silent TFIDF fallback in full guarded mode.",
+      "embedding": "Existing model-provider/memory boundary owns explicit pinned local semantic embeddings. Backend thin clients delegate to the engine; Chroma never downloads an implicit model. Vector dimensions/model identity/query/index scope are checked.",
+      "storage": "Mount actual /data. Before upgrade preserve live-container data and legacy volume separately; restore a verified selected source create-only, never merge/overwrite ambiguously.",
+      "authority": "Canonical Mongo remains source of truth; Chroma/index/outbox delivery are rebuildable projections. Query hits must still pass current tenant/namespace/record lifecycle checks.",
+      "ready": "Full local mode requires observed remote heartbeat/version, actual persist/query/restart/rebuild and semantic embedding acceptance; empty mocks or container ping do not qualify retrieval."
+    }
   }
 }
