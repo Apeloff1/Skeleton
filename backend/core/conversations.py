@@ -40,7 +40,7 @@ from skeleton.contracts.conversation import (
     ConversationThread,
     ConversationThreadState,
 )
-from skeleton.persistence.mongo_source_epoch import fence_conversation_write
+from skeleton.persistence.mongo_source_epoch import RequiredSourceEpochOwner, durable_source_database, fence_conversation_write
 from skeleton.persistence.conversation_repository import (
     ConversationConflict,
     ConversationNotFound,
@@ -202,7 +202,7 @@ def _message_from_doc(doc: dict[str, Any]) -> ConversationMessage:
     )
 
 
-class MongoConversationAuthority:
+class MongoConversationAuthority(RequiredSourceEpochOwner):
     """Server-authoritative conversation repository for product runtime."""
 
     def __init__(
@@ -219,6 +219,7 @@ class MongoConversationAuthority:
         memento_witness: Any | None = None,
         canonical_source_epoch: Any | None = None,
     ) -> None:
+        database = durable_source_database(database, canonical_source_epoch, source="conversation")
         self.database = database
         if callable(getattr(database, "with_options", None)):
             database = database.with_options(codec_options=CodecOptions(tz_aware=True, tzinfo=timezone.utc))
@@ -234,6 +235,8 @@ class MongoConversationAuthority:
         # Optional separately administered rollback/tombstone witness for encrypted archives.
         self.memento_witness = memento_witness
         self.canonical_source_epoch = canonical_source_epoch
+        if getattr(canonical_source_epoch, "source_binding", None) is not None:
+            self.require_source_epoch(canonical_source_epoch)
         # Installed only through the trusted application lifespan.
         self.dragon_projection = None
         self.dragon_projection_outcomes = {"written": 0, "skipped": 0, "degraded": 0}

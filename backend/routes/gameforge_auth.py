@@ -8,6 +8,7 @@ exist only when explicitly configured.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
@@ -281,8 +282,7 @@ def require_role(min_role: Role):
     return dep
 
 
-@router.post("/register", response_model=TokenOut)
-def register(body: RegisterIn):
+def _register_account(body: RegisterIn):
     seed_admin()
     users = _users()
     if users.find_one({"email": body.email.lower()}):
@@ -297,14 +297,28 @@ def register(body: RegisterIn):
             "created_at": datetime.now(timezone.utc),
         }
     )
-    return {
-        "access_token": create_access_token(sub=body.email.lower(), role="viewer"),
-        "role": "viewer",
-    }
+    return users.find_one({"email": body.email.lower()}, {"_id": 0, "password_hash": 0})
 
 
-@router.post("/login", response_model=TokenOut)
-def login(body: LoginIn):
+async def _onboard_guarded_principal(principal: dict) -> None:
+    from core.guarded_sources import provision_authenticated_actor
+    from skeleton.persistence.mongo_source_epoch import MongoSourceEpochError
+    try:
+        # Motor and writer ContextVars remain on this request's event loop.
+        await provision_authenticated_actor(principal)
+    except MongoSourceEpochError:
+        raise HTTPException(status_code=503, detail={"code": "source_onboarding_unavailable",
+            "message": "Protected source onboarding is unavailable. Your account is retained; retry sign in after setup."}) from None
+
+
+@router.post("/register", response_model=TokenOut)
+async def register(body: RegisterIn):
+    principal = await asyncio.to_thread(_register_account, body)
+    await _onboard_guarded_principal(principal)
+    return {"access_token": create_access_token(sub=principal["email"], role=principal["role"]), "role": principal["role"]}
+
+
+def _authenticate_account(body: LoginIn):
     seed_admin()
     user = _users().find_one(
         {"email": body.email.lower(), "disabled": {"$ne": True}}
@@ -314,10 +328,14 @@ def login(body: LoginIn):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    return {
-        "access_token": create_access_token(sub=user["email"], role=user["role"]),
-        "role": user["role"],
-    }
+    return {key: value for key, value in user.items() if key not in ("_id", "password_hash")}
+
+
+@router.post("/login", response_model=TokenOut)
+async def login(body: LoginIn):
+    principal = await asyncio.to_thread(_authenticate_account, body)
+    await _onboard_guarded_principal(principal)
+    return {"access_token": create_access_token(sub=principal["email"], role=principal["role"]), "role": principal["role"]}
 
 
 @router.get("/me")
@@ -400,6 +418,11 @@ async def google_session(body: SessionIn):
             }
         )
 
+    # The externally validated account follows the same explicit source
+    # onboarding gate before a usable session is persisted or returned.
+    principal = await asyncio.to_thread(lambda: _users().find_one(
+        {"email": email, "disabled": {"$ne": True}}, {"_id": 0, "password_hash": 0}))
+    await _onboard_guarded_principal(principal)
     now = datetime.now(timezone.utc)
     _sessions().update_one(
         _session_lookup(session_token),

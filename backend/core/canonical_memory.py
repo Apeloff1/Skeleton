@@ -24,11 +24,12 @@ class CanonicalMemoryUnavailable(RuntimeError):
 def build_canonical_memory_authority(
     database: Any,
     engine_client: EngineClient | None,
+    *, canonical_source_epoch=None,
 ) -> tuple[
     MongoMemoryRepository,
     AsyncGovernedMemoryWriter | None,
 ]:
-    repository = MongoMemoryRepository(database)
+    repository = MongoMemoryRepository(database, canonical_source_epoch=canonical_source_epoch)
     writer = (
         None
         if engine_client is None

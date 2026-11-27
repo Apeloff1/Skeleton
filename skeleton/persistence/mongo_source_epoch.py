@@ -63,6 +63,7 @@ class MongoCanonicalSourceEpoch:
     def __init__(
         self, database: Any, *, revocation_authorizer: Any | None = None,
         migration_authorizer: Any | None = None,
+        onboarding_authorizer: Any | None = None, source_binding: Any | None = None,
     ) -> None:
         # A memory-only dummy/independently created collection is NOT accepted
         # as the production epoch witness.
@@ -75,7 +76,7 @@ class MongoCanonicalSourceEpoch:
             collection = database.get_collection(
                 "canonical_source_epochs",
                 read_concern=ReadConcern("majority"),
-                write_concern=WriteConcern(w="majority", wtimeout=10000),
+                write_concern=WriteConcern(w="majority", j=True, wtimeout=10000),
                 read_preference=ReadPreference.PRIMARY,
             )
             reader = database.get_collection(
@@ -93,6 +94,13 @@ class MongoCanonicalSourceEpoch:
         # Retain the exact database object for fail-closed composition identity.
         # Same-named collections on distinct clients are not the same witness.
         self._database = database
+        if source_binding is not None:
+            from .source_writer_custody import SourceDeploymentBinding
+            if (type(source_binding) is not SourceDeploymentBinding
+                    or database.name != source_binding.epoch_database):
+                raise MongoSourceEpochError("declared source epoch database required")
+        self._source_binding = source_binding
+        self._onboarding_authorizer = onboarding_authorizer
         # Only the trusted application root may inject operator authorization.
         # No environment flag or request field can enable revocation.
         self._revocation_authorizer = revocation_authorizer
@@ -104,6 +112,21 @@ class MongoCanonicalSourceEpoch:
         self._active: ContextVar[_BoundWriter | None] = ContextVar(
             "skeleton.canonical_source_writer", default=None,
         )
+
+    @property
+    def source_binding(self):
+        return self._source_binding
+
+    def _binding_filter(self) -> dict:
+        binding = self.source_binding
+        return {} if binding is None else {
+            "source_binding_sha256": binding.digest,
+            "source_writer_protocol": binding.protocol_version,
+        }
+
+    def _matches_binding(self, document: dict) -> bool:
+        return all(type(document.get(key)) is str and document[key] == value
+                   for key, value in self._binding_filter().items())
 
     @staticmethod
     async def _bounded_mutation(operation: Any) -> Any:
@@ -144,13 +167,13 @@ class MongoCanonicalSourceEpoch:
             async with asyncio.timeout(_EPOCH_READ_DEADLINE_SECONDS):
                 doc = await self._reader.find_one({
                     "_id": self._key(tenant_id, actor_id),
-                    "tenant_id": tenant_id, "actor_id": actor_id,
+                    "tenant_id": tenant_id, "actor_id": actor_id, **self._binding_filter(),
                 }, max_time_ms=_EPOCH_READ_MAX_TIME_MS)
         except MongoSourceEpochError:
             raise
         except Exception as exc:
             raise MongoSourceEpochError("linearizable source epoch read unavailable") from exc
-        if (type(doc) is not dict or type(doc.get("_id")) is not str
+        if (type(doc) is not dict or not self._matches_binding(doc) or type(doc.get("_id")) is not str
                 or doc["_id"] != self._key(tenant_id, actor_id)
                 or type(doc.get("tenant_id")) is not str
                 or doc["tenant_id"] != tenant_id
@@ -165,7 +188,19 @@ class MongoCanonicalSourceEpoch:
         return int(doc["epoch"])
 
     async def provision_migration_epoch(self, *, tenant_id: str, actor_id: str) -> None:
-        """ONLY for an operator-controlled quiescent migration; never on reads."""
+        """ONLY for an operator-controlled migration; never on source reads."""
+        await self._provision_epoch(tenant_id=tenant_id, actor_id=actor_id,
+            authorizer=self._migration_authorizer,
+            purpose="quiescent-initial-epoch-v2" if self.source_binding else "quiescent-initial-epoch-v1")
+
+    async def provision_authenticated_actor(self, *, tenant_id: str, actor_id: str) -> None:
+        """Trusted authenticated onboarding owner only; no automatic read repair."""
+        if self.source_binding is None:
+            raise MongoSourceEpochError("bound authenticated onboarding required")
+        await self._provision_epoch(tenant_id=tenant_id, actor_id=actor_id,
+            authorizer=self._onboarding_authorizer, purpose="authenticated-new-actor-v2")
+
+    async def _provision_epoch(self, *, tenant_id: str, actor_id: str, authorizer, purpose: str) -> None:
         key = self._key(tenant_id, actor_id)
         # Never create an apparently stable source epoch on standalone Mongo.
         # This is a read-only capability probe, NOT replica-set migration.
@@ -184,7 +219,9 @@ class MongoCanonicalSourceEpoch:
                 or any(ord(ch) < 33 or ord(ch) > 126 for ch in hello["setName"])
                 or hello.get("isWritablePrimary") is not True):
             raise MongoSourceEpochError("replica-set primary required for epoch migration")
-        authorizer = getattr(self, "_migration_authorizer", None)
+        if self.source_binding is not None:
+            from .source_writer_custody import verify_authenticated_source_database
+            await verify_authenticated_source_database(database, self.source_binding)
         database_name = getattr(getattr(self, "_database", None), "name", None)
         if (not callable(authorizer) or type(database_name) is not str
                 or not database_name):
@@ -194,7 +231,7 @@ class MongoCanonicalSourceEpoch:
                 approved = await authorizer(
                     tenant_id=tenant_id, actor_id=actor_id,
                     database_name=database_name,
-                    purpose="quiescent-initial-epoch-v1",
+                    purpose=purpose,
                 )
         except Exception:
             raise MongoSourceEpochError("operator migration authorization unavailable") from None
@@ -203,7 +240,7 @@ class MongoCanonicalSourceEpoch:
         try:
             await self._bounded_mutation(self._collection.insert_one({
                 "_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
-                "phase": "stable", "epoch": 2, "writer_token": None,
+                "phase": "stable", "epoch": 2, "writer_token": None, **self._binding_filter(),
             }))
         except Exception as exc:
             raise MongoSourceEpochError(
@@ -251,7 +288,7 @@ class MongoCanonicalSourceEpoch:
                 {
                     "_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
                     "phase": "stable", "writer_token": None,
-                    "epoch": expected_epoch,
+                    "epoch": expected_epoch, **self._binding_filter(),
                 },
                 {
                     "$inc": {"epoch": 1},
@@ -263,7 +300,7 @@ class MongoCanonicalSourceEpoch:
             # A timed-out majority write may have committed. Never retry
             # blindly or reset the epoch; operator must read/reconcile.
             raise MongoSourceEpochError("actor revocation outcome uncertain") from None
-        if (type(result) is not dict
+        if (type(result) is not dict or not self._matches_binding(result)
                 or type(result.get("_id")) is not str or result["_id"] != key
                 or type(result.get("tenant_id")) is not str
                 or result["tenant_id"] != tenant_id
@@ -333,14 +370,14 @@ class MongoCanonicalSourceEpoch:
             acquired = await self._bounded_mutation(self._collection.find_one_and_update(
                 {"_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
                  "phase": "stable", "writer_token": None,
-                 "epoch": {"$gte": 2, "$lt": (1 << 63) - 2}},
+                 "epoch": {"$gte": 2, "$lt": (1 << 63) - 2}, **self._binding_filter()},
                 {"$inc": {"epoch": 1},
                  "$set": {"phase": "writing", "writer_token": token}},
                 return_document=ReturnDocument.AFTER,
             ))
         except Exception as exc:
             raise MongoSourceEpochError("canonical writer admission unavailable") from exc
-        if (type(acquired) is not dict or type(acquired.get("_id")) is not str
+        if (type(acquired) is not dict or not self._matches_binding(acquired) or type(acquired.get("_id")) is not str
                 or acquired["_id"] != key
                 or type(acquired.get("tenant_id")) is not str
                 or acquired["tenant_id"] != tenant_id
@@ -366,7 +403,7 @@ class MongoCanonicalSourceEpoch:
                 closed = await self._bounded_mutation(self._collection.find_one_and_update(
                     {"_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
                      "phase": "writing", "writer_token": token,
-                     "epoch": acquired["epoch"]},
+                     "epoch": acquired["epoch"], **self._binding_filter()},
                     {"$inc": {"epoch": 1},
                      "$set": {"phase": "stable", "writer_token": None}},
                     return_document=ReturnDocument.AFTER,
@@ -375,7 +412,7 @@ class MongoCanonicalSourceEpoch:
                 raise MongoSourceEpochError(
                     "canonical writer completion unavailable; epoch remains quarantined"
                 ) from exc
-            if (type(closed) is not dict or type(closed.get("_id")) is not str
+            if (type(closed) is not dict or not self._matches_binding(closed) or type(closed.get("_id")) is not str
                     or closed["_id"] != key
                     or type(closed.get("tenant_id")) is not str
                     or closed["tenant_id"] != tenant_id
@@ -393,6 +430,43 @@ class MongoCanonicalSourceEpoch:
             # released on the basis of an in-process exception handler.
             self._active.reset(scope)
 
+
+
+def durable_source_database(database, epoch, *, source: str):
+    """Explicitly bound source handles retain their DB; only concerns change."""
+    if epoch is None or getattr(epoch, "source_binding", None) is None:
+        return database
+    if type(epoch) is not MongoCanonicalSourceEpoch or source not in ("conversation", "memory"):
+        raise MongoSourceEpochError("bound canonical source epoch required")
+    expected = getattr(epoch.source_binding, source + "_database")
+    if database.name != expected or database.client is not epoch._database.client:
+        raise MongoSourceEpochError("source deployment database mismatch")
+    from pymongo.read_concern import ReadConcern
+    from pymongo.read_preferences import ReadPreference
+    from pymongo.write_concern import WriteConcern
+    return database.with_options(read_concern=ReadConcern("majority"), read_preference=ReadPreference.PRIMARY,
+        write_concern=WriteConcern(w="majority", j=True, wtimeout=10000))
+
+
+class RequiredSourceEpochOwner:
+    """Once protected, an owner cannot clear or replace its required epoch."""
+
+    @property
+    def canonical_source_epoch(self):
+        return getattr(self, "_canonical_source_epoch", None)
+
+    @canonical_source_epoch.setter
+    def canonical_source_epoch(self, value):
+        current = getattr(self, "_canonical_source_epoch", None)
+        if getattr(self, "_source_epoch_required", False) and value is not current:
+            raise MongoSourceEpochError("required canonical source epoch is immutable")
+        self._canonical_source_epoch = value
+
+    def require_source_epoch(self, epoch: MongoCanonicalSourceEpoch) -> None:
+        if type(epoch) is not MongoCanonicalSourceEpoch or epoch.source_binding is None:
+            raise MongoSourceEpochError("bound required source epoch expected")
+        self.canonical_source_epoch = epoch
+        self._source_epoch_required = True
 
 
 def fence_conversation_write(method):
