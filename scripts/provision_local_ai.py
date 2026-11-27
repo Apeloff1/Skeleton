@@ -56,6 +56,8 @@ RUNTIME = {
     "license": "MIT",
 }
 EXECUTABLE_SHA256 = "7119bef261611b26f326f7c4da4dc3fdeb7bb28e2faf1ec392bda7b21215ef52"
+SERVER_SHA256 = "5faf410bbbc00a1b94b09ee01623699f255365628dfa73b1ee552d9e52a2231d"
+SERVER_BYTES = 17_864
 SCHEMA = "skeleton.application.local_model_provisioning_receipt.v1"
 MAX_EXTRACTED = 128 * 1024 * 1024
 TARGET = "linux-x86_64-glibc"
@@ -256,7 +258,12 @@ def _acquire(destination: Path, recipe: dict, source: Path | None, *, download: 
     _verify(destination, recipe)
 
 
-def _runtime_files(archive: Path, target: Path) -> list[dict]:
+def _server_record() -> dict:
+    return {"path": "runtime/llama-server", "bytes": SERVER_BYTES,
+            "sha256": SERVER_SHA256, "runtime_archive_sha256": RUNTIME["sha256"]}
+
+
+def _runtime_files(archive: Path, target: Path, *, include_server: bool = False) -> list[dict]:
     """Resolve bounded archive aliases into regular files; never extract links."""
     target.mkdir(mode=0o755)
     target.chmod(0o755)
@@ -282,12 +289,15 @@ def _runtime_files(archive: Path, target: Path) -> list[dict]:
             for name in members
             if len(PurePosixPath(name).parts) == 2
             and (
-                PurePosixPath(name).name in {"llama-completion", "LICENSE"}
+                PurePosixPath(name).name in ({"llama-completion", "LICENSE", "llama-server"}
+                                           if include_server else {"llama-completion", "LICENSE"})
                 or (PurePosixPath(name).name.startswith("lib") and ".so" in PurePosixPath(name).name)
             )
         ]
         if not {"llama-b11429/llama-completion", "llama-b11429/LICENSE"}.issubset(selected):
             raise ValueError("Runtime archive is missing its executable or license.")
+        if include_server and "llama-b11429/llama-server" not in selected:
+            raise ValueError("Runtime archive is missing its pinned server executable.")
         records, total = [], 0
         for name in sorted(selected):
             member, visited = members[name], set()
@@ -318,11 +328,14 @@ def _runtime_files(archive: Path, target: Path) -> list[dict]:
             records.append({"path": "runtime/" + output.name, "bytes": member.size, "sha256": _sha(output)})
     if _sha(target / "llama-completion") != EXECUTABLE_SHA256:
         raise ValueError("Runtime executable does not match its pinned digest.")
+    if include_server:
+        _verify(target / "llama-server", _server_record())
     return records
 
 
 def _existing(
     target: Path, *, threads: int, context_size: int = 8192, profile: str = DEFAULT_PROFILE,
+    include_server: bool = False,
 ) -> dict:
     from skeleton.ai.runtime.inference.deployment import LocalModelDeployment
 
@@ -345,6 +358,8 @@ def _existing(
         raise ValueError("Existing provisioning recipe differs.")
     if receipt.get("runtime_platform") != TARGET:
         raise ValueError("Existing target runtime differs.")
+    if receipt.get("resident_server") != (_server_record() if include_server else None):
+        raise ValueError("Existing server selection differs; choose a new directory.")
     records = receipt.get("files")
     if not isinstance(records, list) or not 4 <= len(records) <= 512:
         raise ValueError("Existing provisioning file list is invalid.")
@@ -369,11 +384,15 @@ def _existing(
             raise ValueError("Provisioning path contains a symlink.")
         _verify(path, record)
     required = {recipe["filename"], "runtime/llama-completion", "runtime/LICENSE", "deployment.json"}
+    if include_server:
+        required.add("runtime/llama-server")
     if not required.issubset(paths):
         raise ValueError("Provisioning receipt omits a required artifact.")
     _verify(target / recipe["filename"], recipe)
     if _sha(target / "runtime/llama-completion") != EXECUTABLE_SHA256:
         raise ValueError("Existing runtime executable identity differs.")
+    if include_server:
+        _verify(target / "runtime/llama-server", _server_record())
     deployment = LocalModelDeployment.load(target / "deployment.json")
     if deployment.manifest_digest != receipt.get("deployment_digest"):
         raise ValueError("Existing deployment identity differs.")
@@ -393,7 +412,7 @@ def _existing(
     return receipt
 
 
-def _runtime_source(source: Path) -> tuple[Path, dict]:
+def _runtime_source(source: Path, *, include_server: bool = False) -> tuple[Path, dict]:
     """Verify an existing complete pinned installation without retargeting it."""
     source = source.expanduser().absolute()
     if source.resolve() != source or not source.is_dir() or source.is_symlink():
@@ -413,11 +432,14 @@ def _runtime_source(source: Path) -> tuple[Path, dict]:
         raise ValueError("Runtime reuse deployment configuration must be an object.")
     config = manifest["config"]
     receipt = _existing(source, threads=config.get("threads"),
-                        context_size=config.get("context_size"), profile=profile)
+                        context_size=config.get("context_size"), profile=profile,
+                        include_server="resident_server" in receipt)
+    if include_server and receipt.get("resident_server") != _server_record():
+        raise ValueError("Runtime reuse source lacks the selected pinned server.")
     return source, receipt
 
 
-def _reuse_runtime(source: Path, receipt: dict, target: Path) -> list[dict]:
+def _reuse_runtime(source: Path, receipt: dict, target: Path, *, include_server: bool = False) -> list[dict]:
     target.mkdir(mode=0o755)
     # Provisioning commonly runs under a private umask. Only this newly claimed
     # artifact subdirectory must remain traversable by the nonroot engine UID.
@@ -428,8 +450,10 @@ def _reuse_runtime(source: Path, receipt: dict, target: Path) -> list[dict]:
         if not path.parts or path.parts[0] != "runtime":
             continue
         name = path.name
+        if name == "llama-server" and not include_server:
+            continue
         if (len(path.parts) != 2 or not 0 < record["bytes"] <= 32 * 1024 * 1024
-            or not (name in {"llama-completion", "LICENSE"} or (name.startswith("lib") and ".so" in name))):
+            or not (name in {"llama-completion", "llama-server", "LICENSE"} or (name.startswith("lib") and ".so" in name))):
             raise ValueError("Runtime reuse source contains an unsupported member.")
         total += record["bytes"]
         if total > MAX_EXTRACTED:
@@ -442,6 +466,8 @@ def _reuse_runtime(source: Path, receipt: dict, target: Path) -> list[dict]:
         raise ValueError("Runtime reuse source omits its executable or license.")
     if _sha(target / "llama-completion") != EXECUTABLE_SHA256:
         raise ValueError("Reused runtime executable identity differs.")
+    if include_server:
+        _verify(target / "llama-server", _server_record())
     return records
 
 
@@ -480,6 +506,9 @@ def provision(args) -> dict:
         raise ValueError("Context size must be 4096, 8192, 12288 or 16384 tokens.")
     profile = getattr(args, "profile", DEFAULT_PROFILE)
     recipe = _model_recipe(profile)
+    include_server = getattr(args, "include_server", False)
+    if type(include_server) is not bool:
+        raise ValueError("Server selection must be explicit boolean.")
     runtime_from = getattr(args, "runtime_from", None)
     if runtime_from is not None and args.runtime_archive is not None:
         raise ValueError("Choose an existing runtime archive or a complete runtime source, not both.")
@@ -490,7 +519,8 @@ def provision(args) -> dict:
         if target.is_symlink() or not target.is_dir() or target.resolve() != target:
             raise ValueError("Destination must be a nonsymlink artifact directory.")
         if any(target.iterdir()):
-            receipt = _existing(target, threads=args.threads, context_size=context_size, profile=profile)
+            receipt = _existing(target, threads=args.threads, context_size=context_size, profile=profile,
+                                include_server=include_server)
             return {
                 "status": "verified_existing",
                 "receipt_digest": receipt["receipt_digest"],
@@ -534,7 +564,7 @@ def provision(args) -> dict:
     required_space = 2 * 1024**3 + recipe["bytes"] + RUNTIME["bytes"] + MAX_EXTRACTED
     if shutil.disk_usage(target.parent).free < required_space:
         raise ValueError("Provisioning must retain two GiB free after the bounded model/runtime acquisition.")
-    runtime_source = _runtime_source(runtime_from) if runtime_from is not None else None
+    runtime_source = _runtime_source(runtime_from, include_server=include_server) if runtime_from is not None else None
     if not existing_empty:
         target.mkdir(mode=0o755)
     marker = target / ".incomplete"
@@ -550,10 +580,10 @@ def provision(args) -> dict:
     _acquire(model, recipe, args.model, download=args.download)
     if runtime_source is None:
         _acquire(archive, RUNTIME, args.runtime_archive, download=args.download)
-        files = _runtime_files(archive, target / "runtime")
+        files = _runtime_files(archive, target / "runtime", include_server=include_server)
         archive.unlink()
     else:
-        files = _reuse_runtime(*runtime_source, target / "runtime")
+        files = _reuse_runtime(*runtime_source, target / "runtime", include_server=include_server)
     model.chmod(0o444)
     # Pin every extracted adjacent shared-library name and digest. This is a
     # file inventory, not a claim about system libraries or tokenizer identity.
@@ -607,6 +637,8 @@ def provision(args) -> dict:
     }
     if runtime_source is not None:
         receipt["runtime_source_receipt_digest"] = runtime_source[1]["receipt_digest"]
+    if include_server:
+        receipt["resident_server"] = _server_record()
     receipt["receipt_digest"] = hashlib.sha256(
         json.dumps(receipt, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()
@@ -664,6 +696,8 @@ def main() -> int:
         help="reuse the verified executable/libraries from a complete pinned provisioning directory without changing it",
     )
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--include-server", action="store_true",
+                        help="also prepare the exact pinned native server; does not launch or activate it")
     parser.add_argument(
         "--context-size",
         type=int,
