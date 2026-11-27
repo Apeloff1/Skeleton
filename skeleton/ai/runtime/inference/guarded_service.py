@@ -67,8 +67,8 @@ class CanonicalGuardedLocalService:
         self.snapshots = snapshots
         self.source_timeout_seconds = float(source_timeout_seconds)
         if activation_gate is not None:
-            from .compose_activation import MongoGuardedActivation
-            if type(activation_gate) is not MongoGuardedActivation:
+            from .compose_activation import MongoGuardedActivation, ExecutionScopedMongoGuardedActivation
+            if type(activation_gate) not in (MongoGuardedActivation, ExecutionScopedMongoGuardedActivation):
                 raise SealedContextBoundaryError("trusted Compose activation gate required")
         self.activation_gate = activation_gate
 
@@ -110,6 +110,21 @@ class CanonicalGuardedLocalService:
         return snapshot
 
     async def generate(
+        self, request: Any, *, tenant_scope_id: str, context_id: str,
+        contract: DeliveryContract = DeliveryContract(), **engine_options: Any,
+    ) -> GuardedGeneration:
+        from .compose_activation import ExecutionScopedMongoGuardedActivation
+        if type(self.activation_gate) is ExecutionScopedMongoGuardedActivation:
+            metadata=await self.activation_gate.resolve_execution_scope(
+                tenant_scope_id=tenant_scope_id,context_id=context_id,
+                request_digest=getattr(request,"digest",None))
+            async with self.activation_gate.execution_scope(metadata):
+                return await self._generate_in_scope(request,tenant_scope_id=tenant_scope_id,
+                    context_id=context_id,contract=contract,**engine_options)
+        return await self._generate_in_scope(request,tenant_scope_id=tenant_scope_id,
+            context_id=context_id,contract=contract,**engine_options)
+
+    async def _generate_in_scope(
         self, request: Any, *, tenant_scope_id: str, context_id: str,
         contract: DeliveryContract = DeliveryContract(), **engine_options: Any,
     ) -> GuardedGeneration:

@@ -3421,7 +3421,9 @@ class ProviderRegistry:
         from skeleton.ai.runtime.inference.local import LocalModelAdapter
         from skeleton.ai.runtime.inference.native_transformer import NativeTransformerModel
         from skeleton.ai.runtime.inference.resident_guarded_gguf import ResidentGuardedGGUF
-        from skeleton.ai.runtime.inference.compose_activation import MongoGuardedActivation, ActivationPhase
+        from skeleton.ai.runtime.inference.compose_activation import (
+            MongoGuardedActivation, ExecutionScopedMongoGuardedActivation, ActivationPhase,
+        )
         from skeleton.ai.runtime.inference.guarded_service import CanonicalGuardedLocalService
         try:
             if (type(adapter) is not LocalModelAdapter or adapter.provider_id != "local"
@@ -3435,9 +3437,15 @@ class ProviderRegistry:
                     or service.guard.engine is not adapter.engine):
                 raise ValueError("exact protected native owner required")
             gate=service.activation_gate
-            if (type(gate) is not MongoGuardedActivation or gate._backend is not backend
+            if (type(gate) not in (MongoGuardedActivation,ExecutionScopedMongoGuardedActivation) or gate._backend is not backend
                     or gate.phase is not ActivationPhase.ACTIVE):
                 raise ValueError("same active canonical Mongo barrier required")
+            if type(gate) is ExecutionScopedMongoGuardedActivation and (
+                    gate._scope_resolver is None or service.guard.require_bound_review is not True
+                    or getattr(service.guard.review_authority,"__self__",None) is not gate
+                    or getattr(service.guard.review_authority,"__func__",None)
+                        is not ExecutionScopedMongoGuardedActivation.review_authority):
+                raise ValueError("same execution-bound review and source resolver required")
             if (type(timeout_seconds) not in (int,float) or not math.isfinite(timeout_seconds)
                     or not 1<=timeout_seconds<=86400):
                 raise ValueError("bounded local timeout required")
