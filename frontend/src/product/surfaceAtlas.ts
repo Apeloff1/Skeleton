@@ -589,6 +589,22 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
     orphan: true,
   },
   {
+    id: 'surface.new-game',
+    href: '/new-game',
+    title: 'New Game from a Prompt',
+    description: 'Skeleton engine builds and playtests a real Godot project',
+    pillar: 'create',
+    orphan: true,
+  },
+  {
+    id: 'surface.office',
+    href: '/office',
+    title: 'Office',
+    description: 'Open Office, installed at /office.',
+    pillar: 'create',
+    orphan: false,
+  },
+  {
     id: 'surface.ai-pipeline',
     href: '/ai-pipeline',
     title: 'Pipeline Visualizer',
