@@ -4,7 +4,7 @@
  * wires it to `useGameBuild`.
  */
 import React from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, TextInput, View, type PressableStateCallbackType } from 'react-native';
 import { AppText } from '../foundation/AppText';
 import { Stack, Row } from '../foundation/Stack';
 import { color } from '../foundation/tokens';
@@ -143,7 +143,7 @@ export function NewGameView(props: NewGameViewProps) {
               accessibilityLabel={`${option.label}. ${option.hint}`}
               onPress={() => props.onPlaytestChange(option.value)}
               disabled={busy}
-              style={({ focused }: { focused?: boolean }) => [styles.radio, focused ? styles.focused : null]}
+              style={(state: PressableStateCallbackType & { focused?: boolean }) => [styles.radio, state.focused ? styles.focused : null]}
             >
               <View style={[styles.dot, checked ? styles.dotOn : null]} />
               <Stack gap="xs" style={styles.flex}>
