@@ -818,9 +818,9 @@ def train_budget(
                 replay.append((domain, text))
         else:
             model.load_state_dict(before)
-            # A rejected step's moments would replay the same overshoot.
-            # The next chunk gets a fresh Adam step at the current rate.
-            opt = _fresh_optimizer(parameters, peak_lr)
+            # Restore the last accepted optimizer history, not the rejected update.
+            opt.load_state_dict(opt_state)
+            opt.zero_grad(set_to_none=True)
             _pin(model)
         bytes_done += batch_bytes
         plateau = ratchet.stall >= plateau_rejects and (ratchet.accepts > 0 or cycle_start > 0 or continuation is True)
