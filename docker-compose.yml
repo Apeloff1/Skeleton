@@ -69,6 +69,10 @@ services:
       - JEEVES_LOCAL_ONLY=${JEEVES_LOCAL_ONLY:-1}
       - JEEVES_PRIMARY_MODEL_ID=${JEEVES_PRIMARY_MODEL_ID:-jeeves}
       - AI_LOCAL_GUARD_REQUIRED=${AI_LOCAL_GUARD_REQUIRED:-1}
+      # Opt-in writer epoch fencing after a qualified quiescent migration.
+      # Enable via deploy/local-ai/docker-compose.epoch-*.yml overlays; default
+      # remains off so fresh installs are not blocked by missing actor epochs.
+      - SKL_ENGINE_CANONICAL_EPOCH_FENCE_REQUIRED=${SKL_ENGINE_CANONICAL_EPOCH_FENCE_REQUIRED:-0}
       - AI_PROVIDER=${AI_PROVIDER:-local}
       - AI_MODEL=${AI_MODEL:-}
       - AI_LOCAL_MODEL_PATH=${AI_LOCAL_MODEL_PATH:-}
@@ -89,6 +93,8 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+      mongo-rs-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v1/health/live', timeout=5).read()"]
       interval: 30s
@@ -163,11 +169,17 @@ services:
       - SKL_DRAGON_PRACTICE_DB_PATH=/app/data/dragon_practice.sqlite
       - SKL_DRAGON_KNOWLEDGE_DB_PATH=/app/data/dragon_knowledge.sqlite
       - SKL_DRAGON_RUNTIME_BOOTSTRAP=${SKL_DRAGON_RUNTIME_BOOTSTRAP:-1}
+      # Opt-in writer epoch fencing after a qualified quiescent migration.
+      # Enable via deploy/local-ai/docker-compose.epoch-*.yml overlays; default
+      # remains off so fresh installs are not blocked by missing actor epochs.
+      - SKL_BACKEND_CANONICAL_EPOCH_FENCE_REQUIRED=${SKL_BACKEND_CANONICAL_EPOCH_FENCE_REQUIRED:-0}
     volumes:
       - backend_data:/app/data
     depends_on:
       mongo:
         condition: service_healthy
+      mongo-rs-init:
+        condition: service_completed_successfully
       skeleton:
         condition: service_healthy
     healthcheck:
@@ -214,9 +226,15 @@ services:
   # ==========================================================================
   mongo:
     # Docker Official Image mongo:7.0.41 pinned to the reviewed multi-platform index.
+    # Single-node replica set rs0 provides a writable primary for linearizable
+    # epoch reads and majority write concern. Member identity is the Compose
+    # DNS name mongo:27017 (required by docker_epoch_preflight). Fresh volumes
+    # only — do not convert an existing standalone volume without a qualified
+    # migration.
     image: mongo:7.0.41@sha256:b096b4cb9269f3ebcf363be63f1c50920f786879d03a1890347a3bf33f1f0df0
     container_name: tutolage-mongo
     restart: unless-stopped
+    command: ["--replSet", "rs0", "--bind_ip_all"]
     # Application containers use the internal network. Host access is local-only.
     ports:
       - "127.0.0.1:${MONGO_PORT:-27017}:27017"
@@ -228,11 +246,47 @@ services:
       - mongo_data:/data/db
       - mongo_config:/data/configdb
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet --username \"$${MONGO_INITDB_ROOT_USERNAME}\" --password \"$${MONGO_INITDB_ROOT_PASSWORD}\" --authenticationDatabase admin --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null"]
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet --username \"$${MONGO_INITDB_ROOT_USERNAME}\" --password \"$${MONGO_INITDB_ROOT_PASSWORD}\" --authenticationDatabase admin --eval 'const h=db.hello(); if (!(h.isWritablePrimary===true && h.setName===\"rs0\" && h.me===\"mongo:27017\")) { quit(1) }'",
+        ]
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 30s
+      retries: 12
+      start_period: 45s
+    networks:
+      - tutolage
+
+  mongo-rs-init:
+    # Idempotent first-boot initiate for fresh volumes. Exits 0 once rs0 has a
+    # writable primary at mongo:27017. Does not migrate standalone data.
+    image: mongo:7.0.41@sha256:b096b4cb9269f3ebcf363be63f1c50920f786879d03a1890347a3bf33f1f0df0
+    container_name: tutolage-mongo-rs-init
+    restart: "no"
+    depends_on:
+      - mongo
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_INITDB_ROOT_USERNAME:-admin}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_INITDB_ROOT_PASSWORD:?MONGO_INITDB_ROOT_PASSWORD must be set}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        i=0
+        while [ "$$i" -lt 60 ]; do
+          if mongosh --quiet --host mongo:27017 \
+            --username "$$MONGO_INITDB_ROOT_USERNAME" \
+            --password "$$MONGO_INITDB_ROOT_PASSWORD" \
+            --authenticationDatabase admin \
+            --eval 'try { const h=db.hello(); if (h.isWritablePrimary===true && h.setName==="rs0" && h.me==="mongo:27017") { quit(0) } } catch (e) {} try { rs.initiate({_id:"rs0", members:[{_id:0, host:"mongo:27017"}]}) } catch (e) {}'; then
+            exit 0
+          fi
+          i=$$((i+1))
+          sleep 2
+        done
+        echo "mongo rs0 primary not ready" >&2
+        exit 1
     networks:
       - tutolage
 
