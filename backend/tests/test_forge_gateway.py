@@ -229,3 +229,56 @@ def test_registered_in_route_registry() -> None:
     from core.routes_registry import KNOWN_ROUTES
 
     assert ("routes.forge_gateway", "router") in KNOWN_ROUTES
+
+
+# --------------------------------------------------------------------------- operator run/intake parity
+def test_gateway_literals_match_engine_contract() -> None:
+    """The gateway's allow-listed enums are the engine's, so valid operator input is never refused."""
+    from typing import get_args
+
+    from skeleton.app.runtime.command_contracts import MATERIALISE_TARGETS
+    from skeleton.forge.repair import REPAIR_MODES
+
+    assert set(get_args(gw.Target)) == set(MATERIALISE_TARGETS)
+    assert set(get_args(gw.RepairMode)) == set(REPAIR_MODES)
+
+
+def test_operator_run_through_gateway_against_real_engine(engine: _Recorder) -> None:
+    """The Expo forge-operator console's run body (target/archetype/repair_mode) reaches the sealed engine."""
+    client = TestClient(_app(ALICE))
+    body = {"vision": "A tiny platformer: jump across three ledges to the flag.", "target": "json",
+            "playtest": "off", "repair_mode": "suggest", "include_files": False}
+    response = client.post("/api/forge-gateway/gameforge/run", json=body, headers={"Idempotency-Key": "alice-run-000001"})
+    assert response.status_code == 200, response.text
+    assert response.json()["gateway"]["schema"] == gw.SCHEMA
+    outbound = engine.requests[-1]
+    assert outbound.url.path == "/api/v1/gameforge/run"
+    sent = json.loads(outbound.content)
+    assert sent["target"] == "json" and sent["repair_mode"] == "suggest" and sent["include_files"] is False
+    assert outbound.headers["x-gf-seal"].startswith("forge-gateway.app-")
+    assert outbound.headers["idempotency-key"] == "alice-run-000001"
+    assert SECRET not in response.text
+
+
+def test_operator_intake_through_gateway_against_real_engine(engine: _Recorder) -> None:
+    client = TestClient(_app(ALICE))
+    body = {"answers": {"genre": "platformer", "goal": "reach the flag"}, "target": "yaml", "playtest": "off", "repair_mode": "apply"}
+    response = client.post("/api/forge-gateway/gameforge/intake", json=body)
+    assert response.status_code == 200, response.text
+    assert "intake" in response.json()
+    sent = json.loads(engine.requests[-1].content)
+    assert engine.requests[-1].url.path == "/api/v1/gameforge/intake"
+    assert sent["target"] == "yaml" and sent["answers"]["genre"] == "platformer"
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/forge-gateway/gameforge/run", {"vision": "v", "target": "exe"}),
+    ("/api/forge-gateway/gameforge/run", {"vision": "v", "repair_mode": "rewrite"}),
+    ("/api/forge-gateway/gameforge/run", {"vision": "v", "archetype": "a" * 65}),
+    ("/api/forge-gateway/gameforge/intake", {"answers": {"genre": "x"}, "target": "../godot"}),
+    ("/api/forge-gateway/gameforge/intake", {"answers": {"genre": "x"}, "project_root": "/tmp"}),
+    ("/api/forge-gateway/gameforge/intake", {"answers": {}}),
+])
+def test_operator_bodies_stay_allow_listed(engine: _Recorder, path: str, body: Dict[str, Any]) -> None:
+    assert TestClient(_app(ALICE)).post(path, json=body).status_code == 422
+    assert engine.requests == []
