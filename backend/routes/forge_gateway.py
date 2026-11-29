@@ -168,6 +168,10 @@ class SlidingWindowLimiter:
 
 # --------------------------------------------------------------------------- bodies
 Playtest = Literal["off", "auto", "require"]
+# Mirrors the engine's MATERIALISE_TARGETS and skeleton.forge.repair.REPAIR_MODES
+# (pinned by tests/test_forge_gateway.py so the two cannot drift silently).
+Target = Literal["json", "yaml", "godot"]
+RepairMode = Literal["apply", "suggest"]
 
 
 class GameBuildIn(BaseModel):
@@ -197,8 +201,9 @@ class GameforgeRunIn(BaseModel):
     vision: str = Field(min_length=1, max_length=MAX_BRIEF_CHARS)
     era: Optional[str] = Field(default=None, max_length=64)
     archetype: Optional[str] = Field(default=None, max_length=64)
+    target: Target = "godot"
     playtest: Playtest = "off"
-    repair_mode: Literal["apply", "suggest"] = "apply"
+    repair_mode: RepairMode = "apply"
     include_files: bool = False
     answers: Optional[Dict[str, Any]] = None
 
@@ -207,7 +212,10 @@ class GameforgeIntakeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     answers: Dict[str, Any] = Field(min_length=1)
+    archetype: Optional[str] = Field(default=None, max_length=64)
+    target: Target = "godot"
     playtest: Playtest = "off"
+    repair_mode: RepairMode = "apply"
     include_files: bool = False
 
 
