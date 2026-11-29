@@ -20,6 +20,8 @@ services:
   # Skeleton API (hexagonal v16 rewrite)
   # ==========================================================================
   skeleton:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: .
       dockerfile: Dockerfile
@@ -108,6 +110,8 @@ services:
   # both backend/ and skeleton/ into the image — the guarded shims in
   # services/{cag,mag}.py then resolve to the canonical skeleton modules.
   backend:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -183,6 +187,8 @@ services:
   # Frontend Service (Expo)
   # ==========================================================================
   frontend:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: ./frontend
       args:
