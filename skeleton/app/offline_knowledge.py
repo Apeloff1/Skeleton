@@ -510,6 +510,10 @@ class OfflineKnowledgeLibrary:
                         actual = indexed.fetchone()
                         if actual is None:
                             raise RuntimeContractError("reference source index is incomplete")
+                        if type(actual[0]) is int and actual[0] > n:
+                            # Ordinals stream in ascending order, so a skipped
+                            # ordinal is a missing passage, not altered text.
+                            raise RuntimeContractError("reference source index is incomplete")
                         if (type(actual[0]) is not int or actual[0] != n
                                 or type(actual[1]) is not int or actual[1] != start
                                 or type(actual[2]) is not int or actual[2] != end
@@ -532,6 +536,7 @@ class OfflineKnowledgeLibrary:
     def search(self, query: str, *, limit: int = 6,
                document_ids: tuple[str, ...] | list[str] | None = None,
                diversify: bool = False,
+               evidence_excerpt: bool = False,
                ) -> list[dict[str, Any]]:
         """Exact two-pass search with bounded retained ranking state.
 
