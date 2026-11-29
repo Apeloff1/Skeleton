@@ -26,9 +26,11 @@ email-validator==2.4.0
 python-dotenv==1.2.4
 
 # --- Auth / security ---
-# bcrypt is pinned below 4.1: passlib 1.7.4 crashes on bcrypt>=4.1
-passlib==1.7.4
-bcrypt==4.3.0
+# bcrypt is used directly (core.security_v2, routes.gameforge_auth); passlib was
+# unused and pinned bcrypt below 4.1. bcrypt 5 rejects secrets over 72 bytes,
+# so callers truncate explicitly (core.security_v2.bcrypt_secret). Keep in step
+# with pyproject.toml ("bcrypt>=5.0.0,<6") so Windows bootstrap can resolve.
+bcrypt==5.0.0
 PyJWT==2.15.1
 # python-jose was unused and pulled python-ecdsa, whose Minerva timing issue has
 # no planned upstream fix. PyJWT is the maintained JWT boundary in this image.
