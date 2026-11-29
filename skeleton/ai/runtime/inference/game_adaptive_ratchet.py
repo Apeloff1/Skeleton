@@ -270,12 +270,16 @@ def _maximal_round(
                 opt = _fresh_optimizer(parameters, peak_lr)
                 loss = _prediction_loss(model, [text for _domain, text in rows], mode)
                 opt.zero_grad(set_to_none=True)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
-                opt.step()
-                _pin(model)
                 value = float(loss.detach())
                 if not math.isfinite(value):
+                    continue
+                loss.backward()
+                norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
+                if not math.isfinite(float(norm)):
+                    continue
+                opt.step()
+                _pin(model)
+                if not all(bool(torch.isfinite(p).all()) for p in parameters):
                     continue
                 scores = _scores(model, tracks)
                 gains = {track: float(best_scores[track]) - float(scores[track]) for track in best_scores}
@@ -775,30 +779,37 @@ def train_budget(
         warmup = _warmup(cycle_bytes, continuation=cycle_start > 0 if continuation is None else continuation)
         ratchet.tighten(cycle_bytes, cycle_budget)
         opt.param_groups[0]["lr"] = peak_lr * warmup * ratchet.scale
-        loss = _batch_loss(
-            model,
-            [text for _domain, text, _kinds in batch],
-            kinds=[kinds for _domain, _text, kinds in batch],
-            keep=kept_bytes,
-        )
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
-        opt.step()
-        _pin(model)
-        domain_loss = float(loss.detach())
-        if not math.isfinite(domain_loss):
+        valid_step = False
+        try:
+            loss = _batch_loss(
+                model,
+                [text for _domain, text, _kinds in batch],
+                kinds=[kinds for _domain, _text, kinds in batch],
+                keep=kept_bytes,
+            )
+            opt.zero_grad(set_to_none=True)
+            domain_loss = float(loss.detach())
+            if math.isfinite(domain_loss):
+                loss.backward()
+                norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
+                if math.isfinite(float(norm)):
+                    opt.step()
+                    _pin(model)
+                    valid_step = all(bool(torch.isfinite(p).all()) for p in parameters)
+            after_scores = _scores(model, tracks) if valid_step else dict(best_scores)
+            kept = ratchet.observe(best_scores, after_scores)
+        except BaseException:
             model.load_state_dict(before)
             opt.load_state_dict(opt_state)
+            opt.zero_grad(set_to_none=True)
             _pin(model)
+            raise
+        if not valid_step:
             ratchet.scale = max(ratchet.min_scale, ratchet.scale * 0.5)
-            bytes_done += batch_bytes
-            continue
-        after_scores = _scores(model, tracks)
-        kept = ratchet.observe(best_scores, after_scores)
         for domain, _text, _kinds in batch:
-            previous = domain_ema.get(domain, domain_loss)
-            domain_ema[domain] = 0.9 * previous + 0.1 * domain_loss
+            if valid_step:
+                previous = domain_ema.get(domain, domain_loss)
+                domain_ema[domain] = 0.9 * previous + 0.1 * domain_loss
             mastery.record_attempt(domain, success=kept, weight=0.08 if kept else 0.02)
         if kept:
             best_scores = after_scores
