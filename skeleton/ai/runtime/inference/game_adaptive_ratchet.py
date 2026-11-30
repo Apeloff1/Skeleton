@@ -280,7 +280,7 @@ def _maximal_round(
                     continue
                 opt.step()
                 _pin(model)
-                if not all(bool(torch.isfinite(p).all()) for p in parameters):
+                if not _optimizer_is_finite(opt) or not all(bool(torch.isfinite(p).all()) for p in parameters):
                     continue
                 scores = _scores(model, tracks)
                 gains = {track: float(best_scores[track]) - float(scores[track]) for track in best_scores}
@@ -534,6 +534,16 @@ def _append_ledger(path: Path, receipt: Mapping[str, Any]) -> None:
     _atomic_text(path, json.dumps(rows, indent=2) + "\n")
 
 
+def _optimizer_is_finite(opt: torch.optim.Optimizer) -> bool:
+    """Reject poisoned AdamW moments even when model weights remain finite."""
+    return all(
+        bool(torch.isfinite(value).all())
+        for state in opt.state.values()
+        for value in state.values()
+        if torch.is_tensor(value)
+    )
+
+
 def _fresh_optimizer(parameters: list[torch.nn.Parameter], peak_lr: float) -> torch.optim.AdamW:
     return torch.optim.AdamW(
         parameters,
@@ -657,6 +667,8 @@ def train_budget(
             model.load_state_dict(saved["model"])
             _pin(model)
             opt.load_state_dict(saved["optimizer"])
+            if not _optimizer_is_finite(opt):
+                raise ValueError("checkpoint optimizer contains non-finite state")
             _restore_ratchet(ratchet, saved)
             cycle_start = int(saved.get("cycle_start", bytes_done))
         else:
@@ -729,6 +741,9 @@ def train_budget(
             if kept:
                 model.load_state_dict(found["state"])
                 _pin(model)
+                # Maximal candidates use fresh optimizers; do not retain moments
+                # belonging to a different set of accepted weights.
+                opt = _fresh_optimizer(parameters, peak_lr)
                 best_scores = found["scores"]
                 best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
                 for domain, text in found["rows"]:
@@ -811,7 +826,7 @@ def train_budget(
                 if math.isfinite(float(norm)):
                     opt.step()
                     _pin(model)
-                    valid_step = all(bool(torch.isfinite(p).all()) for p in parameters)
+                    valid_step = _optimizer_is_finite(opt) and all(bool(torch.isfinite(p).all()) for p in parameters)
             after_scores = _scores(model, tracks) if valid_step else dict(best_scores)
             kept = ratchet.observe(best_scores, after_scores)
         except BaseException:
