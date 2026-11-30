@@ -707,6 +707,7 @@ def train_budget(
             if log is not None:
                 print("resumed", file=log, flush=True)
         if selection == "maximal":
+            ratchet.tighten(max(0, bytes_done - cycle_start), max(1, goal - cycle_start))
             found = _maximal_round(
                 model,
                 parameters,
@@ -721,24 +722,20 @@ def train_budget(
             batch_bytes = int(found["attempted_bytes"])
             bytes_done += batch_bytes
             domain_loss = float(found["loss"])
-            kept = float(found["worst"]) > 0.0 and float(found["mean"]) > ratchet.margin
+            # Preserve maximal mode's strict all-track improvement policy while
+            # using the same acceptance history and adaptive scale as greedy mode.
+            candidate_scores = found["scores"] if float(found["worst"]) > 0.0 else best_scores
+            kept = ratchet.observe(best_scores, candidate_scores)
             if kept:
                 model.load_state_dict(found["state"])
                 _pin(model)
                 best_scores = found["scores"]
                 best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
-                ratchet.accepts += 1
-                ratchet.reject_streak = 0
-                ratchet.stall = 0
                 for domain, text in found["rows"]:
                     replay.append((domain, text))
                     previous = domain_ema.get(domain, domain_loss)
                     domain_ema[domain] = 0.9 * previous + 0.1 * domain_loss
                     mastery.record_attempt(domain, success=True, weight=0.08)
-            else:
-                ratchet.rejects += 1
-                ratchet.reject_streak += 1
-                ratchet.stall += 1
             plateau = ratchet.stall >= plateau_rejects and (ratchet.accepts > 0 or cycle_start > 0 or continuation is True)
             boundary = bytes_done // log_bytes != (bytes_done - batch_bytes) // log_bytes or bytes_done >= goal or plateau
             if boundary:
