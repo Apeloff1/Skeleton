@@ -13,6 +13,7 @@ import copy
 import json
 import math
 import os
+import tempfile
 import time
 from collections import deque
 from collections.abc import Mapping
@@ -359,6 +360,31 @@ def network_digest(model: ByteRNN) -> str:
     return official.model_digest
 
 
+def _atomic_publish(path: Path, writer: Any) -> None:
+    """Publish one complete file; preserve the previous file on write failure."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            writer(handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _atomic_text(path: Path, value: str) -> None:
+    _atomic_publish(path, lambda handle: handle.write(value.encode("utf-8")))
+
+
 def _save_checkpoint(
     path: Path,
     *,
@@ -388,9 +414,7 @@ def _save_checkpoint(
         "replay": list(replay),
         "domain_ema": dict(domain_ema),
     }
-    tmp = path.with_suffix(".tmp")
-    torch.save(payload, tmp)
-    os.replace(tmp, path)
+    _atomic_publish(path, lambda handle: torch.save(payload, handle))
 
 
 def _restore_learning(
@@ -507,9 +531,7 @@ def _append_ledger(path: Path, receipt: Mapping[str, Any]) -> None:
         rows[-1] = row
     else:
         rows.append(row)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_text(path, json.dumps(rows, indent=2) + "\n")
 
 
 def _fresh_optimizer(parameters: list[torch.nn.Parameter], peak_lr: float) -> torch.optim.AdamW:
@@ -677,10 +699,7 @@ def train_budget(
                 replay=replay,
                 domain_ema=domain_ema,
             )
-            status_path.write_text(
-                json.dumps({"state": "paused", "bytes_done": bytes_done, "goal": goal}) + "\n",
-                encoding="utf-8",
-            )
+            _atomic_text(status_path, json.dumps({"state": "paused", "bytes_done": bytes_done, "goal": goal}) + "\n")
             if log is not None:
                 print(f"paused bytes={bytes_done}", file=log, flush=True)
             while pause.exists():
@@ -878,9 +897,7 @@ def train_budget(
         domain_ema=domain_ema,
     )
     weights_path = root / "model.json"
-    tmp = weights_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(official.to_dict(), separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, weights_path)
+    _atomic_text(weights_path, json.dumps(official.to_dict(), separators=(",", ":")))
     receipt = {
         "schema": SCHEMA,
         "budget_bytes": budget_bytes,
@@ -913,10 +930,10 @@ def train_budget(
         "perfect_builder_claimed": False,
         "service_checkpoint_touched": False,
     }
-    (root / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    status_path.write_text(json.dumps({"state": "complete", "bytes_done": bytes_done}) + "\n", encoding="utf-8")
+    _atomic_text(root / "receipt.json", json.dumps(receipt, indent=2) + "\n")
     if ledger_path is not None:
         _append_ledger(Path(ledger_path), receipt)
+    _atomic_text(status_path, json.dumps({"state": "complete", "bytes_done": bytes_done}) + "\n")
     return receipt
 
 
