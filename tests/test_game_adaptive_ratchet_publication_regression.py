@@ -54,3 +54,39 @@ def test_optimizer_rejects_nonfinite_history_with_finite_weights(moment):
     optimizer.state[parameter][moment].fill_(float("inf"))
     assert bool(torch.isfinite(parameter).all())
     assert not ratchet._optimizer_is_finite(optimizer)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_gradient_gate_rejects_nonfinite_before_clipping(value):
+    torch = pytest.importorskip("torch")
+    parameter = torch.nn.Parameter(torch.tensor([1.0]))
+    parameter.grad = torch.tensor([value])
+    assert not ratchet._clip_finite_gradients([parameter])
+    assert parameter.item() == 1.0
+
+
+def test_gradient_gate_requires_at_least_one_gradient():
+    torch = pytest.importorskip("torch")
+    parameter = torch.nn.Parameter(torch.tensor([1.0]))
+    assert not ratchet._clip_finite_gradients([parameter])
+
+
+def test_gradient_gate_accepts_and_clips_finite_gradient():
+    torch = pytest.importorskip("torch")
+    parameter = torch.nn.Parameter(torch.tensor([1.0]))
+    parameter.grad = torch.tensor([100.0])
+    assert ratchet._clip_finite_gradients([parameter])
+    assert abs(parameter.grad.item()) <= ratchet.GRAD_CLIP + 1e-6
+
+
+def test_gradient_gate_rechecks_after_clipping(monkeypatch):
+    torch = pytest.importorskip("torch")
+    parameter = torch.nn.Parameter(torch.tensor([1.0]))
+    parameter.grad = torch.ones_like(parameter)
+
+    def corrupt(parameters, max_norm):
+        parameters[0].grad.fill_(float("nan"))
+        return torch.tensor(1.0)
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", corrupt)
+    assert not ratchet._clip_finite_gradients([parameter])
