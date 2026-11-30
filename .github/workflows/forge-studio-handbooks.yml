@@ -41,7 +41,7 @@ jobs:
           print(f'Generated {len(files)} original-game technical books.')
           PY
       - name: Archive generated books and SHA receipts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: forge-studio-9000-handbooks
           path: build/forge-studio-books/

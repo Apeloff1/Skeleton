@@ -67,7 +67,7 @@ jobs:
           print(f"Verified {count} real ranked campaign handbooks")
           PY
       - name: Upload authored manuals and rankings
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: forge-ranked-campaign-manuals-${{ inputs.offset }}-${{ inputs.limit }}
           path: build/forge-campaign-books/
