@@ -9,7 +9,7 @@
 #   - independently administered signed reviewer custody
 #   - native tokenizer attestation bound to the activated GGUF/backend
 #   - epoch-fenced Mongo conversation + memory owners on a primary-backed rs0
-# and has completed compose_trusted_protected in skeleton/app/protected_bootstrap.py
+# and has completed compose_trusted_protected in skeleton/api/protected_bootstrap.py
 # so startup no longer raises ProtectedBootstrapUnavailable.
 #
 # Epoch fencing overlays are separate; this file alone does not authorize
@@ -19,7 +19,7 @@ services:
     command:
       [
         "uvicorn",
-        "skeleton.app.protected_bootstrap:create_app",
+        "skeleton.api.protected_bootstrap:create_app",
         "--factory",
         "--host",
         "0.0.0.0",

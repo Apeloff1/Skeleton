@@ -5,11 +5,13 @@ bootstrap callable so local AI fails closed. Operators who have provisioned
 independent reviewer custody, native tokenizer/GGUF attestation, and
 epoch-fenced Mongo conversation+memory owners point uvicorn at this module:
 
-    uvicorn skeleton.app.protected_bootstrap:create_app --factory ...
+    uvicorn skeleton.api.protected_bootstrap:create_app --factory ...
 
-This module never reads bootstrap authorities from HTTP, environment variables,
-or persisted conversation content. Missing authorities raise at import/startup
-rather than installing a partial guard.
+This module lives under ``skeleton.api`` so composition can wire the engine
+factory without an upward domain→api import. It never reads bootstrap
+authorities from HTTP, environment variables, or persisted conversation
+content. Missing authorities raise at import/startup rather than installing a
+partial guard.
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ def create_app():
     the sealed-context authorities. Prefer ``skeleton.api.server:create_app`` for
     ordinary first-install / consumer stress where bootstrap must stay absent.
     """
-    from skeleton.api.server import create_app as _create_app
+    from .server import create_app as _create_app
 
     return _create_app(trusted_protected_bootstrap=compose_trusted_protected)
 

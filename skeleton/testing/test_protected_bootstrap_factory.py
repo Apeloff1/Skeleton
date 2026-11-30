@@ -6,7 +6,7 @@ import pytest
 
 
 def test_compose_trusted_protected_fails_closed_without_qualified_authorities():
-    from skeleton.app.protected_bootstrap import (
+    from skeleton.api.protected_bootstrap import (
         ProtectedBootstrapUnavailable,
         compose_trusted_protected,
     )
@@ -16,7 +16,7 @@ def test_compose_trusted_protected_fails_closed_without_qualified_authorities():
 
 
 def test_create_app_factory_forwards_bootstrap_hook(monkeypatch):
-    from skeleton.app import protected_bootstrap as module
+    from skeleton.api import protected_bootstrap as module
 
     observed = []
 
@@ -29,3 +29,10 @@ def test_create_app_factory_forwards_bootstrap_hook(monkeypatch):
     app = module.create_app()
     assert app is not None
     assert observed == [module.compose_trusted_protected]
+
+
+def test_protected_bootstrap_is_not_an_upward_app_to_api_import():
+    """Composition factory must live under skeleton.api (boundary-legal)."""
+    import skeleton.api.protected_bootstrap as module
+
+    assert module.__name__ == "skeleton.api.protected_bootstrap"

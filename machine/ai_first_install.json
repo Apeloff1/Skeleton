@@ -32,7 +32,7 @@
     "skeleton/persistence/docker_epoch_preflight.py",
     "skeleton/persistence/docker_epoch_inventory.py",
     "deploy/local-ai/docker-compose.epoch-both.yml",
-    "skeleton/app/protected_bootstrap.py",
+    "skeleton/api/protected_bootstrap.py",
     "deploy/local-ai/docker-compose.protected-bootstrap.yml",
     "scripts/consumer_first_install_stress.py"
   ],
@@ -76,7 +76,7 @@
     "Fresh first-install Compose Mongo is a single-node replica set rs0 with member identity mongo:27017; health requires a writable primary. Existing standalone volumes require a separately qualified migration and must not be auto-converted.",
     "Setup generates authenticated MONGO_URL and SKL_MONGO_URI with authSource=admin and replicaSet=rs0 for the bundled Compose Mongo endpoint.",
     "Compose ships single-node rs0 Mongo and replicaSet URIs so linearizable epoch reads are possible; backend/engine writer epoch fencing remains opt-in via deploy/local-ai overlays after a qualified quiescent actor-epoch migration, and still does not activate guarded chat without trusted bootstrap, independent reviewer and tokenizer attestation.",
-    "Default Dockerfile and Compose engine entrypoint keep uvicorn on skeleton.api.server:create_app without trusted_protected_bootstrap so local AI fails closed; deploy/local-ai/docker-compose.protected-bootstrap.yml opts into skeleton.app.protected_bootstrap:create_app only after reviewer custody, native tokenizer/GGUF attestation, and epoch-fenced Mongo conversation+memory owners are deployer-qualified.",
+    "Default Dockerfile and Compose engine entrypoint keep uvicorn on skeleton.api.server:create_app without trusted_protected_bootstrap so local AI fails closed; deploy/local-ai/docker-compose.protected-bootstrap.yml opts into skeleton.api.protected_bootstrap:create_app only after reviewer custody, native tokenizer/GGUF attestation, and epoch-fenced Mongo conversation+memory owners are deployer-qualified.",
     "Host-native scripts/consumer_first_install_stress.py proves rs0 Mongo plus engine/backend liveness and readiness under concurrent probe load with AI_LOCAL_GUARD_REQUIRED=1 and epoch fences off; it does not qualify guarded chat activation or Compose image builds."
   ],
   "diagnostic_report": {
