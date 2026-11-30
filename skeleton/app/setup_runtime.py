@@ -576,8 +576,8 @@ def _ensure_runtime_environment_locked(
 
     mongo_authority = "mongodb://" + user_uri + ":" + password_uri + "@mongo:27017/"
     generated_uris = {
-        "MONGO_URL": mongo_authority + "tutolage?authSource=admin",
-        "SKL_MONGO_URI": mongo_authority + "skeleton?authSource=admin",
+        "MONGO_URL": mongo_authority + "tutolage?authSource=admin&replicaSet=rs0",
+        "SKL_MONGO_URI": mongo_authority + "skeleton?authSource=admin&replicaSet=rs0",
     }
     for key, generated in generated_uris.items():
         current = values.get(key, "")

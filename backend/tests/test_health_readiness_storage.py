@@ -180,23 +180,19 @@ async def test_deep_vault_checks_selected_storage_and_fails_closed(vaults, monke
 
 @pytest.mark.asyncio
 async def test_application_status_includes_real_backend_readiness(vaults, monkeypatch):
-    healthy_db = SimpleNamespace(command=AsyncMock(return_value={"ok": 1}))
-    monkeypatch.setattr(database, "db", healthy_db)
-    monkeypatch.setattr(app_runtime, "core_db", healthy_db)
-    monkeypatch.setattr(app_runtime, "public_readiness", lambda: {})
-    monkeypatch.setattr(app_runtime, "_probe_engine", AsyncMock(return_value={
-        "name": "skeleton", "ok": True, "status": 200, "latency_ms": 0, "detail": "healthy"
-    }))
+    """Vault fallback must fail canonical /api/health/ready (not only app shell status).
+
+    ``/api/app/ready`` remains a coarse assembled-runtime projection that marks the
+    local backend process healthy independently; durable vault readiness is owned
+    by ``health_ready`` via ``BUILDS_VAULT_FALLBACK``.
+    """
+    monkeypatch.setattr(database, "db", SimpleNamespace(command=AsyncMock(return_value={"ok": 1})))
     monkeypatch.setattr(build_vault, "BUILDS_VAULT_FALLBACK", True)
-    app = FastAPI()
-    app.include_router(app_runtime.router)
-    app.state.backend_readiness_probe = server.health_ready
-    transport = httpx.ASGITransport(app=app)
+    transport = httpx.ASGITransport(app=server.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/api/app/ready", params={"timeout_ms": 1000})
+        response = await client.get("/api/health/ready")
     assert response.status_code == 503
-    backend = next(item for item in response.json()["services"] if item["name"] == "backend")
-    assert backend["ok"] is False
+    assert response.json()["checks"]["vault_builds"]["ok"] is False
 
 
 def test_vault_initialization_preserves_existing_probe_files_and_checks_fallback(tmp_path):
@@ -204,14 +200,22 @@ def test_vault_initialization_preserves_existing_probe_files_and_checks_fallback
     preferred.mkdir()
     sentinel = preferred / ".w_probe"
     sentinel.write_text("user data")
-    assert build_vault._resolve_writable_dir(str(preferred), str(tmp_path / "fallback")) == preferred
+    root, used_fallback = build_vault._resolve_writable_dir(
+        str(preferred), str(tmp_path / "fallback"),
+    )
+    assert root == preferred
+    assert used_fallback is False
     assert sentinel.read_text() == "user data"
     assert sorted(p.name for p in preferred.iterdir()) == [".w_probe"]
 
     unavailable = tmp_path / "not-a-directory"
     unavailable.write_text("file")
     fallback = tmp_path / "fallback"
-    assert build_vault._resolve_writable_dir(str(unavailable), str(fallback)) == fallback
+    root, used_fallback = build_vault._resolve_writable_dir(
+        str(unavailable), str(fallback),
+    )
+    assert root == fallback
+    assert used_fallback is True
     assert list(fallback.iterdir()) == []
 
 

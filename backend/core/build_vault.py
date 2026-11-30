@@ -39,17 +39,30 @@ _log = logging.getLogger(__name__)
 
 
 # ── Paths ───────────────────────────────────────────────────────────────
-def _resolve_writable_dir(preferred: str, fallback: str) -> Path:
+def _resolve_writable_dir(preferred: str, fallback: str) -> tuple[Path, bool]:
+    """Return (root, used_fallback).
+
+    Readiness treats a temporary fallback root as not production-ready so
+    operators cannot mistake an ephemeral /tmp vault for durable storage.
+    Writability probes use an exclusive temp file so an existing ``.w_probe``
+    operator sentinel is never overwritten or removed.
+    """
     try:
         p = Path(preferred)
         p.mkdir(parents=True, exist_ok=True)
-        t = p / ".w_probe"
-        t.write_text("ok"); t.unlink(missing_ok=True)
-        return p
+        with tempfile.NamedTemporaryFile(
+            mode="w+", encoding="utf-8", prefix=".vault-w-", dir=p,
+        ) as probe:
+            probe.write("ok")
+            probe.flush()
+            probe.seek(0)
+            if probe.read() != "ok":
+                raise OSError("vault writability probe readback failed")
+        return p, False
     except Exception:
         fp = Path(fallback)
         fp.mkdir(parents=True, exist_ok=True)
-        return fp
+        return fp, True
 
 
 # ★ 2026-02 FIX: default to /tmp (overlay FS, 100+ GB free) instead of
@@ -65,7 +78,7 @@ def _resolve_writable_dir(preferred: str, fallback: str) -> Path:
 # eviction). Compression keeps space cost low (~10:1, ~190 MB per 31k-file
 # build). If disk pressure becomes a problem we can add TTL cleanup or
 # move shards to S3. NEVER ship /tmp default again.
-BUILDS_ROOT = _resolve_writable_dir(
+BUILDS_ROOT, BUILDS_VAULT_FALLBACK = _resolve_writable_dir(
     os.environ.get("GALAXY_BUILDS_VAULT_DIR", "/app/backend/data/builds_vault"),
     "/tmp/galaxy_builds_vault",
 )
