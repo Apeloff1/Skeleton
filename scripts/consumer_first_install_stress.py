@@ -96,9 +96,13 @@ def main() -> int:
         "SKL_GOVERNANCE_LIFECYCLE_PATH": str(data / "governance_lifecycle.sqlite"),
         "BACKEND_TOOL_RECEIPT_PATH": str(data / "backend_tool_receipts.sqlite3"),
         "BACKEND_TOOL_RESULT_PATH": str(data / "backend_tool_results.sqlite3"),
+        # Persistent vault roots under the stress data dir so readiness probes
+        # do not fall back to ephemeral /tmp storage (which fails ready).
+        "GALAXY_BUILDS_VAULT_DIR": str(data / "builds_vault"),
         "SKL_BACKEND_CANONICAL_EPOCH_FENCE_REQUIRED": "0",
         "SKL_ENGINE_CANONICAL_EPOCH_FENCE_REQUIRED": "0",
     })
+    (data / "builds_vault").mkdir(parents=True, exist_ok=True)
 
     procs: list[subprocess.Popen] = []
     report: dict = {
