@@ -29,7 +29,7 @@ jobs:
       BOOK_LIMIT: ${{ inputs.limit }}
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Configure Python

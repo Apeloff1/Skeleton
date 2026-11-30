@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Checkout exact source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Python
