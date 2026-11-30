@@ -40,3 +40,17 @@ def test_rejection_window_adapts_scale_and_restores_history():
     assert restored.observe(scores, {"track": 0.9})
     assert restored.accepts == 1
     assert restored.stall == 0
+
+
+@pytest.mark.parametrize("moment", ["exp_avg", "exp_avg_sq", "step"])
+def test_optimizer_rejects_nonfinite_history_with_finite_weights(moment):
+    torch = pytest.importorskip("torch")
+    parameter = torch.nn.Parameter(torch.tensor([1.0]))
+    optimizer = ratchet._fresh_optimizer([parameter], 0.001)
+    assert ratchet._optimizer_is_finite(optimizer)
+    parameter.grad = torch.ones_like(parameter)
+    optimizer.step()
+    assert ratchet._optimizer_is_finite(optimizer)
+    optimizer.state[parameter][moment].fill_(float("inf"))
+    assert bool(torch.isfinite(parameter).all())
+    assert not ratchet._optimizer_is_finite(optimizer)
