@@ -275,8 +275,7 @@ def _maximal_round(
                 if not math.isfinite(value):
                     continue
                 loss.backward()
-                norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
-                if not math.isfinite(float(norm)):
+                if not _clip_finite_gradients(parameters):
                     continue
                 opt.step()
                 _pin(model)
@@ -532,6 +531,17 @@ def _append_ledger(path: Path, receipt: Mapping[str, Any]) -> None:
     else:
         rows.append(row)
     _atomic_text(path, json.dumps(rows, indent=2) + "\n")
+
+
+def _clip_finite_gradients(parameters: list[torch.nn.Parameter]) -> bool:
+    """Reject missing or poisoned gradients before an optimizer can mutate state."""
+    gradients = [p.grad for p in parameters if p.grad is not None]
+    if not gradients or not all(bool(torch.isfinite(g).all()) for g in gradients):
+        return False
+    norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
+    return math.isfinite(float(norm)) and all(
+        bool(torch.isfinite(g).all()) for g in gradients
+    )
 
 
 def _optimizer_is_finite(opt: torch.optim.Optimizer) -> bool:
@@ -822,8 +832,7 @@ def train_budget(
             domain_loss = float(loss.detach())
             if math.isfinite(domain_loss):
                 loss.backward()
-                norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
-                if math.isfinite(float(norm)):
+                if _clip_finite_gradients(parameters):
                     opt.step()
                     _pin(model)
                     valid_step = _optimizer_is_finite(opt) and all(bool(torch.isfinite(p).all()) for p in parameters)
