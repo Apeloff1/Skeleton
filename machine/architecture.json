@@ -907,6 +907,12 @@
         "responsibility": "Construct credential-bearing runtime provider adapters after governance, admission, and architecture receipt checks."
       },
       {
+        "id": "engine-protected-bootstrap",
+        "path": "skeleton/app/protected_bootstrap.py",
+        "zone": "engine",
+        "responsibility": "Optional deployer-owned uvicorn factory that supplies trusted_protected_bootstrap to create_app; never sources authorities from HTTP, env, or conversation; default Dockerfile CMD stays on bare create_app so first-install AI remains fail-closed until reviewer, tokenizer attestation, and epoch-fenced Mongo owners are qualified."
+      },
+      {
         "id": "model-routing-policy",
         "path": "skeleton/frontier/runtime/model_routing.py",
         "zone": "engine",

@@ -1,0 +1,28 @@
+# REVIEW-ONLY STAGED TRUSTED PROTECTED BOOTSTRAP (ENGINE)
+#
+# NOT included in the ordinary first-install Compose profile.
+# Default Dockerfile CMD remains:
+#   uvicorn skeleton.api.server:create_app --factory ...
+# which leaves trusted_protected_bootstrap unset so local AI fails closed.
+#
+# Activate only after the deployer has qualified:
+#   - independently administered signed reviewer custody
+#   - native tokenizer attestation bound to the activated GGUF/backend
+#   - epoch-fenced Mongo conversation + memory owners on a primary-backed rs0
+# and has completed compose_trusted_protected in skeleton/app/protected_bootstrap.py
+# so startup no longer raises ProtectedBootstrapUnavailable.
+#
+# Epoch fencing overlays are separate; this file alone does not authorize
+# guarded chat or flip SKL_*_CANONICAL_EPOCH_FENCE_REQUIRED.
+services:
+  skeleton:
+    command:
+      [
+        "uvicorn",
+        "skeleton.app.protected_bootstrap:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8001",
+      ]
