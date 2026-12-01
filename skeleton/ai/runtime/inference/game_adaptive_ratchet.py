@@ -468,7 +468,25 @@ def _warmup(cycle_bytes: int, *, continuation: bool) -> float:
 
 
 def _append_ledger(path: Path, receipt: Mapping[str, Any]) -> None:
+    """Serialize read-modify-publish across cooperating local processes."""
+    path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the lock inode stable across atomic ledger replacements and crashes.
+    with path.with_name(path.name + ".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        # Closing the handle releases the OS lock even on an exception.
+        _append_ledger_locked(path, receipt)
+
+
+def _append_ledger_locked(path: Path, receipt: Mapping[str, Any]) -> None:
     rows: list[dict[str, Any]] = []
     if path.exists():
         loaded = json.loads(path.read_text(encoding="utf-8"))
