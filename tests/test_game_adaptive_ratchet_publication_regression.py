@@ -138,3 +138,40 @@ def test_ledger_distinguishes_cycles_with_same_model_and_byte_count(tmp_path):
     ratchet._append_ledger(path, dict(receipt, cycle_start=10, cycle_bytes=0, goal=20))
     rows = json.loads(path.read_text(encoding="utf-8"))
     assert [row["goal"] for row in rows] == [10, 20]
+
+
+def test_concurrent_ledger_writers_preserve_all_cycles(tmp_path):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "cycles.json"
+
+    def publish(index):
+        ratchet._append_ledger(path, {
+            "schema": ratchet.SCHEMA,
+            "bytes_trained": index + 1,
+            "cycle_start": index,
+            "cycle_bytes": 1,
+            "goal": index + 1,
+            "official_tracks": {},
+            "torch_best_tracks": {},
+            "ratchet": {},
+            "model_digest": str(index),
+            "seconds": 1.0,
+        })
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(publish, range(32)))
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    assert len(rows) == 32
+    assert {row["model_digest"] for row in rows} == {str(i) for i in range(32)}
+
+
+def test_ledger_lock_released_after_invalid_json(tmp_path):
+    path = tmp_path / "cycles.json"
+    path.write_text("invalid", encoding="utf-8")
+    with pytest.raises(ValueError):
+        ratchet._append_ledger(path, {})
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(KeyError):
+        ratchet._append_ledger(path, {})
