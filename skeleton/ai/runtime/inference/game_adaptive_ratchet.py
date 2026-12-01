@@ -526,8 +526,10 @@ def _append_ledger(path: Path, receipt: Mapping[str, Any]) -> None:
     ):
         if key in receipt and receipt[key] is not None:
             row[key] = receipt[key]
-    if rows and rows[-1].get("model_digest") == row["model_digest"] and rows[-1].get("bytes_trained") == row["bytes_trained"]:
-        rows[-1] = row
+    for index, previous in enumerate(rows):
+        if all(previous.get(key) == row[key] for key in ("model_digest", "bytes_trained", "cycle_start", "goal")):
+            rows[index] = row
+            break
     else:
         rows.append(row)
     _atomic_text(path, json.dumps(rows, indent=2) + "\n")
