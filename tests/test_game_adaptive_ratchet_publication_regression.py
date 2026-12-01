@@ -90,3 +90,51 @@ def test_gradient_gate_rechecks_after_clipping(monkeypatch):
 
     monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", corrupt)
     assert not ratchet._clip_finite_gradients([parameter])
+
+
+def test_ledger_retry_after_intervening_cycle(tmp_path):
+    import json
+
+    path = tmp_path / "cycles.json"
+    first = {
+        "schema": ratchet.SCHEMA,
+        "bytes_trained": 10,
+        "cycle_start": 0,
+        "cycle_bytes": 10,
+        "goal": 10,
+        "official_tracks": {"track": 1.0},
+        "torch_best_tracks": {"track": 1.0},
+        "ratchet": {},
+        "model_digest": "first",
+        "seconds": 1.0,
+    }
+    second = dict(first, bytes_trained=20, cycle_start=10, goal=20,
+                  model_digest="second")
+    ratchet._append_ledger(path, first)
+    ratchet._append_ledger(path, second)
+    ratchet._append_ledger(path, dict(first, seconds=2.0))
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    assert [row["model_digest"] for row in rows] == ["first", "second"]
+    assert rows[0]["seconds"] == 2.0
+
+
+def test_ledger_distinguishes_cycles_with_same_model_and_byte_count(tmp_path):
+    import json
+
+    path = tmp_path / "cycles.json"
+    receipt = {
+        "schema": ratchet.SCHEMA,
+        "bytes_trained": 10,
+        "cycle_start": 0,
+        "cycle_bytes": 10,
+        "goal": 10,
+        "official_tracks": {},
+        "torch_best_tracks": {},
+        "ratchet": {},
+        "model_digest": "unchanged",
+        "seconds": 1.0,
+    }
+    ratchet._append_ledger(path, receipt)
+    ratchet._append_ledger(path, dict(receipt, cycle_start=10, cycle_bytes=0, goal=20))
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    assert [row["goal"] for row in rows] == [10, 20]
