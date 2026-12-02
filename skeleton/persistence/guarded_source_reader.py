@@ -77,10 +77,13 @@ class SignedExecutionSourceFactory:
                  verifier: MongoSourceCustodyVerifier, epoch: MongoCanonicalSourceEpoch,
                  memory: MongoMemoryRepository, memory_namespace: str,
                  instruction_policies: tuple[InstructionPolicy, ...] = ()):
-        from skeleton.api.engine_service import EngineExecutionService
+        start_allowed = getattr(service, "execution_start_allowed", None)
+        start_descriptor = getattr(type(service), "execution_start_allowed", None)
         if (type(binding) is not SourceDeploymentBinding or type(verifier) is not MongoSourceCustodyVerifier
-                or type(service) is not EngineExecutionService or service.require_explicit_start is not True
-                or getattr(service.execution_start_allowed, "__func__", None) is not EngineExecutionService.execution_start_allowed
+                or getattr(service, "require_explicit_start", None) is not True
+                or not callable(start_descriptor)
+                or getattr(start_allowed, "__self__", None) is not service
+                or getattr(start_allowed, "__func__", None) is not start_descriptor
                 or type(epoch) is not MongoCanonicalSourceEpoch or type(memory) is not MongoMemoryRepository
                 or verifier.binding != binding or epoch.source_binding != binding
                 or verifier.database is not epoch._database
@@ -99,7 +102,7 @@ class SignedExecutionSourceFactory:
         self.service, self.binding, self.verifier, self.epoch = service, binding, verifier, epoch
         self.memory, self.memory_namespace = memory, memory_namespace
         self.instruction_policies = instruction_policies
-        self._start_allowed = EngineExecutionService.execution_start_allowed
+        self._start_allowed = start_descriptor
 
     def bind_execution(self, execution_id: str):
         if type(execution_id) is not str or not execution_id or len(execution_id) > 512:
@@ -117,7 +120,11 @@ class _BoundSignedSources:
         if stored is None or execution is None:
             raise SealedContextBoundaryError("durable execution missing")
         command = stored.command
-        if self.factory._start_allowed(self.factory.service, command) is not True:
+        start_allowed = getattr(self.factory.service, "execution_start_allowed", None)
+        if (getattr(self.factory.service, "require_explicit_start", None) is not True
+                or getattr(start_allowed, "__self__", None) is not self.factory.service
+                or getattr(start_allowed, "__func__", None) is not self.factory._start_allowed
+                or self.factory._start_allowed(self.factory.service, command) is not True):
             raise SealedContextBoundaryError("durable execution has not been explicitly started")
         handoff, operation = command.compiled_context, command.operation
         if (handoff.execution_id != self.execution_id or execution.request.execution_id != self.execution_id

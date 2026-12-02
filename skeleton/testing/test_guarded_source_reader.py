@@ -173,6 +173,19 @@ async def test_durable_held_submission_denied_before_any_remote_plaintext_read(s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('replacement', ['checker', 'explicit-start-policy'])
+async def test_start_authority_cannot_be_replaced_after_factory_construction(signed_reader, replacement):
+    factory, command, _, _, _, worker = signed_reader
+    if replacement == 'checker':
+        factory.service.execution_start_allowed = lambda _command: True
+    else:
+        factory.service._require_explicit_start = False
+    with pytest.raises(SealedContextBoundaryError):
+        await inspect(factory, command)
+    assert await worker.responses.count_documents({}) == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('scope', [{'tenant_id': 'neighbor'}, {'actor_id': 'neighbor'}, {'context_id': 'neighbor'}])
 async def test_durable_execution_scope_denial_precedes_remote_source_read(signed_reader, scope):
     factory, command, _, _, _, worker = signed_reader
