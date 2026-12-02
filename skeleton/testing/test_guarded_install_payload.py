@@ -11,6 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_GUARDED = {
+    'Dockerfile.guarded', 'Dockerfile.guarded.dockerignore', 'scripts/build_guarded_images.py',
     'docker-compose.guarded.yml', 'docs/install/guarded-local-deployment.md',
     'docs/install/windows-first-install.md', 'skeleton/app/guarded_stack.py',
     'skeleton/app/guarded_migration.py', 'skeleton/persistence/guarded_source_reader.py',

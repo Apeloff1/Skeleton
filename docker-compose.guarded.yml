@@ -82,7 +82,7 @@ services:
     <<: *guarded-role
     image: ${SKL_GUARDED_REVIEWER_IMAGE:?Set an admitted reviewer image reference with its sha256 digest}
     user: '21027:21027'
-    command: [python, -m, skeleton.app.guarded_stack, reviewer, --manifest, /run/skeleton/reviewer.json]
+    command: [python, -m, skeleton.app.guarded_stack, reviewer, --supervise, --manifest, /run/skeleton/reviewer.json]
     mem_limit: 3g
     cpus: 2
     volumes:
@@ -98,7 +98,7 @@ services:
     <<: *guarded-role
     image: ${SKL_GUARDED_ENGINE_IMAGE:?Set an admitted engine image reference with its sha256 digest}
     user: '21028:21028'
-    command: [python, -m, skeleton.app.guarded_stack, engine, --manifest, /run/skeleton/engine.json]
+    command: [python, -m, skeleton.app.guarded_stack, engine, --supervise, --manifest, /run/skeleton/engine.json]
     mem_limit: 4g
     cpus: 2
     ports:
@@ -133,7 +133,7 @@ services:
       - product_egress
     image: ${SKL_GUARDED_BACKEND_IMAGE:?Set an admitted backend image reference with its sha256 digest}
     user: '21029:21029'
-    command: [python, -m, skeleton.app.guarded_stack, backend, --manifest, /run/skeleton/backend.json]
+    command: [python, -m, skeleton.app.guarded_stack, backend, --supervise, --manifest, /run/skeleton/backend.json]
     mem_limit: 2g
     cpus: 2
     ports:

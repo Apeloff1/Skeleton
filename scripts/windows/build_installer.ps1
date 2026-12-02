@@ -84,6 +84,8 @@ if (-not $SourceManifest.required_paths) {
 $RuntimePaths = @(
     ".dockerignore",
     "Dockerfile.dockerignore",
+    "Dockerfile.guarded",
+    "Dockerfile.guarded.dockerignore",
     ".env.example",
     "Dockerfile",
     "README.md",

@@ -16,9 +16,42 @@ this guarded Mongo/reviewer deployment.
 
 ## Prepare the installation
 
+The guarded roles have a dedicated build recipe. From a Git checkout of the
+reviewed source commit, with Docker Desktop connected to its **Linux** engine,
+run this with the installed Python 3.11 (replace the commit and output path):
+
+```powershell
+python scripts/build_guarded_images.py --source-ref REVIEWED_COMMIT --output-directory "$env:USERPROFILE\Skeleton-guarded-images"
+```
+
+The command needs at least 8 GiB of free workspace by default. It archives the
+committed public source into tar contexts, preserving Linux filename case when
+run from Windows. It builds known engine/reviewer/backend targets from the pinned
+Python 3.11 glibc base and reuses the existing production frontend build. Separate
+backend and engine dependency graphs preserve their different bcrypt requirements.
+Builds include the declared semantic/Chroma dependencies; they do not acquire
+weights or create source deployment authority, private keys or role volumes.
+
+Successful output includes `image-build-receipt.json` and `guarded-images.env`.
+The latter contains immutable **local Docker image IDs**, such as
+`sha256:...`, usable only in the Docker engine where they were built. These are
+not registry manifest digests. Import/UID probes exercise the exact role user,
+read-only filesystem and bounded temporary mounts without a network or model.
+The frontend probe also runs its actual entrypoint and validates nginx under
+the guarded numeric UID. A failed build or probe publishes no successful image
+environment. Build/import success does not establish product or laptop readiness.
+
+Compose accepts both the public image environment and the separate private
+operator environment; keep private role material outside the image build output:
+
+```sh
+docker compose --env-file /path/to/guarded-images.env --env-file /path/to/private/guarded.env \
+  -f docker-compose.guarded.yml --profile full-guarded-local config --quiet
+```
+
 The operator must supply these actual dependencies before starting the roles:
 
-- Admitted **digest-pinned production images** for engine, backend, reviewer and
+- Admitted **immutable local image IDs or digest-pinned production images** for engine, backend, reviewer and
   frontend, supplied through `SKL_GUARDED_{ENGINE,BACKEND,REVIEWER,FRONTEND}_IMAGE`.
   The engine needs the pinned local semantic embedding dependencies, and the
   backend needs the qualified thin Chroma HTTP client. Ordinary image builds do
@@ -82,10 +115,15 @@ file mounts `/data`, while the ordinary profile's historic volume remains intact
 Role manifests are read by one known composition entrypoint:
 
 ```text
-python -m skeleton.app.guarded_stack engine   --manifest /run/skeleton/engine.json
-python -m skeleton.app.guarded_stack backend  --manifest /run/skeleton/backend.json
-python -m skeleton.app.guarded_stack reviewer --manifest /run/skeleton/reviewer.json
+python -m skeleton.app.guarded_stack engine   --supervise --manifest /run/skeleton/engine.json
+python -m skeleton.app.guarded_stack backend  --supervise --manifest /run/skeleton/backend.json
+python -m skeleton.app.guarded_stack reviewer --supervise --manifest /run/skeleton/reviewer.json
 ```
+
+Known-role supervision restarts a completed intentional native-session renewal
+with the same operator artifact/policy pins and fresh process custody. The old
+activation is held and physically drained before its replacement reattests
+sources and reviewer. Unexpected startup or custody failure remains a hold.
 
 Set manifest listeners to the corresponding container port (`8001` for engine and
 backend; `8463` for reviewer). Internal client destinations use `skeleton`,

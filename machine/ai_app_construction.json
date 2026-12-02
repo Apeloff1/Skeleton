@@ -10219,7 +10219,15 @@
     }
   },
   "first_install_continuation_2026_10_15": {
-    "guarded_payload_2026_12_02": {"owners": ["skeleton/app/manifest.json", "scripts/windows/build_installer.ps1", ".github/workflows/windows-installer.yml"], "contract": "Installed source payloads include the declared guarded Compose topology, local installation guidance, canonical role/source/reviewer/embedding helpers and all model/embedding plus mandatory machine contracts. The Windows installer workflow sparse checkout includes each required public root before build. The exact archived SourceRef assembly required_paths remain authoritative; private role manifests, credentials, downloaded weights and task fixture artifacts are never archive inputs.", "acceptance": "Actual Git tree archive inclusion and byte identity checks over the required public files, plus portable Windows payload path checks; source archive proof does not qualify a Windows EXE, production image or target laptop."},
+    "guarded_payload_2026_12_02": {
+      "owners": [
+        "skeleton/app/manifest.json",
+        "scripts/windows/build_installer.ps1",
+        ".github/workflows/windows-installer.yml"
+      ],
+      "contract": "Installed source payloads include the declared guarded Compose topology, local installation guidance, canonical role/source/reviewer/embedding helpers and all model/embedding plus mandatory machine contracts. The Windows installer workflow sparse checkout includes each required public root before build. The exact archived SourceRef assembly required_paths remain authoritative; private role manifests, credentials, downloaded weights and task fixture artifacts are never archive inputs.",
+      "acceptance": "Actual Git tree archive inclusion and byte identity checks over the required public files, plus portable Windows payload path checks; source archive proof does not qualify a Windows EXE, production image or target laptop."
+    },
     "native_windows_provider_and_health": {
       "stop_acknowledgement": "The native Windows Stop owner retains the private API process receipt unless the exact observed process handle acknowledges exit and the start-owned 127.0.0.1 API port from the private process receipt is observed closed within bounded time. A later configuration edit cannot substitute a different port. A pending process exit, live listener or unknown socket result denies stop success and preserves recovery custody. Never kill an unverified child, process tree or foreign listener; Windows redirector job semantics are source evidence only and require physical laptop qualification.",
       "process_custody": "The existing Windows launcher records the actual native API process PID, UTC start identity, explicit install-owned virtual-environment Python path, observed executable and digest of the exact known -m skeleton.app.windows_first_install serve command. Windows CIM or Linux procfs observations revalidate that custody before reuse/stop. A numeric PID, process name, missing/malformed receipt, changed process generation or unrelated Python process is insufficient: never terminate or overwrite a live unverified process record. Stale records may be preserved separately only after observing that their original PID is no longer live.",
@@ -10533,7 +10541,7 @@
       "publication": "validate complete finite closed payload before mutation; write bounded temporary sibling then atomic rename; corrupt, foreign or oversized reads leave current profile untouched",
       "controls": "explicit F6 Save records and F9 Load records use the ordinary InputMap/physics path; completed-run records also persist at the maintained result boundary",
       "qualification": "observed file-backed save, live-profile mutation and exact reload comparison plus corruption/foreign/oversize refusal; save_verified only after all checks succeed",
-      "isolation": "native qualification requires owned temporary child-only userdata; Linux XDG_DATA_HOME supported and checked before profile access; no global or HOME mutation; unsupported isolation cannot qualify native save/load",
+      "isolation": "Native qualification requires owned temporary child-only userdata. Linux uses XDG_DATA_HOME; Windows uses fresh private per-child APPDATA and LOCALAPPDATA directories. A temporary child-only SKELETON_FORGE_NATIVE_USERDATA_ROOT binds that proof scope: Windows generated Godot must normalize separators/case and verify APPDATA equals root/Roaming, LOCALAPPDATA equals root/Local and actual globalized user:// stays beneath APPDATA with a directory boundary; ambient player APPDATA alone cannot qualify. Normal GUI play retains real player storage and Linux XDG checks remain unchanged. The actual pinned direct Godot engine must write through user:// into the admitted child directory and exit with observed ownership before save/load qualifies. No global, HOME or existing user-state mutation. Console-shell wrapper launchers do not qualify the direct engine or its cancellation/process custody; unsupported isolation cannot qualify native save/load.",
       "authority": "derived game-local records contain no consent, credentials, execution grants, model policy or proof flags; no new app store, provider or promotion authority"
     }
   },
@@ -10830,6 +10838,36 @@
         "reviewer": "The reviewer role drains its bounded physical evaluation worker and private child before intentional renewal. No logical timeout releases native capacity or silently substitutes an evaluator.",
         "reviewer_cancellation": "An observed caller/deadline cancellation that intentionally retires the exact native child may request reserved exit 75 only after worker and child drainage is proven. Existing known role supervision then creates a fresh process/session from unchanged operator pins and reattests readiness. Artifact drift, unexplained child failure and uncertain drainage remain terminal holds rather than automatic retries.",
         "failure": "Invalid configuration, failed source/reviewer/model custody, failed physical drain or unexpected child exit holds the role; local supervision restarts only an intentional completed renewal, while stop signals forward to the current known child and wait for its actual exit. Historical acceptance receipts do not establish readiness after reboot."
+      },
+      "guarded_role_images": {
+        "owner": "Existing deployment and guarded role composition; image construction is not source migration or activation authority.",
+        "build_files": [
+          "Dockerfile.guarded",
+          "Dockerfile.guarded.dockerignore",
+          "scripts/build_guarded_images.py"
+        ],
+        "base_image": "python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34",
+        "platforms": "Pinned upstream Linux amd64/arm64 glibc base; Windows Docker Desktop must use its Linux VM. Backend bcrypt4 and engine bcrypt5 dependency graphs remain separate. Native and semantic artifacts, private role files, secrets and source databases never enter image contexts.",
+        "roles": {
+          "engine": {
+            "uid": 21028,
+            "dependencies": "Canonical root project core + local-inference + guarded-local extras; actual ONNX/tokenizers/regex imports are probed without model acquisition."
+          },
+          "reviewer": {
+            "uid": 21027,
+            "dependencies": "Same pinned native-capable glibc dependency stage; distinct final identity and private reviewer volume. No application source writer or generator secret volume."
+          },
+          "backend": {
+            "uid": 21029,
+            "dependencies": "Existing backend requirements + declared backend guarded-local thin Chroma client and canonical bounded regex; no local ONNX inference owner in the backend."
+          },
+          "frontend": {
+            "uid": 10001,
+            "dependencies": "Existing production frontend Dockerfile. Probe the exact guarded runtime UID and read-only/tmpfs configuration; never relabel an unexecuted UI as qualified."
+          }
+        },
+        "provenance": "Known builder archives the reviewed Git commit into a fresh bounded public-only context, builds known targets only, observes actual Docker image IDs and import/UID checks, and emits immutable local image references. A local image ID is distinguished from a registry manifest digest; no push or release approval is inferred.",
+        "failure": "Missing Linux Docker daemon, unsupported platform, insufficient workspace reserve, unpinned or missing declared source, failed build/import/UID proof or cancellation prevents successful build receipt. An image being built/probed does not initialize replicas, change source epochs, acquire models, create private role credentials or establish guarded/laptop/model readiness."
       }
     },
     "acceptance": [
