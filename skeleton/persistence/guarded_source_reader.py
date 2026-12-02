@@ -1,0 +1,175 @@
+"""Read-only engine custody over live, signed application source projections.
+
+The application retains decryption and mutation authority. This consumer binds
+its durable execution to that application's exact committed command and current
+active lineage. A source epoch is a read witness here, never proof that this
+process owns or fences the remote writers.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import fields, replace
+from datetime import datetime
+from typing import Any
+
+from skeleton.ai.runtime.inference.canonical_owner_source_loader import CanonicalOwnerSourceCollectionLoader
+from skeleton.ai.runtime.inference.canonical_source_custody import CanonicalSegmentSourceAuthority
+from skeleton.context.sealed_sandwich import SealedContextBoundaryError, SealedContextIntegrityError
+from skeleton.contracts.conversation import ConversationMessage, ConversationThread
+from skeleton.contracts.conversation import ConversationAuthorType
+from skeleton.context.instruction_policy import InstructionPolicy
+from skeleton.persistence.memory_repository import MongoMemoryRepository
+from skeleton.persistence.mongo_source_epoch import MongoCanonicalSourceEpoch
+from skeleton.persistence.source_writer_custody import MongoSourceCustodyVerifier, SourceDeploymentBinding
+
+
+def _decode_record(cls: type, value: object):
+    if type(value) is not dict or set(value) != {field.name for field in fields(cls)}:
+        raise SealedContextBoundaryError("closed canonical conversation projection required")
+    data = dict(value)
+    for name in ("created_at", "updated_at"):
+        if name in data:
+            if type(data[name]) is not str or len(data[name]) > 40:
+                raise SealedContextBoundaryError("canonical source timestamp invalid")
+            data[name] = datetime.fromisoformat(data[name])
+    if cls is ConversationMessage:
+        for name in ("attachment_refs", "tool_receipt_refs", "provider_receipt_refs", "memory_refs", "citation_refs", "artifact_refs"):
+            if type(data[name]) is not list:
+                raise SealedContextBoundaryError("canonical source references invalid")
+            data[name] = tuple(data[name])
+        if type(data["context_source_snapshot"]) is not list or any(type(row) is not list or len(row) != 2 for row in data["context_source_snapshot"]):
+            raise SealedContextBoundaryError("canonical source snapshot invalid")
+        data["context_source_snapshot"] = tuple(tuple(row) for row in data["context_source_snapshot"])
+    try:
+        return cls(**data)
+    except (TypeError, ValueError):
+        raise SealedContextBoundaryError("canonical source contract invalid") from None
+
+
+class _SignedProjection:
+    """Detached verified read result, intentionally exposing no writer API."""
+    def __init__(self, payload: dict):
+        self.thread = _decode_record(ConversationThread, payload["thread"])
+        self.messages = tuple(_decode_record(ConversationMessage, row) for row in payload["messages"])
+        terminal = tuple(message for message in self.messages
+                         if message.author_type is ConversationAuthorType.SYSTEM_DERIVED
+                         and message.parent_message_id is not None
+                         and any(ref.startswith("chat-terminal:") for ref in message.artifact_refs))
+        excluded = {message.message_id for message in terminal} | {message.parent_message_id for message in terminal}
+        self.messages = tuple(message for message in self.messages if message.message_id not in excluded)
+
+    def _scope(self, thread_id: str, tenant_id: str, owner_id: str) -> None:
+        if (thread_id, tenant_id, owner_id) != (self.thread.thread_id, self.thread.tenant_id, self.thread.owner_id):
+            raise SealedContextBoundaryError("signed conversation scope mismatch")
+
+    async def get_thread(self, thread_id: str, *, tenant_id: str, owner_id: str):
+        self._scope(thread_id, tenant_id, owner_id)
+        return self.thread
+
+    async def active_transcript(self, thread_id: str, *, tenant_id: str, owner_id: str):
+        self._scope(thread_id, tenant_id, owner_id)
+        return self.messages
+
+
+class SignedExecutionSourceFactory:
+    """Exact startup-owned consumer of remote writers and real memory reads."""
+    def __init__(self, *, service: Any, binding: SourceDeploymentBinding,
+                 verifier: MongoSourceCustodyVerifier, epoch: MongoCanonicalSourceEpoch,
+                 memory: MongoMemoryRepository, memory_namespace: str,
+                 instruction_policies: tuple[InstructionPolicy, ...] = ()):
+        from skeleton.api.engine_service import EngineExecutionService
+        if (type(binding) is not SourceDeploymentBinding or type(verifier) is not MongoSourceCustodyVerifier
+                or type(service) is not EngineExecutionService or service.require_explicit_start is not True
+                or getattr(service.execution_start_allowed, "__func__", None) is not EngineExecutionService.execution_start_allowed
+                or type(epoch) is not MongoCanonicalSourceEpoch or type(memory) is not MongoMemoryRepository
+                or verifier.binding != binding or epoch.source_binding != binding
+                or verifier.database is not epoch._database
+                or memory.canonical_source_epoch is not epoch
+                or memory.records.database.name != binding.memory_database
+                or memory.records.database.client is not epoch._database.client
+                or type(memory_namespace) is not str or not memory_namespace
+                or len(memory_namespace) > 128
+                or not callable(getattr(getattr(service, "submissions", None), "get_by_execution_id", None))
+                or not callable(getattr(getattr(service, "repository", None), "get", None))):
+            raise SealedContextBoundaryError("trusted signed source composition invalid")
+        if (type(instruction_policies) is not tuple or len(instruction_policies) > 16
+                or any(type(policy) is not InstructionPolicy for policy in instruction_policies)
+                or len({policy.identity for policy in instruction_policies}) != len(instruction_policies)):
+            raise SealedContextBoundaryError("trusted instruction policy inventory invalid")
+        self.service, self.binding, self.verifier, self.epoch = service, binding, verifier, epoch
+        self.memory, self.memory_namespace = memory, memory_namespace
+        self.instruction_policies = instruction_policies
+        self._start_allowed = EngineExecutionService.execution_start_allowed
+
+    def bind_execution(self, execution_id: str):
+        if type(execution_id) is not str or not execution_id or len(execution_id) > 512:
+            raise SealedContextBoundaryError("durable execution identity required")
+        return CanonicalSegmentSourceAuthority(loader=_BoundSignedSources(self, execution_id))
+
+
+class _BoundSignedSources:
+    def __init__(self, factory: SignedExecutionSourceFactory, execution_id: str):
+        self.factory, self.execution_id = factory, execution_id
+
+    def _owned(self, tenant_id: str, actor_id: str, context_id: str):
+        stored = self.factory.service.submissions.get_by_execution_id(self.execution_id)
+        execution = self.factory.service.repository.get(self.execution_id)
+        if stored is None or execution is None:
+            raise SealedContextBoundaryError("durable execution missing")
+        command = stored.command
+        if self.factory._start_allowed(self.factory.service, command) is not True:
+            raise SealedContextBoundaryError("durable execution has not been explicitly started")
+        handoff, operation = command.compiled_context, command.operation
+        if (handoff.execution_id != self.execution_id or execution.request.execution_id != self.execution_id
+                or handoff.tenant_id != tenant_id or operation.tenant_id != tenant_id
+                or operation.actor_id != actor_id or handoff.context_id != context_id
+                or handoff.operation_id != operation.operation_id or execution.operation_id != operation.operation_id
+                or command.execution_request.identity_digest != execution.request.identity_digest
+                or execution.cancellation_requested or execution.terminal
+                or type(execution.version) is not int or execution.version < 1
+                or type(handoff.turn_id) is not str or not handoff.turn_id):
+            raise SealedContextBoundaryError("durable execution scope revoked")
+        return (execution.version, getattr(execution, "checkpoint_version", None), command.as_dict(), handoff.turn_id)
+
+    async def read_current(self, *, tenant_id: str, actor_id: str, context_id: str):
+        try:
+            scope = dict(tenant_id=tenant_id, actor_id=actor_id, context_id=context_id)
+            first = await asyncio.to_thread(self._owned, **scope)
+            epoch = await self.factory.epoch.read_epoch(**scope)
+            projection = await self.factory.verifier.read_current_context(**scope, epoch=epoch, turn_id=first[3])
+            if projection["command"] != first[2]:
+                raise SealedContextIntegrityError("application and engine command differ")
+            view = _SignedProjection(projection)
+            loader = CanonicalOwnerSourceCollectionLoader(
+                conversation=view, **scope, thread_id=view.thread.thread_id,
+                memory=self.factory.memory, memory_namespace=self.factory.memory_namespace,
+                shared_epoch=self.factory.epoch,
+            )
+            current = await loader.read_current(**scope)
+            if self.factory.instruction_policies:
+                policies = tuple(policy.to_segment(
+                    tenant_id=tenant_id, purpose="model-inference",
+                    created_at=view.thread.created_at, mandatory=True,
+                ) for policy in self.factory.instruction_policies)
+                # Independent operator policies add actual content and stable
+                # policy identities, never hashes copied from the handoff.
+                from hashlib import sha256
+                import json
+                version_material = json.dumps([current.version, [policy.identity for policy in self.factory.instruction_policies]], separators=(",", ":")).encode()
+                current = replace(current, segments=current.segments + policies,
+                                  version=int.from_bytes(sha256(version_material).digest()[:16], "big") or 1)
+            # Fresh remote custody, rather than a second read of the detached
+            # projection, closes edits/deletion during actual memory/source I/O.
+            confirmed = await self.factory.verifier.read_current_context(**scope, epoch=epoch, turn_id=first[3], thread_id=view.thread.thread_id)
+            second = await asyncio.to_thread(self._owned, **scope)
+            final_epoch = await self.factory.epoch.read_epoch(**scope)
+            if confirmed != projection or first != second or final_epoch != epoch:
+                raise SealedContextIntegrityError("canonical source custody changed")
+            return current
+        except (SealedContextBoundaryError, SealedContextIntegrityError):
+            raise
+        except Exception:
+            raise SealedContextBoundaryError("signed canonical source unavailable") from None
+
+
+__all__ = ["SignedExecutionSourceFactory"]

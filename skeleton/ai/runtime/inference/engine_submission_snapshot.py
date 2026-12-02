@@ -80,6 +80,13 @@ class EngineSubmissionCompiledInputLoader:
     def _read_owned(service: Any, execution_id: str):
         stored = service.submissions.get_by_execution_id(execution_id)
         execution = service.repository.get(execution_id)
+        # The canonical service owns durable held/start admission. Preserve
+        # protocol-only legacy readers, but never bypass that real owner when
+        # it is present: a held command is not permission to inspect prompts.
+        start_allowed = getattr(service, "execution_start_allowed", None)
+        if stored is not None and start_allowed is not None:
+            if not callable(start_allowed) or start_allowed(stored.command) is not True:
+                raise SealedContextBoundaryError("durable execution has not been started")
         return stored, execution
 
     async def read(
@@ -395,6 +402,42 @@ class ScopedEngineCompiledSnapshotReader:
             tenant_scope_id=tenant_scope_id, context_id=context_id,
             request_digest=request_digest,
         )
+
+    async def resolve_execution_scope(
+        self, *, tenant_scope_id: str, context_id: str, request_digest: str,
+    ) -> dict[str, str]:
+        """Read the actor from the executing durable owner, never request claims."""
+        bound = self._scope.get()
+        if (bound is None or asyncio.current_task() is not bound.owner_task
+                or (bound.tenant_id, bound.context_id, bound.request_digest)
+                != (tenant_scope_id, context_id, request_digest)):
+            raise SealedContextBoundaryError("activation scope is not executing")
+        try:
+            stored, execution = await asyncio.to_thread(
+                EngineSubmissionCompiledInputLoader._read_owned,
+                self._service, bound.execution_id,
+            )
+            command = stored.command
+            handoff, operation = command.compiled_context, command.operation
+            if (handoff.execution_id != bound.execution_id
+                    or execution.request.execution_id != bound.execution_id
+                    or handoff.tenant_id != tenant_scope_id
+                    or operation.tenant_id != tenant_scope_id
+                    or handoff.context_id != context_id
+                    or execution.operation_id != operation.operation_id
+                    or command.execution_request.identity_digest != execution.request.identity_digest
+                    or type(operation.actor_id) is not str or not operation.actor_id
+                    or execution.cancellation_requested or execution.terminal):
+                raise SealedContextBoundaryError("activation owner scope revoked")
+            # Detached scalars; no stored command or request object becomes an
+            # authority that a caller can mutate after this await.
+            return dict(execution_id=bound.execution_id, tenant_id=tenant_scope_id,
+                        actor_id=operation.actor_id, context_id=context_id,
+                        request_digest=request_digest)
+        except SealedContextBoundaryError:
+            raise
+        except Exception:
+            raise SealedContextBoundaryError("activation owner unavailable") from None
 
 
 __all__ = [
