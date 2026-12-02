@@ -80,3 +80,21 @@ def test_real_git_archive_carries_exact_public_payload_bytes_without_private_sta
         assert '.env' not in names
         assert not any(path.startswith(('data/', '.venv/', 'node_modules/', 'artifacts/')) for path in names)
         assert not any(path.endswith(('.gguf', '.pem', '.key')) for path in names)
+
+
+def test_windows_workflow_sparse_checkout_carries_required_public_sources():
+    workflow = (ROOT / '.github/workflows/windows-installer.yml').read_text()
+    section = workflow.split('          sparse-checkout: |\n', 1)[1].split('\n\n', 1)[0]
+    selected = [line.strip().strip('/') for line in section.splitlines() if line.strip()]
+    assert 'docker-compose.guarded.yml' in selected
+    for path in required_paths():
+        assert any(path == entry or path.startswith(entry + '/') for entry in selected), path
+    # The native first-install workflow selects all public roots, then omits
+    # unrelated large historical trees. It already admits this new root file.
+    native = (ROOT / '.github/workflows/windows-first-install.yml').read_text()
+    native_section = native.split('          sparse-checkout: |\n', 1)[1].split('\n\n', 1)[0]
+    assert '            /*' in native_section
+    assert '!/docker-compose.guarded.yml' not in native_section
+    for path in required_paths():
+        assert not any(path == line.strip()[2:].rstrip('/') or path.startswith(line.strip()[2:])
+                       for line in native_section.splitlines() if line.strip().startswith('!/')), path
