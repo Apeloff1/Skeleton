@@ -541,10 +541,12 @@ function Get-SkeletonApiProcess {
     $verified = $false
     try {
         $names = @($receipt.PSObject.Properties.Name | Sort-Object)
-        if (($names -join ',') -cne 'command_sha256,executable_path,pid,python_path,schema,started_utc' -or
+        if (($names -join ',') -cne 'api_port,command_sha256,executable_path,pid,python_path,schema,started_utc' -or
             $receipt.schema -cne 'skeleton.windows-native-api-process.v1' -or
             -not ($receipt.pid -is [int] -or $receipt.pid -is [long]) -or
-            $receipt.pid -le 0 -or $receipt.pid -gt [int]::MaxValue) { return $null }
+            $receipt.pid -le 0 -or $receipt.pid -gt [int]::MaxValue -or
+            -not ($receipt.api_port -is [int] -or $receipt.api_port -is [long]) -or
+            $receipt.api_port -lt 1024 -or $receipt.api_port -gt 65535) { return $null }
         $config = Get-SkeletonConfig -Layout $Layout
         $python = Get-SkeletonVenvPython -RepoRoot ([string]$config.repo_root)
         $proc = Get-Process -Id $receipt.pid -ErrorAction Stop
@@ -554,6 +556,7 @@ function Get-SkeletonApiProcess {
         $observed = Get-SkeletonNativeProcessIdentity -ProcessId $receipt.pid -PythonPath $python
         if (-not $observed) { return $null }
         foreach ($field in $names) {
+            if ($field -ceq 'api_port') { continue }  # Bound by the start-owned private environment receipt.
             if ($receipt.$field -cne $observed.$field) { return $null }
         }
         if ($proc.StartTime.ToUniversalTime().ToString('o') -cne $receipt.started_utc) { return $null }
@@ -602,6 +605,7 @@ function Start-SkeletonApi {
     if (-not $identity) {
         throw 'The launched API process identity could not be verified. Inspect the install logs; no unrelated process will be stopped automatically.'
     }
+    $identity | Add-Member -NotePropertyName api_port -NotePropertyValue ([int]$envMap['SKELETON_API_PORT'])
     $temporary = $Layout.PidFile + '.tmp-' + [guid]::NewGuid().ToString('n')
     $identity | ConvertTo-Json -Compress | Set-Content -LiteralPath $temporary -Encoding UTF8
     Set-SkeletonOwnerOnly -Path $temporary
@@ -609,11 +613,43 @@ function Start-SkeletonApi {
     return $proc
 }
 
+function Test-SkeletonApiPortClosed {
+    <# Only an explicit loopback connection refusal proves closure; timeout/error is unknown. #>
+    [CmdletBinding()] param([ValidateRange(1024, 65535)][int]$Port)
+    $client = [Net.Sockets.TcpClient]::new()
+    try {
+        $connection = $client.ConnectAsync('127.0.0.1', $Port)
+        if (-not $connection.Wait(250)) { return $false }
+        return $false  # A successful connection means a listener still owns the port.
+    }
+    catch {
+        $failure = $_.Exception
+        for ($depth = 0; $failure -and $depth -lt 5; $depth++) {
+            if ($failure -is [Net.Sockets.SocketException]) {
+                return $failure.SocketErrorCode -eq [Net.Sockets.SocketError]::ConnectionRefused
+            }
+            $failure = $failure.InnerException
+        }
+        return $false
+    }
+    finally { $client.Dispose() }
+}
+
+function Wait-SkeletonApiPortClosed {
+    [CmdletBinding()] param([ValidateRange(1024, 65535)][int]$Port, [ValidateRange(1, 5000)][int]$TimeoutMilliseconds = 3000)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
+        if (Test-SkeletonApiPortClosed -Port $Port) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+
 function Stop-SkeletonApi {
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
     $proc = Get-SkeletonApiProcess -Layout $Layout
+    $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
     if (-not $proc -and (Test-Path -LiteralPath $Layout.PidFile)) {
-        $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
         $oldId = 0
         $raw = if ($receipt -and $receipt.PSObject.Properties.Name -contains 'pid') { [string]$receipt.pid }
             else { (Get-Content -LiteralPath $Layout.PidFile -Raw).Trim() }
@@ -622,7 +658,27 @@ function Stop-SkeletonApi {
             throw 'The recorded PID is live but does not match the installed API process. It was not stopped; inspect it manually.'
         }
     }
-    if ($proc) { $proc.Kill(); $proc.WaitForExit(10000) | Out-Null }
+    if ($proc) {
+        $port = 0
+        if (-not [int]::TryParse([string]$receipt.api_port, [ref]$port) -or $port -lt 1024 -or $port -gt 65535) {
+            throw 'The recorded API port is invalid. The process receipt was retained; inspect the private install configuration.'
+        }
+        $proc.Kill()
+        if (-not $proc.WaitForExit(10000)) {
+            throw 'The tracked API process has not acknowledged exit. Its receipt was retained; inspect the process and logs before retrying.'
+        }
+        if (-not (Wait-SkeletonApiPortClosed -Port $port)) {
+            throw 'The tracked launcher exited but the API port remains open or unverified. Its receipt was retained; inspect the prior API child or conflicting listener manually.'
+        }
+    }
+    elseif ($receipt -and $receipt.PSObject.Properties.Name -contains 'api_port' -and
+        $receipt.PSObject.Properties.Name -contains 'schema' -and $receipt.schema -ceq 'skeleton.windows-native-api-process.v1') {
+        $port = 0
+        if (-not [int]::TryParse([string]$receipt.api_port, [ref]$port) -or $port -lt 1024 -or $port -gt 65535 -or
+            -not (Wait-SkeletonApiPortClosed -Port $port)) {
+            throw 'The prior API process is gone but its port remains open or unverified. Its receipt was retained; inspect the prior child or conflicting listener manually.'
+        }
+    }
     if (Test-Path -LiteralPath $Layout.PidFile) { Remove-Item -LiteralPath $Layout.PidFile -Force }
     return [bool]$proc
 }

@@ -217,6 +217,56 @@ Describe 'Wait-SkeletonApi startup identity' {
     }
 }
 
+Describe 'Native API stop acknowledgement' {
+    It 'preserves recovery custody when <scenario>' -TestCases @(
+        @{ scenario = 'the exact process has not exited'; exitAcknowledged = $false; portClosed = $true; message = '*not acknowledged exit*' },
+        @{ scenario = 'the launcher exited but the API listener remains'; exitAcknowledged = $true; portClosed = $false; message = '*port remains open or unverified*' }
+    ) {
+        param($scenario, $exitAcknowledged, $portClosed, $message)
+        InModuleScope SkeletonFirstInstall -Parameters @{ exitAcknowledged = $exitAcknowledged; portClosed = $portClosed; message = $message } {
+            param($exitAcknowledged, $portClosed, $message)
+            $script:stopExitAcknowledged = $exitAcknowledged
+            $script:stopPortClosed = $portClosed
+            $script:ownedProcess = [pscustomobject]@{ Id = 731 }
+            $script:ownedProcess | Add-Member -MemberType ScriptMethod -Name Kill -Value { }
+            $script:ownedProcess | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($timeout) return $script:stopExitAcknowledged }
+            Mock Get-SkeletonApiProcess { $script:ownedProcess }
+            Mock Read-SkeletonApiProcessReceipt { [pscustomobject]@{ schema = 'skeleton.windows-native-api-process.v1'; pid = 731; api_port = 8877 } }
+            Mock Get-SkeletonConfig { [pscustomobject]@{ port = 9999 } }
+            Mock Wait-SkeletonApiPortClosed { return $script:stopPortClosed }
+            Mock Remove-Item { }
+            { Stop-SkeletonApi -Layout ([pscustomobject]@{ PidFile = 'owned-receipt' }) } | Should -Throw -ExpectedMessage $message
+            Should -Invoke Remove-Item -Times 0
+            Should -Invoke Get-SkeletonConfig -Times 0
+            if ($exitAcknowledged) {
+                Should -Invoke Wait-SkeletonApiPortClosed -Times 1 -ParameterFilter { $Port -eq 8877 }
+            }
+            else { Should -Invoke Wait-SkeletonApiPortClosed -Times 0 }
+        }
+    }
+    It 'keeps a dead launcher receipt when an unverified prior child still owns the recorded port' {
+        InModuleScope SkeletonFirstInstall {
+            Mock Get-SkeletonApiProcess { return $null }
+            Mock Read-SkeletonApiProcessReceipt { [pscustomobject]@{ schema = 'skeleton.windows-native-api-process.v1'; pid = 731; api_port = 8877 } }
+            Mock Test-Path { return $true }
+            Mock Get-Process { return $null }
+            Mock Wait-SkeletonApiPortClosed { return $false }
+            Mock Remove-Item { }
+            { Stop-SkeletonApi -Layout ([pscustomobject]@{ PidFile = 'owned-receipt' }) } | Should -Throw '*prior API process is gone*'
+            Should -Invoke Remove-Item -Times 0
+            Should -Invoke Wait-SkeletonApiPortClosed -Times 1 -ParameterFilter { $Port -eq 8877 }
+        }
+    }
+    It 'distinguishes a real loopback listener from an observed closed port' {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $port = $listener.LocalEndpoint.Port
+        try { Test-SkeletonApiPortClosed -Port $port | Should -BeFalse }
+        finally { $listener.Stop() }
+        Wait-SkeletonApiPortClosed -Port $port -TimeoutMilliseconds 1000 | Should -BeTrue
+    }
+}
+
 Describe 'Invoke-SkeletonWithEnvironment' {
     It 'sets variables only for the block and restores them' {
         $env:SKELETON_PESTER_PROBE = 'before'
@@ -287,7 +337,7 @@ Describe 'API process tracking' {
         $foreign = Start-Process -FilePath $python -ArgumentList ('"' + $scriptPath + '"') -PassThru
         try {
             $record = [ordered]@{
-                schema = 'skeleton.windows-native-api-process.v1'; pid = $foreign.Id
+                schema = 'skeleton.windows-native-api-process.v1'; pid = $foreign.Id; api_port = 8877
                 started_utc = $foreign.StartTime.ToUniversalTime().ToString('o')
                 python_path = $python; executable_path = $python; command_sha256 = ('0' * 64)
             }
@@ -306,7 +356,7 @@ Describe 'API process tracking' {
     It 'rejects a changed process start identity before permitting reuse or stop' {
         InModuleScope SkeletonFirstInstall {
             $receipt = [pscustomobject]@{
-                schema = 'skeleton.windows-native-api-process.v1'; pid = 731
+                schema = 'skeleton.windows-native-api-process.v1'; pid = 731; api_port = 8877
                 started_utc = '2026-12-02T01:00:00.0000000Z'; python_path = 'python'
                 executable_path = 'python'; command_sha256 = ('0' * 64)
             }
@@ -327,7 +377,7 @@ Describe 'API process tracking' {
         InModuleScope SkeletonFirstInstall {
             $started = ([DateTime]::Parse('2026-12-02T01:00:00Z')).ToUniversalTime()
             $receipt = [pscustomobject]@{
-                schema = 'skeleton.windows-native-api-process.v1'; pid = [long]731
+                schema = 'skeleton.windows-native-api-process.v1'; pid = [long]731; api_port = 8877
                 started_utc = $started.ToString('o'); python_path = 'python'
                 executable_path = 'python'; command_sha256 = ('0' * 64)
             }
