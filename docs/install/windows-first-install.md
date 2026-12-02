@@ -226,6 +226,21 @@ Docker Desktop with the WSL 2 backend and follow
 above can run alongside it. They use different ports: 8710 for native, and 3000, 8001,
 8010 and 27017 for Compose.
 
+For an installation that must include working AI, use the existing installer with
+`--production --start --require-ai` after configuring the selected engine-owned
+model. The additional required phase checks the actual canonical provider rows;
+base service health cannot complete that request while the selected AI is
+unavailable or unverified. This observes availability, not model quality or a
+successful chat journey.
+
+The separate guarded local deployment also requires authenticated replica-set
+custody, distinct reviewer keys/identity, pinned trained artifacts and explicit
+operator migration. See [Guarded local deployment](guarded-local-deployment.md).
+Do not use the native no-model bootstrap or an ordinary Compose health response
+as evidence that this guarded profile is operational. Its production images and
+actual laptop still require the listed qualification; `--full` retains the legacy
+Chroma persistence hold.
+
 ## Continuous verification
 
 `.github/workflows/windows-first-install.yml` runs on `windows-latest`. It can be

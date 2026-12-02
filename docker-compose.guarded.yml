@@ -1,0 +1,249 @@
+# Explicit local guarded deployment; this file is a standalone Compose model.
+# Do not merge it with docker-compose.yml: the ordinary profile has different
+# database credentials, source authorities, startup ordering and legacy volumes.
+# Images and external role volumes must already be provisioned and admitted by
+# the operator. Rendering this model does not qualify an installation.
+# See docs/install/guarded-local-deployment.md before starting any service.
+
+name: skeleton-guarded
+
+x-guarded-role: &guarded-role
+  restart: unless-stopped
+  init: true
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  pids_limit: 256
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+  networks:
+    - guarded
+  profiles:
+    - guarded-local
+    - full-guarded-local
+
+x-mongo: &mongo
+  image: mongo:7.0.41@sha256:b096b4cb9269f3ebcf363be63f1c50920f786879d03a1890347a3bf33f1f0df0
+  restart: unless-stopped
+  command:
+    - mongod
+    - --replSet
+    - guarded-local
+    - --keyFile
+    - /run/mongo-secrets/replica-key
+    - --auth
+    - --bind_ip_all
+    - --wiredTigerCacheSizeGB
+    - '0.25'
+  environment:
+    MONGO_INITDB_ROOT_USERNAME_FILE: /run/mongo-secrets/username
+    MONGO_INITDB_ROOT_PASSWORD_FILE: /run/mongo-secrets/password
+  networks:
+    - guarded
+  profiles:
+    - guarded-local
+    - full-guarded-local
+  mem_limit: 768m
+  cpus: 1
+  healthcheck:
+    # Topology liveness only. Actual activation separately authenticates the
+    # declared least-privilege principal, roles, migration and writer custody.
+    test: [CMD, mongosh, --quiet, --eval, "const h=db.hello(); quit(h.setName==='guarded-local' && (h.isWritablePrimary===true || h.secondary===true) ? 0 : 1)"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 30s
+
+services:
+  mongo-0:
+    <<: *mongo
+    volumes:
+      - mongo_0_data:/data/db
+      - mongo_0_config:/data/configdb
+      - mongo_secrets:/run/mongo-secrets:ro
+
+  mongo-1:
+    <<: *mongo
+    volumes:
+      - mongo_1_data:/data/db
+      - mongo_1_config:/data/configdb
+      - mongo_secrets:/run/mongo-secrets:ro
+
+  mongo-2:
+    <<: *mongo
+    volumes:
+      - mongo_2_data:/data/db
+      - mongo_2_config:/data/configdb
+      - mongo_secrets:/run/mongo-secrets:ro
+
+  local-reviewer:
+    <<: *guarded-role
+    image: ${SKL_GUARDED_REVIEWER_IMAGE:?Set an admitted reviewer image reference with its sha256 digest}
+    user: '21027:21027'
+    command: [python, -m, skeleton.app.guarded_stack, reviewer, --manifest, /run/skeleton/reviewer.json]
+    mem_limit: 3g
+    cpus: 2
+    volumes:
+      # Distinct role volume: generator/client keys are never mounted here.
+      - reviewer_role:/run/skeleton:ro
+      - ${SKL_GUARDED_NATIVE_DIR:?Set the admitted native artifact directory}:/app/local-ai:ro
+    # No unauthenticated readiness substitute. The engine must complete the
+    # actual signed v2 challenge and both review phases over pinned mTLS.
+    healthcheck:
+      disable: true
+
+  skeleton:
+    <<: *guarded-role
+    image: ${SKL_GUARDED_ENGINE_IMAGE:?Set an admitted engine image reference with its sha256 digest}
+    user: '21028:21028'
+    command: [python, -m, skeleton.app.guarded_stack, engine, --manifest, /run/skeleton/engine.json]
+    mem_limit: 4g
+    cpus: 2
+    ports:
+      - '127.0.0.1:${SKELETON_PORT:-8010}:8001'
+    volumes:
+      - engine_role:/run/skeleton:ro
+      - engine_data:/app/data
+      - ${SKL_GUARDED_NATIVE_DIR:?Set the admitted native artifact directory}:/app/local-ai:ro
+      - ${SKL_GUARDED_EMBEDDING_DIR:?Set the admitted semantic embedding artifact directory}:/app/local-embeddings:ro
+    depends_on:
+      mongo-0:
+        condition: service_healthy
+      mongo-1:
+        condition: service_healthy
+      mongo-2:
+        condition: service_healthy
+      local-reviewer:
+        condition: service_started
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v1/health/ready', timeout=5).read()"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 60s
+
+  backend:
+    <<: *guarded-role
+    # Dragon retains its existing admitted web capture boundary. Only the
+    # application role has outbound networking; inference/review stay private.
+    networks:
+      - guarded
+      - product_egress
+    image: ${SKL_GUARDED_BACKEND_IMAGE:?Set an admitted backend image reference with its sha256 digest}
+    user: '21029:21029'
+    command: [python, -m, skeleton.app.guarded_stack, backend, --manifest, /run/skeleton/backend.json]
+    mem_limit: 2g
+    cpus: 2
+    ports:
+      - '127.0.0.1:${BACKEND_PORT:-8001}:8001'
+    volumes:
+      - backend_role:/run/skeleton:ro
+      - backend_data:/app/data
+    # The backend publishes source custody through Mongo before waiting for
+    # engine embeddings. Neither role may wait for the other's HTTP health.
+    depends_on:
+      mongo-0:
+        condition: service_healthy
+      mongo-1:
+        condition: service_healthy
+      mongo-2:
+        condition: service_healthy
+      local-reviewer:
+        condition: service_started
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/health/ready', timeout=5).read()"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 60s
+
+  chroma:
+    <<: *guarded-role
+    image: chromadb/chroma:latest@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6
+    user: '10001:10001'
+    profiles:
+      - full-guarded-local
+    mem_limit: 1g
+    cpus: 1
+    volumes:
+      # Separate admitted derived volume. Never retarget the legacy volume or
+      # replace a legacy container until its actual /data has been backed up.
+      - chroma_data:/data
+    environment:
+      ANONYMIZED_TELEMETRY: 'FALSE'
+    healthcheck:
+      # This image may not contain Python/curl. Actual remote heartbeat,
+      # identity and semantic query/rebuild are checked by backend bootstrap.
+      disable: true
+
+  frontend:
+    <<: *guarded-role
+    image: ${SKL_GUARDED_FRONTEND_IMAGE:?Set an admitted production frontend image reference with its sha256 digest}
+    user: '10001:10001'
+    profiles:
+      - guarded-local
+      - full-guarded-local
+    mem_limit: 256m
+    cpus: 1
+    ports:
+      - '127.0.0.1:${FRONTEND_PORT:-3000}:8080'
+    depends_on:
+      skeleton:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+      - /var/cache/nginx:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001
+      - /var/run:rw,noexec,nosuid,nodev,size=4m,uid=10001,gid=10001
+
+networks:
+  guarded:
+    internal: true
+  product_egress:
+    driver: bridge
+
+volumes:
+  # External volumes are pre-created, backed up and permissioned by the
+  # operator. Compose never initializes source identities or source epochs.
+  mongo_secrets:
+    external: true
+    name: ${SKL_GUARDED_MONGO_SECRETS_VOLUME:?Set the private admitted Mongo role volume}
+  reviewer_role:
+    external: true
+    name: ${SKL_GUARDED_REVIEWER_ROLE_VOLUME:?Set the private reviewer role volume}
+  engine_role:
+    external: true
+    name: ${SKL_GUARDED_ENGINE_ROLE_VOLUME:?Set the private engine role volume}
+  backend_role:
+    external: true
+    name: ${SKL_GUARDED_BACKEND_ROLE_VOLUME:?Set the private backend role volume}
+  mongo_0_data:
+    external: true
+    name: ${SKL_GUARDED_MONGO_0_DATA_VOLUME:?Set admitted Mongo member 0 data volume}
+  mongo_0_config:
+    external: true
+    name: ${SKL_GUARDED_MONGO_0_CONFIG_VOLUME:?Set admitted Mongo member 0 config volume}
+  mongo_1_data:
+    external: true
+    name: ${SKL_GUARDED_MONGO_1_DATA_VOLUME:?Set admitted Mongo member 1 data volume}
+  mongo_1_config:
+    external: true
+    name: ${SKL_GUARDED_MONGO_1_CONFIG_VOLUME:?Set admitted Mongo member 1 config volume}
+  mongo_2_data:
+    external: true
+    name: ${SKL_GUARDED_MONGO_2_DATA_VOLUME:?Set admitted Mongo member 2 data volume}
+  mongo_2_config:
+    external: true
+    name: ${SKL_GUARDED_MONGO_2_CONFIG_VOLUME:?Set admitted Mongo member 2 config volume}
+  engine_data:
+    external: true
+    name: ${SKL_GUARDED_ENGINE_DATA_VOLUME:?Set the admitted engine state volume}
+  backend_data:
+    external: true
+    name: ${SKL_GUARDED_BACKEND_DATA_VOLUME:?Set the admitted backend state volume}
+  chroma_data:
+    external: true
+    name: ${SKL_GUARDED_CHROMA_DATA_VOLUME:?Set the admitted derived Chroma data volume}

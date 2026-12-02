@@ -14,7 +14,9 @@ class FirstInstallProviderIdentityTests(unittest.TestCase):
         host = SimpleNamespace(ready=True, checks=[])
         provider_status = {
             "engine": "skeleton-engine",
-            "providers": ["local", "openai"],
+            "providers": [{"id": "local", "available": available, "ownership": "engine-process"},
+                          {"id": "openai", "available": False, "ownership": "engine-process"}],
+            "configured": True,
             "llm_available": available,
             "availability_observed": True,
             "active": active,
@@ -46,7 +48,7 @@ class FirstInstallProviderIdentityTests(unittest.TestCase):
                 manifest = SimpleNamespace(service=service)
                 host = SimpleNamespace(ready=True, checks=[])
                 payload = {
-                    "engine": "skeleton-engine", "providers": providers,
+                    "engine": "skeleton-engine", "providers": providers, "configured": True,
                     "llm_available": True, "availability_observed": True, "active": "local",
                 }
                 with (
