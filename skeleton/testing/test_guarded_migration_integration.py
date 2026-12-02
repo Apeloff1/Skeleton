@@ -60,7 +60,7 @@ def _qualification(tmp_path: Path):
 async def test_real_authority_requires_account_scope_and_no_orphaned_source(tmp_path: Path) -> None:
     from motor.motor_asyncio import AsyncIOMotorClient
     with _qualification(tmp_path) as (operator, binding, credentials, record):
-        client = AsyncIOMotorClient(credentials["backend_uri"], serverSelectionTimeoutMS=3000)
+        client = AsyncIOMotorClient(credentials["backend_uri"], serverSelectionTimeoutMS=3000, retryWrites=False, retryReads=False)
         try:
             authority = GuardedMigrationAuthority(client[binding.epoch_database], binding)
             scope = dict(tenant_id="test-tenant", actor_id="actor@example.invalid",
@@ -93,7 +93,7 @@ async def test_real_authority_requires_account_scope_and_no_orphaned_source(tmp_
 async def test_real_migration_authority_requires_exact_admitted_inventory_and_active_generation(tmp_path: Path) -> None:
     from motor.motor_asyncio import AsyncIOMotorClient
     with _qualification(tmp_path) as (operator, binding, credentials, record):
-        client = AsyncIOMotorClient(credentials["backend_uri"], serverSelectionTimeoutMS=3000)
+        client = AsyncIOMotorClient(credentials["backend_uri"], serverSelectionTimeoutMS=3000, retryWrites=False, retryReads=False)
         try:
             authority = GuardedMigrationAuthority(client[binding.epoch_database], binding)
             scope = dict(tenant_id="test-tenant", actor_id="existing@example.invalid",

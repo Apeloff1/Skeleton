@@ -10219,7 +10219,9 @@
     }
   },
   "first_install_continuation_2026_10_15": {
+    "guarded_payload_2026_12_02": {"owners": ["skeleton/app/manifest.json", "scripts/windows/build_installer.ps1"], "contract": "Installed source payloads include the declared guarded Compose topology, local installation guidance, canonical role/source/reviewer/embedding helpers and all model/embedding plus mandatory machine contracts. The exact archived SourceRef assembly required_paths remain authoritative; private role manifests, credentials, downloaded weights and task fixture artifacts are never archive inputs.", "acceptance": "Actual Git tree archive inclusion and byte identity checks over the required public files, plus portable Windows payload path checks; source archive proof does not qualify a Windows EXE, production image or target laptop."},
     "native_windows_provider_and_health": {
+      "stop_acknowledgement": "The native Windows Stop owner retains the private API process receipt unless the exact observed process handle acknowledges exit and the start-owned 127.0.0.1 API port from the private process receipt is observed closed within bounded time. A later configuration edit cannot substitute a different port. A pending process exit, live listener or unknown socket result denies stop success and preserves recovery custody. Never kill an unverified child, process tree or foreign listener; Windows redirector job semantics are source evidence only and require physical laptop qualification.",
       "process_custody": "The existing Windows launcher records the actual native API process PID, UTC start identity, explicit install-owned virtual-environment Python path, observed executable and digest of the exact known -m skeleton.app.windows_first_install serve command. Windows CIM or Linux procfs observations revalidate that custody before reuse/stop. A numeric PID, process name, missing/malformed receipt, changed process generation or unrelated Python process is insufficient: never terminate or overwrite a live unverified process record. Stale records may be preserved separately only after observing that their original PID is no longer live.",
       "owners": [
         "scripts/windows/SkeletonFirstInstall.psm1",
@@ -10701,6 +10703,7 @@
         ]
       },
       "held_start_protocol": {
+        "client_observation_and_cooperation": "The canonical backend/core/engine_client.py derives cooperative model-turn/provider-attempt allowance from len(cooperation_stages(normalized_policy)), including every draft, while preserving the original aggregate output and elapsed-time reserves and rejecting insufficient per-stage output. Read-only terminal observation paces its fixed request allowance across the actual requested timeout using absolute start-relative schedules; one aggregate deadline covers status/events/result I/O. Exhausting observation never cancels, resubmits or re-generates original work.",
         "owners": [
           "skeleton/api/engine_service.py",
           "skeleton/api/engine_routes.py",
