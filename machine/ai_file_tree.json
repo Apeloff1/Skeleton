@@ -66,7 +66,7 @@
       "source": "skeleton/provider_runtime.py",
       "destination": "skeleton/ai/providers/runtime.py",
       "kind": "file",
-      "source_git_object_sha": "4ddf9ea536b0592e47463984837c15166dc8d927",
+      "source_git_object_sha": "54143146632156e06be1ee878905aa90617df352",
       "role": "credential-bearing provider runtime",
       "work_package_refs": [
         "WP-W05",
@@ -98,7 +98,7 @@
       "source": "skeleton/provider_runtime.py",
       "destination": "skeleton/ai/runtime/provider_runtime.py",
       "kind": "file",
-      "source_git_object_sha": "4ddf9ea536b0592e47463984837c15166dc8d927",
+      "source_git_object_sha": "54143146632156e06be1ee878905aa90617df352",
       "role": "Existing legacy runtime import alias for the canonical credential-bearing provider runtime; a non-owning compatibility facade.",
       "work_package_refs": [
         "WP-W05",
@@ -241,7 +241,7 @@
       "source": "skeleton/persistence",
       "destination": "skeleton/ai/runtime/persistence",
       "kind": "tree",
-      "source_git_object_sha": "c9a5bf0c9d9441df5cac525141224bcd383acdaa",
+      "source_git_object_sha": "80cf308b0c7deaca780e340686d9438b9ad7f2a1",
       "role": "durable AI state and recovery",
       "work_package_refs": [
         "WP-W03",
@@ -309,7 +309,7 @@
       "source": "skeleton/context",
       "destination": "skeleton/ai/runtime/context",
       "kind": "tree",
-      "source_git_object_sha": "04ed4b12b451d9b605a221f766d2ed87897d1d07",
+      "source_git_object_sha": "d0bfdf65325abccdac7c636ab38dbe7a9b4474e7",
       "role": "context compilation",
       "work_package_refs": [
         "WP-W10"
@@ -390,7 +390,7 @@
       "source": "skeleton/memory",
       "destination": "skeleton/ai/runtime/memory",
       "kind": "tree",
-      "source_git_object_sha": "724cf1b68a897adddcb90a2045059c93a469b751",
+      "source_git_object_sha": "eb85b54629a792ecf03372d64cad5bc11a3a67bc",
       "role": "memory authority and recall",
       "work_package_refs": [
         "WP-W07"
@@ -614,7 +614,7 @@
       "source": "skeleton/api",
       "destination": "skeleton/ai/runtime/api",
       "kind": "tree",
-      "source_git_object_sha": "b1445bf73a13ef054c98aa4d176df528e238e1d8",
+      "source_git_object_sha": "c9c7e26faf7e99c1573f122b23d52cb924f3984b",
       "role": "engine API/auth/gateway runtime",
       "work_package_refs": [
         "WP-W00",

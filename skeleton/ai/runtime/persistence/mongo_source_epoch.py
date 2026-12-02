@@ -19,6 +19,7 @@ must ensure all mutations are routed through the participating owners.
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -57,12 +58,64 @@ class _BoundWriter:
     poisoned: bool = False
 
 
+_MAX_DELIVERY_AUTHORIZATIONS = 4096
+_DELIVERY_SCHEMA = "skeleton.source-delivery-authorization.v2"
+
+
+def _digest_field(value: object) -> bool:
+    return type(value) is str and len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _delivery_hash(fields: dict) -> str:
+    return sha256(("skeleton.source-delivery-authorization.v2\0" + json.dumps(
+        fields, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)).encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryAuthorizationReceipt:
+    """Immutable logical authorization, never a retractable network-delivery claim."""
+    tenant_id: str
+    actor_id: str
+    source_epoch: int
+    binding_sha256: str
+    request_sha256: str
+    output_sha256: str
+    reviewer_generation_sha256: str
+    delivery_sequence: int
+    authorization_sha256: str
+
+    def to_wire(self) -> dict:
+        return {"schema": _DELIVERY_SCHEMA, **{name: getattr(self, name) for name in (
+            "tenant_id", "actor_id", "source_epoch", "binding_sha256", "request_sha256", "output_sha256",
+            "reviewer_generation_sha256", "delivery_sequence", "authorization_sha256")}}
+
+    @classmethod
+    def from_wire(cls, value: object):
+        fields = {"schema", "tenant_id", "actor_id", "source_epoch", "binding_sha256", "request_sha256", "output_sha256",
+                  "reviewer_generation_sha256", "delivery_sequence", "authorization_sha256"}
+        if type(value) is not dict or set(value) != fields or value.get("schema") != _DELIVERY_SCHEMA:
+            raise MongoSourceEpochError("delivery receipt schema invalid")
+        MongoCanonicalSourceEpoch._key(value["tenant_id"], value["actor_id"])
+        if (not _exact_bson_epoch(value["source_epoch"]) or not 2 <= value["source_epoch"] < (1 << 63)
+                or value["source_epoch"] % 2 or not _exact_bson_epoch(value["delivery_sequence"])
+                or not 1 <= value["delivery_sequence"] < (1 << 63)
+                or any(not _digest_field(value[key]) for key in (
+                    "binding_sha256", "request_sha256", "output_sha256", "reviewer_generation_sha256", "authorization_sha256"))
+                or value["authorization_sha256"] != _delivery_hash({key: item for key, item in value.items() if key != "authorization_sha256"})):
+            raise MongoSourceEpochError("delivery receipt binding invalid")
+        result = {key: value[key] for key in fields - {"schema"}}
+        result["source_epoch"] = int(result["source_epoch"])
+        result["delivery_sequence"] = int(result["delivery_sequence"])
+        return cls(**result)
+
+
 class MongoCanonicalSourceEpoch:
     """Tenant/actor scoped durable writer fence shared by source owners."""
 
     def __init__(
         self, database: Any, *, revocation_authorizer: Any | None = None,
         migration_authorizer: Any | None = None,
+        onboarding_authorizer: Any | None = None, source_binding: Any | None = None,
     ) -> None:
         # A memory-only dummy/independently created collection is NOT accepted
         # as the production epoch witness.
@@ -75,7 +128,7 @@ class MongoCanonicalSourceEpoch:
             collection = database.get_collection(
                 "canonical_source_epochs",
                 read_concern=ReadConcern("majority"),
-                write_concern=WriteConcern(w="majority", wtimeout=10000),
+                write_concern=WriteConcern(w="majority", j=True, wtimeout=10000),
                 read_preference=ReadPreference.PRIMARY,
             )
             reader = database.get_collection(
@@ -93,6 +146,14 @@ class MongoCanonicalSourceEpoch:
         # Retain the exact database object for fail-closed composition identity.
         # Same-named collections on distinct clients are not the same witness.
         self._database = database
+        if source_binding is not None:
+            from .source_writer_custody import SourceDeploymentBinding, require_nonretrying_source_driver
+            if (type(source_binding) is not SourceDeploymentBinding
+                    or database.name != source_binding.epoch_database):
+                raise MongoSourceEpochError("declared source epoch database required")
+            require_nonretrying_source_driver(database)
+        self._source_binding = source_binding
+        self._onboarding_authorizer = onboarding_authorizer
         # Only the trusted application root may inject operator authorization.
         # No environment flag or request field can enable revocation.
         self._revocation_authorizer = revocation_authorizer
@@ -104,6 +165,21 @@ class MongoCanonicalSourceEpoch:
         self._active: ContextVar[_BoundWriter | None] = ContextVar(
             "skeleton.canonical_source_writer", default=None,
         )
+
+    @property
+    def source_binding(self):
+        return self._source_binding
+
+    def _binding_filter(self) -> dict:
+        binding = self.source_binding
+        return {} if binding is None else {
+            "source_binding_sha256": binding.digest,
+            "source_writer_protocol": binding.protocol_version,
+        }
+
+    def _matches_binding(self, document: dict) -> bool:
+        return all(type(document.get(key)) is str and document[key] == value
+                   for key, value in self._binding_filter().items())
 
     @staticmethod
     async def _bounded_mutation(operation: Any) -> Any:
@@ -144,13 +220,13 @@ class MongoCanonicalSourceEpoch:
             async with asyncio.timeout(_EPOCH_READ_DEADLINE_SECONDS):
                 doc = await self._reader.find_one({
                     "_id": self._key(tenant_id, actor_id),
-                    "tenant_id": tenant_id, "actor_id": actor_id,
+                    "tenant_id": tenant_id, "actor_id": actor_id, **self._binding_filter(),
                 }, max_time_ms=_EPOCH_READ_MAX_TIME_MS)
         except MongoSourceEpochError:
             raise
         except Exception as exc:
             raise MongoSourceEpochError("linearizable source epoch read unavailable") from exc
-        if (type(doc) is not dict or type(doc.get("_id")) is not str
+        if (type(doc) is not dict or not self._matches_binding(doc) or type(doc.get("_id")) is not str
                 or doc["_id"] != self._key(tenant_id, actor_id)
                 or type(doc.get("tenant_id")) is not str
                 or doc["tenant_id"] != tenant_id
@@ -165,7 +241,19 @@ class MongoCanonicalSourceEpoch:
         return int(doc["epoch"])
 
     async def provision_migration_epoch(self, *, tenant_id: str, actor_id: str) -> None:
-        """ONLY for an operator-controlled quiescent migration; never on reads."""
+        """ONLY for an operator-controlled migration; never on source reads."""
+        await self._provision_epoch(tenant_id=tenant_id, actor_id=actor_id,
+            authorizer=self._migration_authorizer,
+            purpose="quiescent-initial-epoch-v2" if self.source_binding else "quiescent-initial-epoch-v1")
+
+    async def provision_authenticated_actor(self, *, tenant_id: str, actor_id: str) -> None:
+        """Trusted authenticated onboarding owner only; no automatic read repair."""
+        if self.source_binding is None:
+            raise MongoSourceEpochError("bound authenticated onboarding required")
+        await self._provision_epoch(tenant_id=tenant_id, actor_id=actor_id,
+            authorizer=self._onboarding_authorizer, purpose="authenticated-new-actor-v2")
+
+    async def _provision_epoch(self, *, tenant_id: str, actor_id: str, authorizer, purpose: str) -> None:
         key = self._key(tenant_id, actor_id)
         # Never create an apparently stable source epoch on standalone Mongo.
         # This is a read-only capability probe, NOT replica-set migration.
@@ -184,7 +272,9 @@ class MongoCanonicalSourceEpoch:
                 or any(ord(ch) < 33 or ord(ch) > 126 for ch in hello["setName"])
                 or hello.get("isWritablePrimary") is not True):
             raise MongoSourceEpochError("replica-set primary required for epoch migration")
-        authorizer = getattr(self, "_migration_authorizer", None)
+        if self.source_binding is not None:
+            from .source_writer_custody import verify_authenticated_source_database
+            await verify_authenticated_source_database(database, self.source_binding)
         database_name = getattr(getattr(self, "_database", None), "name", None)
         if (not callable(authorizer) or type(database_name) is not str
                 or not database_name):
@@ -194,7 +284,7 @@ class MongoCanonicalSourceEpoch:
                 approved = await authorizer(
                     tenant_id=tenant_id, actor_id=actor_id,
                     database_name=database_name,
-                    purpose="quiescent-initial-epoch-v1",
+                    purpose=purpose,
                 )
         except Exception:
             raise MongoSourceEpochError("operator migration authorization unavailable") from None
@@ -203,7 +293,9 @@ class MongoCanonicalSourceEpoch:
         try:
             await self._bounded_mutation(self._collection.insert_one({
                 "_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
-                "phase": "stable", "epoch": 2, "writer_token": None,
+                "phase": "stable", "epoch": 2, "writer_token": None, **self._binding_filter(),
+                **({"delivery_sequence": 0, "delivery_window_epoch": 2,
+                    "delivery_authorizations": {}} if self.source_binding is not None else {}),
             }))
         except Exception as exc:
             raise MongoSourceEpochError(
@@ -251,7 +343,7 @@ class MongoCanonicalSourceEpoch:
                 {
                     "_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
                     "phase": "stable", "writer_token": None,
-                    "epoch": expected_epoch,
+                    "epoch": expected_epoch, **self._binding_filter(),
                 },
                 {
                     "$inc": {"epoch": 1},
@@ -263,7 +355,7 @@ class MongoCanonicalSourceEpoch:
             # A timed-out majority write may have committed. Never retry
             # blindly or reset the epoch; operator must read/reconcile.
             raise MongoSourceEpochError("actor revocation outcome uncertain") from None
-        if (type(result) is not dict
+        if (type(result) is not dict or not self._matches_binding(result)
                 or type(result.get("_id")) is not str or result["_id"] != key
                 or type(result.get("tenant_id")) is not str
                 or result["tenant_id"] != tenant_id
@@ -278,6 +370,86 @@ class MongoCanonicalSourceEpoch:
                 or result.get("writer_token") is not None):
             raise MongoSourceEpochError("actor revocation CAS rejected or unverified")
         return int(result["epoch"])
+
+    async def authorize_delivery(
+        self, *, tenant_id: str, actor_id: str, expected_epoch: int,
+        expected_binding_sha256: str, request_sha256: str, output_sha256: str,
+        reviewer_generation_sha256: str,
+    ) -> DeliveryAuthorizationReceipt:
+        """Linearize exact-output authorization against actor writes/revocation.
+
+        Successful majority CAS is the authorization point. Revocation on this
+        same row is ordered before or after it. Sent bytes cannot be retracted.
+        Any ambiguous mutation denies release and is never automatically retried.
+        Only a new explicit exact invocation may recover an observed receipt.
+        """
+        key = self._key(tenant_id, actor_id)
+        binding = self.source_binding
+        if (binding is None or type(expected_epoch) is not int or expected_epoch < 2
+                or expected_epoch >= (1 << 63) or expected_epoch % 2
+                or any(not _digest_field(value) for value in (expected_binding_sha256,
+                    request_sha256, output_sha256, reviewer_generation_sha256))
+                or expected_binding_sha256 != binding.digest):
+            raise MongoSourceEpochError("delivery authorization binding invalid")
+        query = {"_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
+                 "phase": "stable", "writer_token": None, "epoch": expected_epoch, **self._binding_filter()}
+        try:
+            async with asyncio.timeout(_EPOCH_READ_DEADLINE_SECONDS):
+                row = await self._reader.find_one(query, max_time_ms=_EPOCH_READ_MAX_TIME_MS)
+        except Exception:
+            raise MongoSourceEpochError("delivery authorization source unavailable") from None
+        if type(row) is not dict or not self._matches_binding(row) or row.get("phase") != "stable" or row.get("epoch") != expected_epoch:
+            raise MongoSourceEpochError("delivery source writing, changed or revoked")
+        records, counter = self._delivery_window(row, expected_epoch)
+        expected = {"tenant_id": tenant_id, "actor_id": actor_id, "source_epoch": expected_epoch,
+                    "binding_sha256": expected_binding_sha256, "request_sha256": request_sha256,
+                    "output_sha256": output_sha256, "reviewer_generation_sha256": reviewer_generation_sha256}
+        if request_sha256 in records:
+            receipt = DeliveryAuthorizationReceipt.from_wire(records[request_sha256])
+            if any(getattr(receipt, name) != value for name, value in expected.items()):
+                raise MongoSourceEpochError("delivery request identity conflicts with immutable receipt")
+            return receipt
+        if len(records) >= _MAX_DELIVERY_AUTHORIZATIONS:
+            raise MongoSourceEpochError("delivery authorization inventory capacity reached")
+        material = {"schema": _DELIVERY_SCHEMA, **expected, "delivery_sequence": int(counter) + 1}
+        receipt = DeliveryAuthorizationReceipt.from_wire({**material, "authorization_sha256": _delivery_hash(material)})
+        query["delivery_sequence"] = counter
+        query["delivery_window_epoch"] = expected_epoch
+        query["delivery_authorizations." + request_sha256] = {"$exists": False}
+        try:
+            from pymongo import ReturnDocument
+            changed = await self._bounded_mutation(self._collection.find_one_and_update(query,
+                {"$inc": {"delivery_sequence": 1}, "$set": {"delivery_authorizations." + request_sha256: receipt.to_wire()}},
+                return_document=ReturnDocument.AFTER))
+        except Exception:
+            raise MongoSourceEpochError("delivery authorization outcome uncertain; release denied") from None
+        if (type(changed) is not dict or not self._matches_binding(changed)
+                or changed.get("phase") != "stable" or changed.get("epoch") != expected_epoch
+                or changed.get("delivery_sequence") != receipt.delivery_sequence
+                or type(changed.get("delivery_authorizations")) is not dict
+                or changed["delivery_authorizations"].get(request_sha256) != receipt.to_wire()):
+            raise MongoSourceEpochError("delivery authorization CAS rejected; release denied")
+        return receipt
+
+    def _delivery_window(self, row: dict, expected_epoch: int) -> tuple[dict, int]:
+        records = row.get("delivery_authorizations")
+        counter = row.get("delivery_sequence")
+        if (type(records) is not dict or not _exact_bson_epoch(counter) or not 0 <= counter < (1 << 63) - 1
+                or len(records) > _MAX_DELIVERY_AUTHORIZATIONS or len(records) > counter
+                or not _exact_bson_epoch(row.get("delivery_window_epoch"))
+                or row["delivery_window_epoch"] != expected_epoch):
+            raise MongoSourceEpochError("delivery authorization inventory malformed or full")
+        sequences = []
+        for digest, wire in records.items():
+            recorded = DeliveryAuthorizationReceipt.from_wire(wire)
+            if (not _digest_field(digest) or digest != recorded.request_sha256
+                    or recorded.tenant_id != row["tenant_id"] or recorded.actor_id != row["actor_id"]
+                    or recorded.binding_sha256 != self.source_binding.digest or recorded.source_epoch != expected_epoch):
+                raise MongoSourceEpochError("delivery receipt inventory binding invalid")
+            sequences.append(recorded.delivery_sequence)
+        if sorted(sequences) != list(range(counter - len(records) + 1, counter + 1)):
+            raise MongoSourceEpochError("delivery authorization sequence inventory invalid")
+        return records, int(counter)
 
     def require_actor_writer(self, *, tenant_id: str, actor_id: str) -> None:
         """Guard lower-level mutation paths that cannot acquire own epoch."""
@@ -333,14 +505,14 @@ class MongoCanonicalSourceEpoch:
             acquired = await self._bounded_mutation(self._collection.find_one_and_update(
                 {"_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
                  "phase": "stable", "writer_token": None,
-                 "epoch": {"$gte": 2, "$lt": (1 << 63) - 2}},
+                 "epoch": {"$gte": 2, "$lt": (1 << 63) - 2}, **self._binding_filter()},
                 {"$inc": {"epoch": 1},
                  "$set": {"phase": "writing", "writer_token": token}},
                 return_document=ReturnDocument.AFTER,
             ))
         except Exception as exc:
             raise MongoSourceEpochError("canonical writer admission unavailable") from exc
-        if (type(acquired) is not dict or type(acquired.get("_id")) is not str
+        if (type(acquired) is not dict or not self._matches_binding(acquired) or type(acquired.get("_id")) is not str
                 or acquired["_id"] != key
                 or type(acquired.get("tenant_id")) is not str
                 or acquired["tenant_id"] != tenant_id
@@ -354,6 +526,10 @@ class MongoCanonicalSourceEpoch:
                 or acquired["epoch"] < 3 or acquired["epoch"] >= (1 << 63) - 1
                 or acquired["epoch"] % 2 != 1):
             raise MongoSourceEpochError("canonical writer epoch not owned")
+        if self.source_binding is not None:
+            # Never use an ordinary source mutation as unaudited repair of a
+            # corrupt receipt inventory. The acquired WRITING state holds it.
+            self._delivery_window(acquired, int(acquired["epoch"]) - 1)
         binding = _BoundWriter(tenant_id, actor_id, task, token)
         scope = self._active.set(binding)
         try:
@@ -366,16 +542,18 @@ class MongoCanonicalSourceEpoch:
                 closed = await self._bounded_mutation(self._collection.find_one_and_update(
                     {"_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
                      "phase": "writing", "writer_token": token,
-                     "epoch": acquired["epoch"]},
+                     "epoch": acquired["epoch"], **self._binding_filter()},
                     {"$inc": {"epoch": 1},
-                     "$set": {"phase": "stable", "writer_token": None}},
+                     "$set": {"phase": "stable", "writer_token": None,
+                        **({"delivery_window_epoch": int(acquired["epoch"]) + 1,
+                            "delivery_authorizations": {}} if self.source_binding is not None else {})}},
                     return_document=ReturnDocument.AFTER,
                 ))
             except Exception as exc:
                 raise MongoSourceEpochError(
                     "canonical writer completion unavailable; epoch remains quarantined"
                 ) from exc
-            if (type(closed) is not dict or type(closed.get("_id")) is not str
+            if (type(closed) is not dict or not self._matches_binding(closed) or type(closed.get("_id")) is not str
                     or closed["_id"] != key
                     or type(closed.get("tenant_id")) is not str
                     or closed["tenant_id"] != tenant_id
@@ -393,6 +571,43 @@ class MongoCanonicalSourceEpoch:
             # released on the basis of an in-process exception handler.
             self._active.reset(scope)
 
+
+
+def durable_source_database(database, epoch, *, source: str):
+    """Explicitly bound source handles retain their DB; only concerns change."""
+    if epoch is None or getattr(epoch, "source_binding", None) is None:
+        return database
+    if type(epoch) is not MongoCanonicalSourceEpoch or source not in ("conversation", "memory"):
+        raise MongoSourceEpochError("bound canonical source epoch required")
+    expected = getattr(epoch.source_binding, source + "_database")
+    if database.name != expected or database.client is not epoch._database.client:
+        raise MongoSourceEpochError("source deployment database mismatch")
+    from pymongo.read_concern import ReadConcern
+    from pymongo.read_preferences import ReadPreference
+    from pymongo.write_concern import WriteConcern
+    return database.with_options(read_concern=ReadConcern("majority"), read_preference=ReadPreference.PRIMARY,
+        write_concern=WriteConcern(w="majority", j=True, wtimeout=10000))
+
+
+class RequiredSourceEpochOwner:
+    """Once protected, an owner cannot clear or replace its required epoch."""
+
+    @property
+    def canonical_source_epoch(self):
+        return getattr(self, "_canonical_source_epoch", None)
+
+    @canonical_source_epoch.setter
+    def canonical_source_epoch(self, value):
+        current = getattr(self, "_canonical_source_epoch", None)
+        if getattr(self, "_source_epoch_required", False) and value is not current:
+            raise MongoSourceEpochError("required canonical source epoch is immutable")
+        self._canonical_source_epoch = value
+
+    def require_source_epoch(self, epoch: MongoCanonicalSourceEpoch) -> None:
+        if type(epoch) is not MongoCanonicalSourceEpoch or epoch.source_binding is None:
+            raise MongoSourceEpochError("bound required source epoch expected")
+        self.canonical_source_epoch = epoch
+        self._source_epoch_required = True
 
 
 def fence_conversation_write(method):
@@ -562,7 +777,7 @@ def fence_memento_write(method):
 # unregistered services and direct database operations still need operator audit.
 _CONVERSATION_WRITER_METHODS = (
     "create_thread", "rename_thread", "append_message",
-    "bind_chat_execution", "chat_dispatch", "append_user_message",
+    "bind_chat_execution", "_mutate_chat_dispatch", "append_user_message",
     "commit_assistant_message", "regenerate_assistant_message",
     "edit_user_message", "bind_user_request_refs",
     "bind_user_engine_command", "bind_regeneration_request",
@@ -621,6 +836,11 @@ def verify_canonical_source_writer_inventory(*, conversation: Any, memory: Any, 
                 or getattr(active, "__canonical_source_writer_fence__", None) != "conversation"):
             raise MongoSourceEpochError("unfenced canonical conversation writer: " + name)
         _require_unshadowed_writer(conversation, expected, name)
+    for name in ("chat_dispatch", "chat_dispatch_state"):
+        expected = getattr(MongoConversationAuthority, name, None)
+        if getattr(type(conversation), name, None) is not expected:
+            raise MongoSourceEpochError("canonical dispatch read facade override: " + name)
+        _require_unshadowed_writer(conversation, expected, name)
     for name, fence in _MEMORY_WRITER_METHODS.items():
         method = getattr(MongoMemoryRepository, name, None)
         if getattr(method, "__canonical_source_writer_fence__", None) != fence:
@@ -647,7 +867,7 @@ def verify_canonical_source_writer_inventory(*, conversation: Any, memory: Any, 
 
 
 __all__ = [
-    "MongoSourceEpochError", "MongoCanonicalSourceEpoch", "fence_conversation_write",
+    "MongoSourceEpochError", "MongoCanonicalSourceEpoch", "DeliveryAuthorizationReceipt", "fence_conversation_write",
     "fence_memory_commit", "fence_memory_tombstone",
     "verify_canonical_source_writer_inventory", "fence_memento_write",
 ]

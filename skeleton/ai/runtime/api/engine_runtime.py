@@ -234,6 +234,11 @@ class EngineExecutionCoordinator:
         execution_id = command.execution_request.execution_id
         if self.service.repository.result(execution_id) is not None:
             return
+        # This gate is shared by HTTP submit, direct wakeups and restart scans.
+        # A held admission is durable intent, never authority to run a model.
+        if not self.service.execution_start_allowed(command):
+            self.service.reconcile_held_admission(command)
+            return
 
         async with self._lock:
             if self._closed:
@@ -536,6 +541,9 @@ class EngineExecutionCoordinator:
                     execution.execution_id,
                     "submission_command_missing",
                 )
+                continue
+            if not self.service.execution_start_allowed(stored.command):
+                self.service.reconcile_held_admission(stored.command)
                 continue
             await self.ensure_started(
                 stored.command,

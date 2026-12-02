@@ -707,7 +707,8 @@ class ServerState:
                 or self._engine_shutdown_pending):
             raise RuntimeError("canonical source owners must be configured before startup")
         if (getattr(self, "_engine_canonical_sources", None) is not None
-                or getattr(self, "_engine_canonical_mongo_owners", None) is not None):
+                or getattr(self, "_engine_canonical_mongo_owners", None) is not None
+                or getattr(self, "_trusted_guarded_stack", None) is not None):
             raise RuntimeError("canonical source owners cannot be replaced")
         self._engine_canonical_sources = (factory, policy_sha256)
 
@@ -742,22 +743,43 @@ class ServerState:
                 or self._engine_shutdown_pending):
             raise RuntimeError("canonical source owner wiring must precede engine startup")
         if (getattr(self, "_engine_canonical_sources", None) is not None
-                or getattr(self, "_engine_canonical_mongo_owners", None) is not None):
+                or getattr(self, "_engine_canonical_mongo_owners", None) is not None
+                or getattr(self, "_trusted_guarded_stack", None) is not None):
             raise RuntimeError("canonical source owner wiring cannot be replaced")
         self._engine_canonical_mongo_owners = (
             conversation, memory, memory_namespace, shared_epoch, policy_sha256,
         )
 
+    def configure_trusted_guarded_stack(self, stack: Any) -> None:
+        """Bind the declared local v2 composition once, before execution opens."""
+        from skeleton.app.guarded_stack import TrustedGuardedStack
+        if type(stack) is not TrustedGuardedStack:
+            raise TypeError("exact trusted guarded stack required")
+        if (self.engine_execution_service is not None
+                or self.engine_execution_coordinator is not None
+                or self._engine_shutdown_pending
+                or getattr(self, "_trusted_guarded_stack", None) is not None
+                or getattr(self, "_engine_canonical_mongo_owners", None) is not None
+                or getattr(self, "_engine_canonical_sources", None) is not None
+                or self._engine_local_guard_components is not None):
+            raise RuntimeError("guarded stack cannot replace an execution authority")
+        self._trusted_guarded_stack = stack
+
     @staticmethod
     def _activate_engine_provider_registry(
         *, admission_runtime: Any, guarded_local_components: Any | None,
+        trusted_local_adapter: Any = None,
     ) -> Any:
         """One canonical registry path for trusted startup policy injection."""
         from skeleton.provider_runtime import ProviderRegistry
 
+        options = {}
+        if trusted_local_adapter is not None:
+            options["trusted_local_adapter"] = trusted_local_adapter
         return ProviderRegistry.from_env(
             admission_runtime=admission_runtime, retain_unavailable=True,
             guarded_components=guarded_local_components,
+            **options,
         )
 
     def bind_engine_execution_service(
@@ -944,8 +966,13 @@ class ServerState:
             governance_lifecycle_executor=(
                 self.governance_lifecycle_executor
             ),
+            require_explicit_start=getattr(self, "_trusted_guarded_stack", None) is not None,
         )
         try:
+            trusted_stack = getattr(self, "_trusted_guarded_stack", None)
+            if trusted_stack is not None:
+                guarded_local_components = trusted_stack.bind_engine(service)
+                self._engine_local_guard_components = guarded_local_components
             # The actual durable service only exists here: assemble a task-scoped
             # canonical owner reader AFTER its construction and BEFORE model startup.
             # Explicit canonical source wiring requires an installed native guard.
@@ -994,6 +1021,7 @@ class ServerState:
                 provider_registry_factory=lambda: self._activate_engine_provider_registry(
                     admission_runtime=provider_admission_runtime,
                     guarded_local_components=guarded_local_components,
+                    trusted_local_adapter=(trusted_stack.adapter if trusted_stack is not None else None),
                 ),
                 finalization_binding_hook=(
                     self.bind_verified_memory_finalization
@@ -1308,6 +1336,17 @@ async def _run_trusted_protected_bootstrap(state: ServerState, bootstrap: Any) -
         await result
     elif result is not None:
         raise TypeError("protected bootstrap must not return an authority")
+    stack = getattr(state, "_trusted_guarded_stack", None)
+    if stack is not None:
+        from skeleton.app.guarded_stack import TrustedGuardedStack
+        from skeleton.ai.runtime.inference.compose_activation import (
+            ActivationPhase, ExecutionScopedMongoGuardedActivation,
+        )
+        if (type(stack) is not TrustedGuardedStack
+                or type(stack.gate) is not ExecutionScopedMongoGuardedActivation
+                or stack.gate.phase is not ActivationPhase.ACTIVE):
+            raise RuntimeError("guarded stack has not established local source and model custody")
+        return
     mongo_owners = getattr(state, "_engine_canonical_mongo_owners", None)
     if (state._engine_local_guard_components is None
             or mongo_owners is None or mongo_owners[1] is None):
@@ -1332,6 +1371,91 @@ async def _run_trusted_protected_bootstrap(state: ServerState, bootstrap: Any) -
     verify_canonical_source_writer_inventory(
         conversation=conversation, memory=memory, epoch=shared_epoch,
     )
+
+
+def _install_guarded_embedding_routes(app: Any) -> None:
+    """Authenticated thin-client embeddings over the trusted local model owner."""
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi import HTTPException, Request
+    from skeleton.context.review_envelope import parse_closed_json
+    from skeleton.memory.local_embeddings import (
+        LocalEmbeddingInputError, PinnedLocalEmbeddings,
+    )
+
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="local-embedding")
+    pending: set[Any] = set()
+    closing = False
+
+    def provider_for(request: _get_fastapi().Request):
+        from skeleton.api.engine_routes import _engine_service_token, _verified_service_principal
+        state = get_state()
+        principal = _verified_service_principal(request, _engine_service_token())
+        service = state.engine_execution_service
+        if service is None:
+            raise HTTPException(503, "engine execution authority unavailable")
+        try:
+            grant = service.authorities.grant_for(principal)
+        except PermissionError:
+            raise HTTPException(403, "embedding service grant required") from None
+        if "engine:memory" not in grant.scopes:
+            raise HTTPException(403, "embedding service grant required")
+        stack = getattr(state, "_trusted_guarded_stack", None)
+        provider = getattr(stack, "embedding_provider", None)
+        if type(provider) is not PinnedLocalEmbeddings or not provider.health()["loaded"]:
+            raise HTTPException(503, "local embedding model unavailable")
+        return provider
+
+    @app.get("/api/v1/engine/memory/embeddings")
+    async def embedding_health(request: _get_fastapi().Request):
+        return provider_for(request).health()
+
+    @app.post("/api/v1/engine/memory/embeddings")
+    async def embed(request: _get_fastapi().Request):
+        provider = provider_for(request)
+        if closing or len(pending) >= 8:
+            raise HTTPException(503, "local embedding capacity occupied")
+        if request.query_params or request.headers.get("content-encoding", "identity") != "identity":
+            raise HTTPException(400, "embedding transport invalid")
+        try:
+            async with asyncio.timeout(5):
+                body = bytearray()
+                async for chunk in request.stream():
+                    body.extend(chunk)
+                    if len(body) > 65536:
+                        raise ValueError
+            payload = parse_closed_json(bytes(body), maximum=65536)
+            if (set(payload) != {"schema", "texts", "expected_identity"}
+                    or payload["schema"] != "skeleton.local-embedding-request.v1"
+                    or payload["expected_identity"] != provider.identity()
+                    or type(payload["texts"]) is not list):
+                raise ValueError
+        except (ValueError, TimeoutError):
+            raise HTTPException(400, "embedding request invalid") from None
+        # Reserve before submission; cancellation never removes a running
+        # future. Completion owns the physical capacity until ONNX returns.
+        if closing or len(pending) >= 8:
+            raise HTTPException(503, "local embedding capacity occupied")
+        loop = asyncio.get_running_loop()
+        future = executor.submit(provider.embed, payload["texts"])
+        pending.add(future)
+        future.add_done_callback(lambda done: loop.call_soon_threadsafe(pending.discard, done))
+        try:
+            async with asyncio.timeout(15):
+                embeddings = await asyncio.shield(asyncio.wrap_future(future))
+        except LocalEmbeddingInputError:
+            raise HTTPException(400, "embedding input exceeds the model contract") from None
+        except (TimeoutError, RuntimeError):
+            raise HTTPException(503, "local embedding execution unavailable") from None
+        return {"schema": "skeleton.local-embeddings.v1", "identity": provider.identity(),
+                "embeddings": embeddings}
+
+    @app.on_event("shutdown")
+    async def close_embedding_executor():
+        nonlocal closing
+        closing = True
+        if pending:
+            await asyncio.gather(*(asyncio.shield(asyncio.wrap_future(item)) for item in tuple(pending)), return_exceptions=True)
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def create_app(*, trusted_protected_bootstrap: Any = None) -> Any:
@@ -1384,6 +1508,7 @@ def create_app(*, trusted_protected_bootstrap: Any = None) -> Any:
     app.include_router(swarm_tenant_broker_router, prefix="/api/v1")
     app.include_router(swarm_recovery_archive_router, prefix="/api/v1")
     app.include_router(engine_router, prefix="/api/v1")
+    _install_guarded_embedding_routes(app)
     # skeleton.projects.v1 (Internal Systems, #4097): seal via install_gate + session.
     # Restored: dropped by the stale-base merge of #4139.
     from skeleton.api.projects_routes import router as projects_router
@@ -1489,6 +1614,9 @@ def create_app(*, trusted_protected_bootstrap: Any = None) -> Any:
         state.close_operation_runtime()
         await _close_realtime(app)
         await state.close_canonical_memory_writer()
+        stack = getattr(state, "_trusted_guarded_stack", None)
+        if stack is not None:
+            await stack.close()
         state.close_governance_registry()
         if engine_failure is not None:
             raise RuntimeError("engine workers drained with shutdown supervision errors") from engine_failure
