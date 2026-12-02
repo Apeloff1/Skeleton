@@ -7,7 +7,7 @@
 #>
 
 BeforeAll {
-    Import-Module (Join-Path $PSScriptRoot '..' 'SkeletonFirstInstall.psm1') -Force
+    Import-Module (Join-Path (Join-Path $PSScriptRoot '..') 'SkeletonFirstInstall.psm1') -Force
     $script:OnWindows = Test-SkeletonIsWindows
 }
 
@@ -319,6 +319,25 @@ Describe 'Invoke-SkeletonWithEnvironment' {
 }
 
 Describe 'Find-SkeletonPython' {
+    It 'detects a real interpreter with legacy native argument passing' {
+        $python = Get-Command python, python3 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $python) { Set-ItResult -Skipped -Because 'A real Python interpreter is required'; return }
+        $priorMode = Get-Variable PSNativeCommandArgumentPassing -Scope Global -ErrorAction SilentlyContinue
+        $priorValue = if ($priorMode) { $priorMode.Value } else { $null }
+        try {
+            # PowerShell 5.1 always uses this mode. Modern PowerShell must also
+            # exercise it so CI cannot hide an old-host quoting regression.
+            $global:PSNativeCommandArgumentPassing = 'Legacy'
+            $found = Get-SkeletonPythonVersion -Exe $python.Source
+            $found | Should -Not -BeNullOrEmpty
+            $found.Version | Should -BeGreaterOrEqual ([version]'3.11')
+            (Resolve-Path -LiteralPath $found.Path).Path | Should -BeExactly (Resolve-Path -LiteralPath $python.Source).Path
+        }
+        finally {
+            if ($priorMode) { $global:PSNativeCommandArgumentPassing = $priorValue }
+            else { Remove-Variable PSNativeCommandArgumentPassing -Scope Global -ErrorAction SilentlyContinue }
+        }
+    }
     It 'finds an interpreter of at least 3.11 or returns null' {
         $found = Find-SkeletonPython
         if ($found) { $found.Version | Should -BeGreaterOrEqual ([version]'3.11') }
@@ -364,7 +383,7 @@ Describe 'API process tracking' {
         Test-Path -LiteralPath $layout.PidFile | Should -BeFalse
     }
     It 'preserves a live unrelated Python process even if its PID and start time were copied into a receipt' {
-        $repo = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
+        $repo = (Resolve-Path (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') '..') '..')).Path
         $python = Get-SkeletonVenvPython -RepoRoot $repo
         if (-not (Test-Path -LiteralPath $python)) { Set-ItResult -Skipped -Because 'The installed .venv is required for the real process negative'; return }
         $layout = Get-SkeletonLayout -DataRoot (Join-Path $TestDrive 'foreign-python')

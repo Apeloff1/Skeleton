@@ -139,7 +139,9 @@ function Test-SkeletonHost {
 function Get-SkeletonPythonVersion {
     [CmdletBinding()] param([Parameter(Mandatory)][string]$Exe, [string[]]$Prefix = @())
     try {
-        $out = & $Exe @Prefix -c 'import sys; print(sys.executable); print("%d.%d.%d" % sys.version_info[:3])' 2>$null
+        # Windows PowerShell 5.1 strips embedded quotes when marshaling native
+        # arguments. Keep this Python program quote-free for legacy passing.
+        $out = & $Exe @Prefix -c 'import sys; print(sys.executable); print(sys.version.split()[0])' 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
         $lines = @($out)
         if ($lines.Count -lt 2) { return $null }

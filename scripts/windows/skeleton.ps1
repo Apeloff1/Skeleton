@@ -116,7 +116,7 @@ try {
             exit (Invoke-SkeletonPython -RepoRoot $RepoRoot -Layout $layout -Arguments $playArgs)
         }
         'games' {
-            if (Test-SkeletonIsWindows) { Start-Process explorer.exe -ArgumentList $layout.Games }
+            if (Test-SkeletonIsWindows) { Start-Process explorer.exe -ArgumentList ('"' + $layout.Games + '"') }
             else { Write-Host $layout.Games }
         }
         'logs' {
