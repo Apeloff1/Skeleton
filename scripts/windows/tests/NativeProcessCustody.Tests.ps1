@@ -282,6 +282,28 @@ Describe 'Canonical native liveness' {
     }
 }
 
+Describe 'Bounded native port refusal observation' {
+    It 'shares one remaining deadline across unknown connection results' {
+        InModuleScope SkeletonFirstInstall {
+            $script:portProbeBudgets = New-Object System.Collections.Generic.List[int]
+            Mock Test-SkeletonApiPortClosed {
+                $script:portProbeBudgets.Add($TimeoutMilliseconds)
+                return $false
+            }
+            Mock Start-Sleep { }
+            Wait-SkeletonApiPortClosed -Port 8877 -TimeoutMilliseconds 50 | Should -BeFalse
+            $script:portProbeBudgets.Count | Should -BeGreaterThan 0
+            foreach ($budget in $script:portProbeBudgets) {
+                $budget | Should -BeGreaterOrEqual 1
+                $budget | Should -BeLessOrEqual 50
+            }
+            for ($index = 1; $index -lt $script:portProbeBudgets.Count; $index++) {
+                $script:portProbeBudgets[$index] | Should -BeLessOrEqual $script:portProbeBudgets[$index - 1]
+            }
+        }
+    }
+}
+
 Describe 'Physical Windows venv API roundtrip' {
     It 'starts, observes, stops and restarts the actual installed redirector runtime' {
         if (-not (Test-SkeletonIsWindows)) { Set-ItResult -Skipped -Because 'Actual Windows process custody is required'; return }

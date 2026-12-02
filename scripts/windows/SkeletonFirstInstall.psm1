@@ -799,11 +799,14 @@ function Start-SkeletonApi {
 
 function Test-SkeletonApiPortClosed {
     <# Only an explicit loopback connection refusal proves closure; timeout/error is unknown. #>
-    [CmdletBinding()] param([ValidateRange(1024, 65535)][int]$Port)
+    [CmdletBinding()] param([ValidateRange(1024, 65535)][int]$Port,
+        [ValidateRange(1, 3000)][int]$TimeoutMilliseconds = 3000)
     $client = [Net.Sockets.TcpClient]::new()
     try {
         $connection = $client.ConnectAsync('127.0.0.1', $Port)
-        if (-not $connection.Wait(250)) { return $false }
+        # Windows can take about two seconds to acknowledge a real refusal.
+        # A shorter timed-out connect is unknown, not evidence of an open port.
+        if (-not $connection.Wait($TimeoutMilliseconds)) { return $false }
         return $false  # A successful connection means a listener still owns the port.
     }
     catch {
@@ -823,8 +826,11 @@ function Wait-SkeletonApiPortClosed {
     [CmdletBinding()] param([ValidateRange(1024, 65535)][int]$Port, [ValidateRange(1, 5000)][int]$TimeoutMilliseconds = 3000)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($clock.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
-        if (Test-SkeletonApiPortClosed -Port $Port) { return $true }
-        Start-Sleep -Milliseconds 100
+        $remaining = [int]($TimeoutMilliseconds - $clock.ElapsedMilliseconds)
+        if ($remaining -le 0) { break }
+        if (Test-SkeletonApiPortClosed -Port $Port -TimeoutMilliseconds ([Math]::Min(3000, $remaining))) { return $true }
+        $remaining = [int]($TimeoutMilliseconds - $clock.ElapsedMilliseconds)
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(100, $remaining)) }
     }
     return $false
 }

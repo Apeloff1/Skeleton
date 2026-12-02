@@ -301,7 +301,7 @@ Describe 'Native API stop acknowledgement' {
         $port = $listener.LocalEndpoint.Port
         try { Test-SkeletonApiPortClosed -Port $port | Should -BeFalse }
         finally { $listener.Stop() }
-        Wait-SkeletonApiPortClosed -Port $port -TimeoutMilliseconds 1000 | Should -BeTrue
+        Wait-SkeletonApiPortClosed -Port $port | Should -BeTrue
     }
 }
 
