@@ -126,7 +126,7 @@ Describe 'Set-SkeletonConfig' {
         $envMap['AI_MODEL'] | Should -Be 'gpt-5.5'
         Set-SkeletonConfig -Layout $script:layout -RepoRoot $TestDrive -Provider none | Out-Null
         (Read-SkeletonSecretStore -Layout $script:layout).ContainsKey('OPENAI_API_KEY') | Should -BeFalse
-        (Get-SkeletonChildEnvironment -Layout $script:layout).Contains('AI_PROVIDER') | Should -BeFalse
+        (Get-SkeletonChildEnvironment -Layout $script:layout)['AI_PROVIDER'] | Should -Be 'none'
     }
     It 'rejects insecure base URLs and privileged ports' {
         { Set-SkeletonConfig -Layout $script:layout -RepoRoot $TestDrive -OpenAIBaseUrl 'http://example.test' } | Should -Throw '*https*'
@@ -134,6 +134,86 @@ Describe 'Set-SkeletonConfig' {
     }
     It 'refuses to store unknown secret names' {
         { Write-SkeletonSecretStore -Layout $script:layout -Values @{ AWS_SECRET = 'x' } } | Should -Throw '*unknown secret*'
+    }
+}
+
+Describe 'Configured provider environment custody' {
+    BeforeEach {
+        $script:layout = Get-SkeletonLayout -DataRoot (Join-Path $TestDrive ([guid]::NewGuid().ToString('n')))
+        Initialize-SkeletonLayout -Layout $script:layout
+    }
+    It 'isolates none from inherited hosted credentials and restores the parent environment' {
+        Set-SkeletonConfig -Layout $script:layout -RepoRoot $TestDrive -Provider none | Out-Null
+        $ambient = @{
+            AI_PROVIDER = 'openai'; OPENAI_API_KEY = 'inherited-private-key'; OPENAI_BASE_URL = 'https://old.example.test'
+            AI_MODEL = 'ambient-model'; AI_SECONDARY_API_KEY = 'inherited-secondary'; AI_SECONDARY_BASE_URL = 'https://other.example.test'
+            AI_SECONDARY_MODEL = 'ambient-secondary'; AI_VERIFICATION_MODEL = 'ambient-verifier'; EMERGENT_LLM_KEY = 'ambient-emergent'
+            AI_LOCAL_MODEL_PATH = 'ambient-model.json'; AI_LOCAL_LEGACY_DEV_ACK = 'unsafe-local-dev-only'; AI_DEPLOYMENT_ENV = 'development'
+        }
+        Invoke-SkeletonWithEnvironment -Environment $ambient -Script {
+            $child = Get-SkeletonChildEnvironment -Layout $script:layout
+            Invoke-SkeletonWithEnvironment -Environment $child -Script {
+                $env:AI_PROVIDER | Should -Be 'none'
+                foreach ($name in @('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'AI_MODEL', 'AI_SECONDARY_API_KEY',
+                    'AI_SECONDARY_BASE_URL', 'AI_SECONDARY_MODEL', 'AI_VERIFICATION_MODEL', 'EMERGENT_LLM_KEY',
+                    'AI_LOCAL_MODEL_PATH', 'AI_LOCAL_LEGACY_DEV_ACK', 'AI_DEPLOYMENT_ENV')) {
+                    [Environment]::GetEnvironmentVariable($name, 'Process') | Should -BeNullOrEmpty
+                }
+            }
+            $env:OPENAI_API_KEY | Should -Be 'inherited-private-key'
+            $env:AI_PROVIDER | Should -Be 'openai'
+        }
+    }
+    It 'retains explicit local artifact paths while requiring guard and denying inherited hosted routes' {
+        Set-SkeletonConfig -Layout $script:layout -RepoRoot $TestDrive -Provider local | Out-Null
+        Invoke-SkeletonWithEnvironment -Environment @{
+            AI_LOCAL_DEPLOYMENT_PATH = 'operator-pinned-deployment.json'; OPENAI_API_KEY = 'ambient-key'
+            AI_SECONDARY_API_KEY = 'ambient-secondary'; AI_LOCAL_GUARD_REQUIRED = '0'; AI_DEPLOYMENT_ENV = 'development'
+            AI_LOCAL_LEGACY_DEV_ACK = 'unsafe-local-dev-only'
+        } -Script {
+            Invoke-SkeletonWithEnvironment -Environment (Get-SkeletonChildEnvironment -Layout $script:layout) -Script {
+                $env:AI_PROVIDER | Should -Be 'local'
+                $env:JEEVES_LOCAL_ONLY | Should -Be '1'
+                $env:AI_LOCAL_GUARD_REQUIRED | Should -Be '1'
+                $env:AI_LOCAL_DEPLOYMENT_PATH | Should -Be 'operator-pinned-deployment.json'
+                $env:OPENAI_API_KEY | Should -BeNullOrEmpty
+                $env:AI_SECONDARY_API_KEY | Should -BeNullOrEmpty
+                $env:AI_LOCAL_LEGACY_DEV_ACK | Should -BeNullOrEmpty
+                $env:AI_DEPLOYMENT_ENV | Should -BeNullOrEmpty
+            }
+        }
+    }
+}
+
+Describe 'Wait-SkeletonApi startup identity' {
+    It 'rejects a foreign listener before accepting the actual Skeleton liveness body' {
+        InModuleScope SkeletonFirstInstall {
+            $script:probeCalls = 0
+            Mock Start-Sleep { }
+            Mock Invoke-WebRequest {
+                $script:probeCalls++
+                if ($script:probeCalls -eq 1) {
+                    return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"up","application":{"name":"Other App"},"probes":[]}' }
+                }
+                return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"up","application":{"name":"Skeleton","component":"engine","version":"16.0.0"},"probes":[]}' }
+            }
+            Wait-SkeletonApi -Port 8799 -TimeoutSeconds 2 | Should -BeTrue
+            $script:probeCalls | Should -Be 2
+            Should -Invoke Invoke-WebRequest -Times 2 -ParameterFilter { $MaximumRedirection -eq 0 }
+        }
+    }
+    It 'does not accept an authentication failure as startup success' {
+        InModuleScope SkeletonFirstInstall {
+            $script:probeCalls = 0
+            Mock Start-Sleep { }
+            Mock Invoke-WebRequest {
+                $script:probeCalls++
+                if ($script:probeCalls -eq 1) { throw [Net.WebException]::new('HTTP 401') }
+                return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"up","application":{"name":"Skeleton","component":"engine","version":"16.0.0"},"probes":[]}' }
+            }
+            Wait-SkeletonApi -Port 8799 -TimeoutSeconds 2 | Should -BeTrue
+            $script:probeCalls | Should -Be 2
+        }
     }
 }
 
@@ -188,9 +268,77 @@ Describe 'API process tracking' {
         Initialize-SkeletonLayout -Layout $layout
         Set-Content -LiteralPath $layout.PidFile -Value $PID
         Get-SkeletonApiProcess -Layout $layout | Should -BeNullOrEmpty   # this pwsh is not python
+        { Stop-SkeletonApi -Layout $layout } | Should -Throw '*not stopped*'
+        Test-Path -LiteralPath $layout.PidFile | Should -BeTrue
         Set-Content -LiteralPath $layout.PidFile -Value 'garbage'
         Get-SkeletonApiProcess -Layout $layout | Should -BeNullOrEmpty
         Stop-SkeletonApi -Layout $layout | Should -BeFalse
         Test-Path -LiteralPath $layout.PidFile | Should -BeFalse
+    }
+    It 'preserves a live unrelated Python process even if its PID and start time were copied into a receipt' {
+        $repo = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
+        $python = Get-SkeletonVenvPython -RepoRoot $repo
+        if (-not (Test-Path -LiteralPath $python)) { Set-ItResult -Skipped -Because 'The installed .venv is required for the real process negative'; return }
+        $layout = Get-SkeletonLayout -DataRoot (Join-Path $TestDrive 'foreign-python')
+        Initialize-SkeletonLayout -Layout $layout
+        Set-SkeletonConfig -Layout $layout -RepoRoot $repo -Provider none | Out-Null
+        $scriptPath = Join-Path $TestDrive 'unrelated-python.py'
+        Set-Content -LiteralPath $scriptPath -Value 'import time; time.sleep(60)' -Encoding ASCII
+        $foreign = Start-Process -FilePath $python -ArgumentList ('"' + $scriptPath + '"') -PassThru
+        try {
+            $record = [ordered]@{
+                schema = 'skeleton.windows-native-api-process.v1'; pid = $foreign.Id
+                started_utc = $foreign.StartTime.ToUniversalTime().ToString('o')
+                python_path = $python; executable_path = $python; command_sha256 = ('0' * 64)
+            }
+            $record | ConvertTo-Json | Set-Content -LiteralPath $layout.PidFile -Encoding UTF8
+            $original = Get-Content -LiteralPath $layout.PidFile -Raw
+            Get-SkeletonApiProcess -Layout $layout | Should -BeNullOrEmpty
+            { Stop-SkeletonApi -Layout $layout } | Should -Throw '*not stopped*'
+            $foreign.Refresh()
+            $foreign.HasExited | Should -BeFalse
+            (Get-Content -LiteralPath $layout.PidFile -Raw) | Should -BeExactly $original
+            { Start-SkeletonApi -Layout $layout -RepoRoot $TestDrive } | Should -Throw '*unverified process record*'
+            (Get-Content -LiteralPath $layout.PidFile -Raw) | Should -BeExactly $original
+        }
+        finally { if (-not $foreign.HasExited) { $foreign.Kill(); $foreign.WaitForExit(10000) | Out-Null }; $foreign.Dispose() }
+    }
+    It 'rejects a changed process start identity before permitting reuse or stop' {
+        InModuleScope SkeletonFirstInstall {
+            $receipt = [pscustomobject]@{
+                schema = 'skeleton.windows-native-api-process.v1'; pid = 731
+                started_utc = '2026-12-02T01:00:00.0000000Z'; python_path = 'python'
+                executable_path = 'python'; command_sha256 = ('0' * 64)
+            }
+            Mock Read-SkeletonApiProcessReceipt { $receipt }
+            Mock Get-SkeletonConfig { [pscustomobject]@{ repo_root = 'known-repo' } }
+            Mock Get-SkeletonVenvPython { 'python' }
+            Mock Get-Process { [pscustomobject]@{ Id = 731; Handle = 1; StartTime = [DateTime]::UtcNow } }
+            Mock Get-SkeletonNativeProcessIdentity {
+                [pscustomobject]@{
+                    schema = $receipt.schema; pid = $receipt.pid; started_utc = '2026-12-02T02:00:00.0000000Z'
+                    python_path = $receipt.python_path; executable_path = $receipt.executable_path; command_sha256 = $receipt.command_sha256
+                }
+            }
+            Get-SkeletonApiProcess -Layout ([pscustomobject]@{ PidFile = 'fixture' }) | Should -BeNullOrEmpty
+        }
+    }
+    It 'accepts the exact observed receipt when JSON represents the PID as a 64-bit integer' {
+        InModuleScope SkeletonFirstInstall {
+            $started = ([DateTime]::Parse('2026-12-02T01:00:00Z')).ToUniversalTime()
+            $receipt = [pscustomobject]@{
+                schema = 'skeleton.windows-native-api-process.v1'; pid = [long]731
+                started_utc = $started.ToString('o'); python_path = 'python'
+                executable_path = 'python'; command_sha256 = ('0' * 64)
+            }
+            Mock Read-SkeletonApiProcessReceipt { $receipt }
+            Mock Get-SkeletonConfig { [pscustomobject]@{ repo_root = 'known-repo' } }
+            Mock Get-SkeletonVenvPython { 'python' }
+            Mock Get-Process { [pscustomobject]@{ Id = 731; Handle = 1; StartTime = $started } }
+            Mock Get-SkeletonNativeProcessIdentity { $receipt }
+            $owned = Get-SkeletonApiProcess -Layout ([pscustomobject]@{ PidFile = 'fixture' })
+            $owned | Should -Not -BeNullOrEmpty
+            $owned.Id | Should -Be 731
+        }
     }
 }

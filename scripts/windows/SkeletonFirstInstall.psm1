@@ -412,6 +412,22 @@ function Get-SkeletonChildEnvironment {
         PYTHONUTF8         = '1'
         PYTHONIOENCODING   = 'utf-8'
         GF_SEAL_SECRET     = $secrets['GF_SEAL_SECRET']
+        # Provider selection is owned by the private install config. A shell
+        # that previously used hosted inference must not silently change a
+        # no-model/local launch, model identity or secondary provider.
+        AI_PROVIDER       = 'none'
+        AI_MODEL          = ''
+        OPENAI_API_KEY    = ''
+        OPENAI_BASE_URL   = ''
+        EMERGENT_LLM_KEY  = ''
+        AI_SECONDARY_API_KEY  = ''
+        AI_SECONDARY_BASE_URL = ''
+        AI_SECONDARY_MODEL   = ''
+        AI_VERIFICATION_MODEL = ''
+        AI_LOCAL_GUARD_REQUIRED = ''
+        AI_LOCAL_LEGACY_DEV_ACK = ''
+        AI_DEPLOYMENT_ENV = ''
+        JEEVES_LOCAL_ONLY = '0'
     }
     if ($config.godot) { $envMap['SKELETON_GODOT_BIN'] = [string]$config.godot }
     switch ([string]$config.provider) {
@@ -421,8 +437,17 @@ function Get-SkeletonChildEnvironment {
             if ($config.model) { $envMap['AI_MODEL'] = [string]$config.model }
             if ($config.openai_base_url) { $envMap['OPENAI_BASE_URL'] = [string]$config.openai_base_url }
         }
-        'local' { $envMap['AI_PROVIDER'] = 'local' }
+        'local' {
+            $envMap['AI_PROVIDER'] = 'local'
+            $envMap['AI_LOCAL_GUARD_REQUIRED'] = '1'
+            $envMap['JEEVES_LOCAL_ONLY'] = '1'
+        }
         default { }
+    }
+    if ($config.provider -ne 'local') {
+        foreach ($name in @('AI_LOCAL_MODEL_PATH', 'AI_LOCAL_DEPLOYMENT_PATH', 'AI_LOCAL_MODEL_CATALOG_PATH')) {
+            $envMap[$name] = ''
+        }
     }
     return $envMap
 }
@@ -457,15 +482,86 @@ function Invoke-SkeletonPython {
     finally { Pop-Location }
 }
 
+function Get-SkeletonNativeProcessIdentity {
+    <# Observe the exact installed Python/module process; absence is never replaced by a process-name guess. #>
+    [CmdletBinding()] param([Parameter(Mandatory)][int]$ProcessId, [Parameter(Mandatory)][string]$PythonPath)
+    try {
+        $proc = Get-Process -Id $ProcessId -ErrorAction Stop
+        $expected = [System.IO.Path]::GetFullPath($PythonPath)
+        if (Test-SkeletonIsWindows) {
+            $observation = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop
+            $executable = [string]$observation.ExecutablePath
+            $command = [string]$observation.CommandLine
+            if (-not [string]::Equals($executable, $expected, [StringComparison]::OrdinalIgnoreCase) -or
+                $command.Length -gt 8192) { return $null }
+            $suffix = ' -m skeleton.app.windows_first_install serve'
+            if (-not $command.EndsWith($suffix, [StringComparison]::Ordinal)) { return $null }
+            $prefix = $command.Substring(0, $command.Length - $suffix.Length)
+            if (-not ([string]::Equals($prefix, $expected, [StringComparison]::OrdinalIgnoreCase) -or
+                [string]::Equals($prefix, ('"' + $expected + '"'), [StringComparison]::OrdinalIgnoreCase))) { return $null }
+        }
+        else {
+            $commandBytes = [System.IO.File]::ReadAllBytes("/proc/$ProcessId/cmdline")
+            if ($commandBytes.Length -gt 8192) { return $null }
+            $command = [System.Text.Encoding]::UTF8.GetString($commandBytes)
+            $argv = @($command.Split([char]0) | Where-Object { $_ -ne '' })
+            if ($argv.Count -ne 4 -or $argv[0] -cne $expected -or $argv[1] -cne '-m' -or
+                $argv[2] -cne 'skeleton.app.windows_first_install' -or $argv[3] -cne 'serve') { return $null }
+            $resolved = ([System.IO.FileInfo]::new($expected)).ResolveLinkTarget($true)
+            $expectedExecutable = if ($resolved) { $resolved.FullName } else { $expected }
+            $executable = [string]$proc.Path
+            if ($executable -cne $expectedExecutable) { return $null }
+        }
+        $hasher = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = $hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($command)) }
+        finally { $hasher.Dispose() }
+        return [pscustomobject]@{
+            schema = 'skeleton.windows-native-api-process.v1'; pid = $proc.Id
+            started_utc = $proc.StartTime.ToUniversalTime().ToString('o'); python_path = $expected
+            executable_path = $executable; command_sha256 = (($hash | ForEach-Object { $_.ToString('x2') }) -join '')
+        }
+    }
+    catch { return $null }
+}
+
+function Read-SkeletonApiProcessReceipt {
+    [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
+    try {
+        if (-not (Test-Path -LiteralPath $Layout.PidFile -PathType Leaf) -or
+            (Get-Item -LiteralPath $Layout.PidFile).Length -gt 16384) { return $null }
+        return Get-Content -LiteralPath $Layout.PidFile -Raw | ConvertFrom-Json
+    }
+    catch { return $null }
+}
+
 function Get-SkeletonApiProcess {
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
-    if (-not (Test-Path -LiteralPath $Layout.PidFile)) { return $null }
-    $raw = (Get-Content -LiteralPath $Layout.PidFile -Raw).Trim()
-    $procId = 0
-    if (-not [int]::TryParse($raw, [ref]$procId)) { return $null }
-    $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
-    if ($proc -and $proc.ProcessName -match '^python') { return $proc }
-    return $null
+    $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
+    $proc = $null
+    $verified = $false
+    try {
+        $names = @($receipt.PSObject.Properties.Name | Sort-Object)
+        if (($names -join ',') -cne 'command_sha256,executable_path,pid,python_path,schema,started_utc' -or
+            $receipt.schema -cne 'skeleton.windows-native-api-process.v1' -or
+            -not ($receipt.pid -is [int] -or $receipt.pid -is [long]) -or
+            $receipt.pid -le 0 -or $receipt.pid -gt [int]::MaxValue) { return $null }
+        $config = Get-SkeletonConfig -Layout $Layout
+        $python = Get-SkeletonVenvPython -RepoRoot ([string]$config.repo_root)
+        $proc = Get-Process -Id $receipt.pid -ErrorAction Stop
+        # Retain the OS process handle before identity inspection. A later
+        # stop operates on this observed process instead of reopening a PID.
+        $null = $proc.Handle
+        $observed = Get-SkeletonNativeProcessIdentity -ProcessId $receipt.pid -PythonPath $python
+        if (-not $observed) { return $null }
+        foreach ($field in $names) {
+            if ($receipt.$field -cne $observed.$field) { return $null }
+        }
+        if ($proc.StartTime.ToUniversalTime().ToString('o') -cne $receipt.started_utc) { return $null }
+        $verified = $true
+        return $proc
+    }
+    catch { return $null }
+    finally { if (-not $verified -and $proc -is [System.Diagnostics.Process]) { $proc.Dispose() } }
 }
 
 function Start-SkeletonApi {
@@ -473,6 +569,19 @@ function Start-SkeletonApi {
     [CmdletBinding()] param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)]$Layout)
     $existing = Get-SkeletonApiProcess -Layout $Layout
     if ($existing) { return $existing }
+    if (Test-Path -LiteralPath $Layout.PidFile) {
+        # A previous release wrote only a numeric PID. Keep a live or unknown
+        # record for explicit recovery; do not overwrite it or adopt its owner.
+        $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
+        $oldId = 0
+        $raw = if ($receipt -and $receipt.PSObject.Properties.Name -contains 'pid') { [string]$receipt.pid }
+            else { (Get-Content -LiteralPath $Layout.PidFile -Raw).Trim() }
+        if (-not [int]::TryParse($raw, [ref]$oldId) -or $oldId -le 0 -or
+            (Get-Process -Id $oldId -ErrorAction SilentlyContinue)) {
+            throw 'An unverified process record exists. Inspect the prior process and stop it manually before repairing run\api.pid; no process was stopped or adopted.'
+        }
+        Move-Item -LiteralPath $Layout.PidFile -Destination ($Layout.PidFile + '.stale-' + [guid]::NewGuid().ToString('n'))
+    }
     $py = Get-SkeletonVenvPython -RepoRoot $RepoRoot
     if (-not (Test-Path -LiteralPath $py)) { throw 'The .venv is missing. Run scripts\windows\bootstrap.ps1 first.' }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -489,33 +598,54 @@ function Start-SkeletonApi {
     }
     if (Test-SkeletonIsWindows) { $startArgs['WindowStyle'] = 'Hidden' }
     $proc = Invoke-SkeletonWithEnvironment -Environment $envMap -Script { Start-Process @startArgs }
-    Set-Content -LiteralPath $Layout.PidFile -Value $proc.Id -Encoding ASCII
+    $identity = Get-SkeletonNativeProcessIdentity -ProcessId $proc.Id -PythonPath $py
+    if (-not $identity) {
+        throw 'The launched API process identity could not be verified. Inspect the install logs; no unrelated process will be stopped automatically.'
+    }
+    $temporary = $Layout.PidFile + '.tmp-' + [guid]::NewGuid().ToString('n')
+    $identity | ConvertTo-Json -Compress | Set-Content -LiteralPath $temporary -Encoding UTF8
+    Set-SkeletonOwnerOnly -Path $temporary
+    Move-Item -LiteralPath $temporary -Destination $Layout.PidFile
     return $proc
 }
 
 function Stop-SkeletonApi {
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
     $proc = Get-SkeletonApiProcess -Layout $Layout
-    if ($proc) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; $proc.WaitForExit(10000) | Out-Null }
+    if (-not $proc -and (Test-Path -LiteralPath $Layout.PidFile)) {
+        $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
+        $oldId = 0
+        $raw = if ($receipt -and $receipt.PSObject.Properties.Name -contains 'pid') { [string]$receipt.pid }
+            else { (Get-Content -LiteralPath $Layout.PidFile -Raw).Trim() }
+        if ([int]::TryParse($raw, [ref]$oldId) -and $oldId -gt 0 -and
+            (Get-Process -Id $oldId -ErrorAction SilentlyContinue)) {
+            throw 'The recorded PID is live but does not match the installed API process. It was not stopped; inspect it manually.'
+        }
+    }
+    if ($proc) { $proc.Kill(); $proc.WaitForExit(10000) | Out-Null }
     if (Test-Path -LiteralPath $Layout.PidFile) { Remove-Item -LiteralPath $Layout.PidFile -Force }
     return [bool]$proc
 }
 
 function Wait-SkeletonApi {
-    <# Poll the open liveness probe until the API answers or the timeout elapses. #>
+    <# Poll the known Skeleton liveness body; an arbitrary HTTP listener is not readiness. #>
     [CmdletBinding()] param([int]$Port = 8710, [int]$TimeoutSeconds = 90)
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
         try {
-            $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/v1/health/live" -UseBasicParsing -TimeoutSec 5
-            if ($response.StatusCode -eq 200) { return $true }
+            $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/v1/health/live" -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0
+            if ($response.StatusCode -eq 200 -and $response.Content.Length -le 65536) {
+                $body = $response.Content | ConvertFrom-Json
+                if ($body.status -ceq 'up' -and $body.application.name -ceq 'Skeleton' -and
+                    $body.application.component -ceq 'engine' -and
+                    $body.application.version -is [string] -and $body.application.version.Length -gt 0 -and
+                    $body.probes -is [array] -and $body.probes.Count -le 128 -and
+                    @($body.probes | Where-Object { $_.ok -isnot [bool] -or $_.ok -ne $true }).Count -eq 0) {
+                    return $true
+                }
+            }
         }
-        catch {
-            # 401 means the app is up but the probe is sealed on this build: still "listening".
-            $status = $null
-            try { $status = [int]$_.Exception.Response.StatusCode } catch { $status = $null }
-            if ($status -eq 401) { return $true }
-        }
+        catch { }  # Authentication failures, redirects and malformed bodies never certify startup.
         Start-Sleep -Milliseconds 750
     }
     return $false
