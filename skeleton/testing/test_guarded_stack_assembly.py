@@ -372,3 +372,12 @@ def test_custom_uvicorn_startup_failure_cannot_be_reported_as_success(tmp_path, 
     with pytest.raises(GuardedStackError, match="did not reach service admission"):
         asyncio.run(module._serve_engine_role(config))
     assert closed == ["retained-native-resources-closed"]
+
+
+def test_trusted_binding_rejects_noncanonical_engine_owner_before_source_construction(tmp_path):
+    stack=TrustedGuardedStack(GuardedEngineConfig.from_dict(engine_role(tmp_path)))
+    stack._initialized=True
+    class DuckOwner:
+        require_explicit_start=True
+    with pytest.raises(GuardedStackError,match="exact durable held-start"):
+        stack.bind_engine(DuckOwner())

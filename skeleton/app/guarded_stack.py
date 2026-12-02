@@ -421,6 +421,9 @@ class TrustedGuardedStack:
     def bind_engine(self,service):
         if not self._initialized or self._closed or self._adapter is not None:
             raise GuardedStackError("guarded engine binding is single-use after activation")
+        from skeleton.api.engine_service import EngineExecutionService
+        if type(service) is not EngineExecutionService or service.require_explicit_start is not True:
+            raise GuardedStackError("exact durable held-start engine authority required")
         from skeleton.persistence.guarded_source_reader import SignedExecutionSourceFactory
         from skeleton.ai.runtime.inference.engine_submission_snapshot import ScopedEngineCompiledSnapshotReader
         from skeleton.ai.runtime.inference.resident_guarded_gguf import resident_guard_components,compose_guarded_resident_adapter
