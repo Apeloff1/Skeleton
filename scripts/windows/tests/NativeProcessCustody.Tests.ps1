@@ -1,0 +1,330 @@
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
+
+BeforeAll {
+    Import-Module (Join-Path (Join-Path $PSScriptRoot '..') 'SkeletonFirstInstall.psm1') -Force
+    $script:AddedCimStub = -not (Get-Command Get-CimInstance -ErrorAction SilentlyContinue)
+    if ($script:AddedCimStub) {
+        # Linux PowerShell omits CIM; Windows observation tests still exercise
+        # the production parser through explicitly mocked OS observations.
+        function global:Get-CimInstance { param($ClassName, $Filter) throw 'A Windows observation mock is required.' }
+    }
+    function New-TestNativeProcess {
+        param([int]$Number, [DateTime]$Started, [bool]$Acknowledges = $true)
+        $process = [pscustomobject]@{ Id = $Number; Handle = 1; StartTime = $Started; HasExited = $false; Kills = 0; Acknowledges = $Acknowledges }
+        $process | Add-Member ScriptMethod Refresh { }
+        $process | Add-Member ScriptMethod Dispose { }
+        $process | Add-Member ScriptMethod Kill { $this.Kills++; $this.HasExited = $true }
+        $process | Add-Member ScriptMethod WaitForExit { param($timeout) return $this.Kills -gt 0 -and $this.Acknowledges }
+        return $process
+    }
+    function New-TestNativeIdentity {
+        param([int]$Number, [DateTime]$Started, [string]$PythonPath)
+        return [pscustomobject]@{ schema = 'skeleton.windows-native-api-process.v1'; pid = $Number
+            started_utc = $Started.ToUniversalTime().ToString('o'); python_path = $PythonPath
+            executable_path = $PythonPath; command_sha256 = ('a' * 64) }
+    }
+}
+
+AfterAll {
+    if ($script:AddedCimStub) { Remove-Item Function:\Get-CimInstance }
+}
+
+Describe 'Exact Windows native command grammar' {
+    It 'admits trailing ASCII whitespace but retains its raw digest: <tail>' -TestCases @(
+        @{ tail = '' }, @{ tail = ' ' }, @{ tail = "`t  " }
+    ) {
+        param($tail)
+        $started = [DateTime]::UtcNow
+        $process = New-TestNativeProcess -Number 77 -Started $started
+        $python = [IO.Path]::GetFullPath((Join-Path $TestDrive 'installed python.exe'))
+        $command = '"' + $python + '" -m skeleton.app.windows_first_install serve' + $tail
+        InModuleScope SkeletonFirstInstall -Parameters @{ process = $process; python = $python; command = $command } {
+            param($process, $python, $command)
+            $script:grammarProcess = $process; $script:grammarPython = $python; $script:grammarCommand = $command
+            Mock Test-SkeletonIsWindows { $true }
+            Mock Get-Process { $script:grammarProcess }
+            Mock Get-CimInstance { [pscustomobject]@{ ExecutablePath = $script:grammarPython; CommandLine = $script:grammarCommand } }
+            $identity = Get-SkeletonNativeProcessIdentity -ProcessId 77 -PythonPath $python
+            $identity | Should -Not -BeNullOrEmpty
+            $hasher = [Security.Cryptography.SHA256]::Create()
+            try { $digest = ($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($command)) | ForEach-Object { $_.ToString('x2') }) -join '' }
+            finally { $hasher.Dispose() }
+            $identity.command_sha256 | Should -BeExactly $digest
+        }
+    }
+    It 'rejects controls, Unicode whitespace and extra arguments: <tail>' -TestCases @(
+        @{ tail = "`n" }, @{ tail = "`r" }, @{ tail = ([string][char]0) },
+        @{ tail = ([string][char]0xa0) }, @{ tail = ' --foreign' }, @{ tail = '; calc.exe' }
+    ) {
+        param($tail)
+        $process = New-TestNativeProcess -Number 77 -Started ([DateTime]::UtcNow)
+        $python = [IO.Path]::GetFullPath((Join-Path $TestDrive 'python.exe'))
+        InModuleScope SkeletonFirstInstall -Parameters @{ process = $process; python = $python; tail = $tail } {
+            param($process, $python, $tail)
+            $script:grammarProcess = $process; $script:grammarPython = $python
+            $script:grammarCommand = '"' + $python + '" -m skeleton.app.windows_first_install serve' + $tail
+            Mock Test-SkeletonIsWindows { $true }
+            Mock Get-Process { $script:grammarProcess }
+            Mock Get-CimInstance { [pscustomobject]@{ ExecutablePath = $script:grammarPython; CommandLine = $script:grammarCommand } }
+            Get-SkeletonNativeProcessIdentity -ProcessId 77 -PythonPath $python | Should -BeNullOrEmpty
+        }
+    }
+}
+
+Describe 'Venv redirector custody' {
+    BeforeEach {
+        $started = [DateTime]::Parse('2026-12-02T16:00:00Z').ToUniversalTime()
+        $launcher = New-TestNativeProcess -Number 77 -Started $started
+        $runtime = New-TestNativeProcess -Number 88 -Started $started.AddMilliseconds(49)
+        $launchIdentity = New-TestNativeIdentity -Number 77 -Started $launcher.StartTime -PythonPath 'installed-venv-python'
+        $runtimeIdentity = New-TestNativeIdentity -Number 88 -Started $runtime.StartTime -PythonPath 'attested-base-python'
+        $receipt = [pscustomobject]@{ schema = 'skeleton.windows-native-api-process.v2'; api_port = 8877; pid = 88
+            python_path = 'installed-venv-python'; launcher = $launchIdentity; runtime = $runtimeIdentity }
+    }
+    It 'binds exactly one direct child without selecting a listener' {
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; launchIdentity = $launchIdentity; runtimeIdentity = $runtimeIdentity } {
+            param($launcher, $runtime, $launchIdentity, $runtimeIdentity)
+            $script:runtimeFixture = $runtime; $script:runtimeIdentityFixture = $runtimeIdentity
+            Mock Get-CimInstance { [pscustomobject]@{ ProcessId = 88; ParentProcessId = 77 } }
+            Mock Get-Process { $script:runtimeFixture }
+            Mock Get-SkeletonNativeProcessIdentity { $script:runtimeIdentityFixture }
+            $observed = Wait-SkeletonRedirectedApiChild -Launcher $launcher -LauncherIdentity $launchIdentity -BasePythonPath 'attested-base-python'
+            $observed.Process.Id | Should -Be 88
+            $observed.Identity.command_sha256 | Should -BeExactly $runtimeIdentity.command_sha256
+        }
+    }
+    It 'publishes pending then nested runtime custody with actual private receipt replacement' {
+        $layout = Get-SkeletonLayout -DataRoot (Join-Path $TestDrive 'receipt-roundtrip')
+        Initialize-SkeletonLayout -Layout $layout
+        Write-SkeletonApiProcessReceipt -Layout $layout -Receipt ([pscustomobject]@{ schema = 'skeleton.windows-native-api-launch-pending.v1'; pid = 77; api_port = 8877 })
+        Write-SkeletonApiProcessReceipt -Layout $layout -Receipt $receipt -Replace
+        $observed = Read-SkeletonApiProcessReceipt -Layout $layout
+        $observed.schema | Should -BeExactly 'skeleton.windows-native-api-process.v2'
+        $observed.runtime.pid | Should -Be 88
+        $observed.launcher.command_sha256 | Should -BeExactly $launchIdentity.command_sha256
+        @(Get-ChildItem -LiteralPath $layout.Run -Filter '*.tmp-*').Count | Should -Be 0
+    }
+    It 'rejects an ambiguous redirector child tree' {
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; launchIdentity = $launchIdentity } {
+            param($launcher, $launchIdentity)
+            Mock Get-CimInstance { @([pscustomobject]@{ ProcessId = 88 }, [pscustomobject]@{ ProcessId = 99 }) }
+            { Wait-SkeletonRedirectedApiChild -Launcher $launcher -LauncherIdentity $launchIdentity -BasePythonPath 'attested-base-python' } | Should -Throw '*ambiguous*'
+        }
+    }
+    It 'rejects a child with the wrong parent or creation order: <scenario>' -TestCases @(
+        @{ scenario = 'wrong parent'; parent = 999; earlier = $false },
+        @{ scenario = 'earlier generation'; parent = 77; earlier = $true }
+    ) {
+        param($scenario, $parent, $earlier)
+        if ($earlier) { $runtime.StartTime = $launcher.StartTime.AddSeconds(-1); $runtimeIdentity.started_utc = $runtime.StartTime.ToString('o') }
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; launchIdentity = $launchIdentity; runtimeIdentity = $runtimeIdentity; parent = $parent } {
+            param($launcher, $runtime, $launchIdentity, $runtimeIdentity, $parent)
+            $script:runtimeFixture = $runtime; $script:runtimeIdentityFixture = $runtimeIdentity; $script:runtimeParent = $parent
+            Mock Get-CimInstance { [pscustomobject]@{ ProcessId = 88; ParentProcessId = $script:runtimeParent } }
+            Mock Get-Process { $script:runtimeFixture }
+            Mock Get-SkeletonNativeProcessIdentity { $script:runtimeIdentityFixture }
+            { Wait-SkeletonRedirectedApiChild -Launcher $launcher -LauncherIdentity $launchIdentity -BasePythonPath 'attested-base-python' } | Should -Throw '*did not match*'
+        }
+    }
+    It 'verifies the start-issued runtime and avoids a reused launcher PID' {
+        $launcher.StartTime = $launcher.StartTime.AddMinutes(1)
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; receipt = $receipt } {
+            param($launcher, $runtime, $receipt)
+            $script:launcherFixture = $launcher; $script:runtimeFixture = $runtime; $script:v2Receipt = $receipt
+            Mock Get-SkeletonConfig { [pscustomobject]@{ repo_root = 'installed-repo' } }
+            Mock Get-SkeletonVenvPython { 'installed-venv-python' }
+            Mock Get-SkeletonBasePythonPath { 'attested-base-python' }
+            Mock Get-Process { if ($Id -eq 88) { $script:runtimeFixture } else { $script:launcherFixture } }
+            Mock Get-SkeletonNativeProcessIdentity { $script:v2Receipt.runtime }
+            Mock Get-CimInstance { [pscustomobject]@{ ParentProcessId = 77 } }
+            $verified = Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt
+            $verified.Id | Should -Be 88
+            $verified.SkeletonLauncherProcess | Should -BeNullOrEmpty
+            $launcher.Kills | Should -Be 0
+        }
+    }
+    It 'revalidates the runtime with its original launcher present=<present>' -TestCases @(
+        @{ present = $true }, @{ present = $false }
+    ) {
+        param($present)
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; receipt = $receipt; present = $present } {
+            param($launcher, $runtime, $receipt, $present)
+            $script:launcherFixture = $launcher; $script:runtimeFixture = $runtime; $script:v2Receipt = $receipt; $script:launcherPresent = $present
+            Mock Get-SkeletonConfig { [pscustomobject]@{ repo_root = 'installed-repo' } }
+            Mock Get-SkeletonVenvPython { 'installed-venv-python' }
+            Mock Get-SkeletonBasePythonPath { 'attested-base-python' }
+            Mock Get-Process { if ($Id -eq 88) { $script:runtimeFixture } elseif ($script:launcherPresent) { $script:launcherFixture } }
+            Mock Get-SkeletonNativeProcessIdentity { if ($ProcessId -eq 88) { $script:v2Receipt.runtime } else { $script:v2Receipt.launcher } }
+            Mock Get-CimInstance { [pscustomobject]@{ ParentProcessId = 77 } }
+            $verified = Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt
+            $verified.Id | Should -Be 88
+            if ($present) { $verified.SkeletonLauncherProcess.Id | Should -Be 77 }
+            else { $verified.SkeletonLauncherProcess | Should -BeNullOrEmpty }
+            $verified.SkeletonProcessReceipt.pid | Should -Be 88
+        }
+    }
+    It 'rejects array-valued receipt identity fields' {
+        $receipt.schema = @('skeleton.windows-native-api-process.v2')
+        Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt | Should -BeNullOrEmpty
+        $receipt.schema = 'skeleton.windows-native-api-process.v2'
+        $receipt.python_path = @('installed-venv-python')
+        Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt | Should -BeNullOrEmpty
+    }
+    It 'rejects changed runtime identity and extra receipt fields' {
+        $receipt | Add-Member -NotePropertyName unexpected -NotePropertyValue $true
+        Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt | Should -BeNullOrEmpty
+        $receipt.PSObject.Properties.Remove('unexpected')
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; receipt = $receipt } {
+            param($launcher, $runtime, $receipt)
+            $script:runtimeFixture = $runtime; $script:v2Receipt = $receipt
+            Mock Get-SkeletonConfig { [pscustomobject]@{ repo_root = 'installed-repo' } }
+            Mock Get-SkeletonVenvPython { 'installed-venv-python' }
+            Mock Get-SkeletonBasePythonPath { 'attested-base-python' }
+            Mock Get-Process { $script:runtimeFixture }
+            Mock Get-SkeletonNativeProcessIdentity { $wrong = $script:v2Receipt.runtime | Select-Object *; $wrong.command_sha256 = ('b' * 64); $wrong }
+            Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt | Should -BeNullOrEmpty
+        }
+    }
+    It 'stops the actual child before its retained launcher and requires both exit acknowledgements' {
+        $runtime | Add-Member -NotePropertyName SkeletonLauncherProcess -NotePropertyValue $launcher
+        $runtime | Add-Member -NotePropertyName SkeletonProcessReceipt -NotePropertyValue $receipt
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; receipt = $receipt } {
+            param($launcher, $runtime, $receipt)
+            $script:runtimeFixture = $runtime; $script:v2Receipt = $receipt
+            Mock Get-SkeletonApiProcess { $script:runtimeFixture }
+            Mock Read-SkeletonApiProcessReceipt { $script:v2Receipt }
+            Mock Wait-SkeletonApiPortClosed { $script:runtimeFixture.Kills -eq 1 -and $script:runtimeFixture.SkeletonLauncherProcess.Kills -eq 1 }
+            Mock Test-Path { $true }
+            Mock Remove-Item { }
+            Stop-SkeletonApi -Layout ([pscustomobject]@{ PidFile = 'private-receipt' }) | Should -BeTrue
+            $runtime.Kills | Should -Be 1
+            $launcher.Kills | Should -Be 1
+            Should -Invoke Remove-Item -Times 1
+            Should -Invoke Wait-SkeletonApiPortClosed -Times 1 -ParameterFilter { $Port -eq 8877 }
+        }
+    }
+    It 'retains custody and never kills the launcher when runtime exit is unacknowledged' {
+        $runtime.Acknowledges = $false
+        $runtime | Add-Member -NotePropertyName SkeletonLauncherProcess -NotePropertyValue $launcher
+        $runtime | Add-Member -NotePropertyName SkeletonProcessReceipt -NotePropertyValue $receipt
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; receipt = $receipt } {
+            param($launcher, $runtime, $receipt)
+            $script:runtimeFixture = $runtime; $script:v2Receipt = $receipt
+            Mock Get-SkeletonApiProcess { $script:runtimeFixture }
+            Mock Read-SkeletonApiProcessReceipt { $script:v2Receipt }
+            Mock Remove-Item { }
+            { Stop-SkeletonApi -Layout ([pscustomobject]@{ PidFile = 'private-receipt' }) } | Should -Throw '*not acknowledged exit*'
+            $launcher.Kills | Should -Be 0
+            Should -Invoke Remove-Item -Times 0
+        }
+    }
+    It 'does not archive stale custody while the recorded API port remains open' {
+        InModuleScope SkeletonFirstInstall -Parameters @{ receipt = $receipt } {
+            param($receipt)
+            $script:v2Receipt = $receipt
+            Mock Get-SkeletonApiProcess { $null }
+            Mock Read-SkeletonApiProcessReceipt { $script:v2Receipt }
+            Mock Test-Path { $true }
+            Mock Get-Process { $null }
+            Mock Wait-SkeletonApiPortClosed { $false }
+            Mock Move-Item { }
+            Mock Start-Process { }
+            { Start-SkeletonApi -RepoRoot 'installed-repo' -Layout ([pscustomobject]@{ PidFile = 'private-receipt' }) } | Should -Throw '*recorded port remains open*'
+            Should -Invoke Move-Item -Times 0
+            Should -Invoke Start-Process -Times 0
+        }
+    }
+    It 'retains pending custody even after a lost launcher and temporarily closed port' {
+        $pending = [pscustomobject]@{ schema = 'skeleton.windows-native-api-launch-pending.v1'; pid = 77; api_port = 8877 }
+        InModuleScope SkeletonFirstInstall -Parameters @{ pending = $pending } {
+            param($pending)
+            $script:pendingFixture = $pending
+            Mock Get-SkeletonApiProcess { $null }
+            Mock Read-SkeletonApiProcessReceipt { $script:pendingFixture }
+            Mock Test-Path { $true }
+            Mock Get-Process { $null }
+            Mock Wait-SkeletonApiPortClosed { $true }
+            Mock Remove-Item { }
+            Mock Move-Item { }
+            { Start-SkeletonApi -RepoRoot 'installed-repo' -Layout ([pscustomobject]@{ PidFile = 'pending-receipt' }) } | Should -Throw '*pending receipt was retained*'
+            { Stop-SkeletonApi -Layout ([pscustomobject]@{ PidFile = 'pending-receipt' }) } | Should -Throw '*pending receipt was retained*'
+            Should -Invoke Remove-Item -Times 0
+            Should -Invoke Move-Item -Times 0
+            Should -Invoke Wait-SkeletonApiPortClosed -Times 0
+        }
+    }
+}
+
+Describe 'Canonical native liveness' {
+    It 'accepts actual liveness without claiming readiness' {
+        $json = '{"alive":true,"application":{"name":"Skeleton","version":"16.0.0","component":"engine","ingress_prefix":"/api/v1"},"ready":false}'
+        Test-SkeletonApiLiveness -Response ([pscustomobject]@{ StatusCode = 200; Content = $json }) | Should -BeTrue
+    }
+    It 'rejects malformed, spoofed and non-scalar canonical liveness: <json>' -TestCases @(
+        @{ json = '{"status":"up","probes":[]}' }, @{ json = 'null' }, @{ json = '[]' }, @{ json = '{bad' },
+        @{ json = '{"alive":"true","application":{}}' },
+        @{ json = '{"alive":false,"application":{}}' },
+        @{ json = '{"alive":1,"application":{}}' },
+        @{ json = '{"alive":true,"application":{"name":["Skeleton"],"version":"16","component":"engine","ingress_prefix":"/api/v1"}}' },
+        @{ json = '{"alive":true,"application":{"name":"Other","version":"16","component":"engine","ingress_prefix":"/api/v1"}}' },
+        @{ json = '{"alive":true,"application":{"name":"Skeleton","version":"","component":"engine","ingress_prefix":"/api/v1"}}' },
+        @{ json = '{"alive":true,"application":{"name":"Skeleton","version":16,"component":"engine","ingress_prefix":"/api/v1"}}' },
+        @{ json = '{"alive":true,"application":{"name":"Skeleton","version":"16","component":"backend","ingress_prefix":"/api/v1"}}' },
+        @{ json = '{"alive":true,"application":{"name":"Skeleton","version":"16","component":"engine","ingress_prefix":"/api"}}' }
+    ) {
+        param($json)
+        Test-SkeletonApiLiveness -Response ([pscustomobject]@{ StatusCode = 200; Content = $json }) | Should -BeFalse
+    }
+    It 'rejects HTTP errors and oversized liveness bodies' {
+        Test-SkeletonApiLiveness -Response ([pscustomobject]@{ StatusCode = 401; Content = '{}' }) | Should -BeFalse
+        Test-SkeletonApiLiveness -Response ([pscustomobject]@{ StatusCode = 302; Content = '{}' }) | Should -BeFalse
+        Test-SkeletonApiLiveness -Response ([pscustomobject]@{ StatusCode = 200; Content = ('x' * 65537) }) | Should -BeFalse
+    }
+}
+
+Describe 'Physical Windows venv API roundtrip' {
+    It 'starts, observes, stops and restarts the actual installed redirector runtime' {
+        if (-not (Test-SkeletonIsWindows)) { Set-ItResult -Skipped -Because 'Actual Windows process custody is required'; return }
+        $repo = (Resolve-Path -LiteralPath (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') '..') '..')).Path
+        if (-not (Test-Path -LiteralPath (Get-SkeletonVenvPython -RepoRoot $repo))) {
+            Set-ItResult -Skipped -Because 'The actual installed virtual environment is required'; return
+        }
+        $root = Join-Path (Join-Path $env:LOCALAPPDATA 'Skeleton\qa') ('native-roundtrip-' + [guid]::NewGuid().ToString('n'))
+        $layout = Get-SkeletonLayout -DataRoot $root
+        Initialize-SkeletonLayout -Layout $layout
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        try { $port = $listener.LocalEndpoint.Port }
+        finally { $listener.Stop() }
+        Set-SkeletonConfig -Layout $layout -RepoRoot $repo -Provider none -Port $port | Out-Null
+        $clean = $false
+        try {
+            $first = Start-SkeletonApi -RepoRoot $repo -Layout $layout
+            Wait-SkeletonApi -Port $port -TimeoutSeconds 30 | Should -BeTrue
+            $receipt = Read-SkeletonApiProcessReceipt -Layout $layout
+            $receipt.schema | Should -BeExactly 'skeleton.windows-native-api-process.v2'
+            $first.Id | Should -Be $receipt.runtime.pid
+            $first.Id | Should -Not -Be $receipt.launcher.pid
+            (Get-SkeletonApiProcess -Layout $layout).Id | Should -Be $first.Id
+            Stop-SkeletonApi -Layout $layout | Should -BeTrue
+            $first.WaitForExit(1000) | Should -BeTrue
+            Test-SkeletonApiPortClosed -Port $port | Should -BeTrue
+            Test-Path -LiteralPath $layout.PidFile | Should -BeFalse
+            $second = Start-SkeletonApi -RepoRoot $repo -Layout $layout
+            Wait-SkeletonApi -Port $port -TimeoutSeconds 30 | Should -BeTrue
+            $second.StartTime.ToUniversalTime().ToString('o') | Should -Not -Be $receipt.runtime.started_utc
+            Stop-SkeletonApi -Layout $layout | Should -BeTrue
+            $second.WaitForExit(1000) | Should -BeTrue
+            Test-SkeletonApiPortClosed -Port $port | Should -BeTrue
+            $clean = $true
+        }
+        finally {
+            if (Test-Path -LiteralPath $layout.PidFile) {
+                Stop-SkeletonApi -Layout $layout | Out-Null
+                $clean = Test-SkeletonApiPortClosed -Port $port
+            }
+            if ($clean) { Remove-Item -LiteralPath $root -Recurse -Force }
+            else { Write-Warning "Private Windows qualification custody retained at $root; inspect its process receipt before cleanup." }
+        }
+    }
+}

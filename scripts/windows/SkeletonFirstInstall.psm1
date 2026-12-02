@@ -21,7 +21,7 @@ $script:GodotAssets = @{
     'windows-x64' = @{
         File   = 'Godot_v4.6-stable_win64.exe.zip'
         Sha512 = '3b2f0b4b3c490cb1a78db8fd2afc924412edab996b436c08e38957388976e9dfaf203cb50a8916036bc810f68da3dd6b9f16561e6549062ef225b4a97877081b'
-        Binary = 'Godot_v4.6-stable_win64_console.exe'
+        Binary = 'Godot_v4.6-stable_win64.exe'
     }
     'linux-x64'   = @{
         File   = 'Godot_v4.6-stable_linux.x86_64.zip'
@@ -192,7 +192,7 @@ function Get-SkeletonFileSha512 {
 }
 
 function Install-SkeletonGodot {
-    <# Download the pinned Godot release, verify SHA-512, extract under tools\. Returns the console binary path. #>
+    <# Return the full pinned engine, whose physical process owns bounded proof. #>
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout, [string]$ArchivePath, [switch]$Force)
     $key = Get-SkeletonPlatformKey
     if (-not $key) { throw 'No pinned Godot build for this platform/architecture.' }
@@ -496,9 +496,12 @@ function Get-SkeletonNativeProcessIdentity {
             $command = [string]$observation.CommandLine
             if (-not [string]::Equals($executable, $expected, [StringComparison]::OrdinalIgnoreCase) -or
                 $command.Length -gt 8192) { return $null }
+            # Start-Process on Windows PowerShell 5.1 appends an ASCII space.
+            # Only the grammar ignores it; custody hashes the original bytes.
+            $grammar = $command.TrimEnd([char[]]@([char]32, [char]9))
             $suffix = ' -m skeleton.app.windows_first_install serve'
-            if (-not $command.EndsWith($suffix, [StringComparison]::Ordinal)) { return $null }
-            $prefix = $command.Substring(0, $command.Length - $suffix.Length)
+            if (-not $grammar.EndsWith($suffix, [StringComparison]::Ordinal)) { return $null }
+            $prefix = $grammar.Substring(0, $grammar.Length - $suffix.Length)
             if (-not ([string]::Equals($prefix, $expected, [StringComparison]::OrdinalIgnoreCase) -or
                 [string]::Equals($prefix, ('"' + $expected + '"'), [StringComparison]::OrdinalIgnoreCase))) { return $null }
         }
@@ -526,6 +529,146 @@ function Get-SkeletonNativeProcessIdentity {
     catch { return $null }
 }
 
+function Get-SkeletonBasePythonPath {
+    <# Bind the redirector target to this installed venv, not a receipt-supplied executable. #>
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$PythonPath)
+    $configPath = Join-Path (Split-Path (Split-Path $PythonPath -Parent) -Parent) 'pyvenv.cfg'
+    $info = Get-Item -LiteralPath $configPath -ErrorAction Stop
+    if ($info.PSIsContainer -or $info.Length -gt 16384 -or
+        ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'The installed pyvenv.cfg is not a bounded regular file.' }
+    $entries = @(Get-Content -LiteralPath $configPath | Where-Object { $_ -match '^executable\s*=' })
+    if ($entries.Count -ne 1) { throw 'The installed pyvenv.cfg must name exactly one base executable.' }
+    $base = ($entries[0] -replace '^executable\s*=\s*', '').Trim()
+    if (-not [IO.Path]::IsPathRooted($base) -or -not (Test-Path -LiteralPath $base -PathType Leaf)) {
+        throw 'The installed venv base executable is missing or not absolute.'
+    }
+    $base = [IO.Path]::GetFullPath($base)
+    $reported = @(& $PythonPath -c 'import sys; print(sys._base_executable)' 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or
+        -not [string]::Equals([string]$reported[0], $base, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The actual installed venv does not attest its configured base executable.'
+    }
+    return $base
+}
+
+function Test-SkeletonNativeIdentityEqual {
+    [CmdletBinding()] param($Expected, $Observed)
+    try {
+        $fields = @('command_sha256', 'executable_path', 'pid', 'python_path', 'schema', 'started_utc')
+        foreach ($identity in @($Expected, $Observed)) {
+            if ((@($identity.PSObject.Properties.Name | Sort-Object) -join ',') -cne ($fields -join ',') -or
+                $identity.schema -cne 'skeleton.windows-native-api-process.v1' -or
+                -not ($identity.pid -is [int] -or $identity.pid -is [long]) -or
+                $identity.pid -le 0 -or $identity.pid -gt [int]::MaxValue) { return $false }
+            foreach ($field in @('command_sha256', 'executable_path', 'python_path', 'schema', 'started_utc')) {
+                if ($identity.$field -isnot [string]) { return $false }
+            }
+            if ($identity.command_sha256 -cnotmatch '^[a-f0-9]{64}$') { return $false }
+        }
+        foreach ($field in $fields) { if ($Expected.$field -cne $Observed.$field) { return $false } }
+        return $true
+    }
+    catch { return $false }
+}
+
+function Wait-SkeletonRedirectedApiChild {
+    [CmdletBinding()] param([Parameter(Mandatory)]$Launcher, [Parameter(Mandatory)]$LauncherIdentity,
+        [Parameter(Mandatory)][string]$BasePythonPath, [ValidateRange(1, 30000)][int]$TimeoutMilliseconds = 15000)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
+        $Launcher.Refresh()
+        if ($Launcher.HasExited) { throw 'The verified Python launcher exited before runtime child admission.' }
+        $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $($Launcher.Id)" -ErrorAction Stop)
+        if ($children.Count -gt 1) { throw 'The Python launcher has an ambiguous child tree; custody was retained.' }
+        if ($children.Count -eq 1) {
+            $child = $null
+            $admitted = $false
+            try {
+                $child = Get-Process -Id $children[0].ProcessId -ErrorAction Stop
+                $null = $child.Handle
+                $identity = Get-SkeletonNativeProcessIdentity -ProcessId $child.Id -PythonPath $BasePythonPath
+                $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($child.Id)" -ErrorAction Stop
+                if (-not $identity -or $current.ParentProcessId -ne $Launcher.Id -or
+                    $child.StartTime.ToUniversalTime().ToString('o') -cne $identity.started_utc -or
+                    $child.StartTime.ToUniversalTime() -lt $Launcher.StartTime.ToUniversalTime() -or
+                    $Launcher.StartTime.ToUniversalTime().ToString('o') -cne $LauncherIdentity.started_utc -or
+                    $child.HasExited -or $Launcher.HasExited) {
+                    throw 'The direct Python runtime child did not match the start-owned executable, command or generation.'
+                }
+                $admitted = $true
+                return [pscustomobject]@{ Process = $child; Identity = $identity }
+            }
+            finally { if (-not $admitted -and $child) { $child.Dispose() } }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'The installed Python redirector did not expose one verified runtime child within 15 seconds; custody was retained.'
+}
+
+function Get-SkeletonV2ApiProcess {
+    [CmdletBinding()] param([Parameter(Mandatory)]$Layout, [Parameter(Mandatory)]$Receipt)
+    $runtime = $null
+    $launcher = $null
+    $verified = $false
+    try {
+        if ((@($Receipt.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'api_port,launcher,pid,python_path,runtime,schema' -or
+            $Receipt.schema -isnot [string] -or $Receipt.schema -cne 'skeleton.windows-native-api-process.v2' -or
+            $Receipt.python_path -isnot [string] -or
+            -not ($Receipt.pid -is [int] -or $Receipt.pid -is [long]) -or
+            -not ($Receipt.api_port -is [int] -or $Receipt.api_port -is [long]) -or
+            $Receipt.api_port -lt 1024 -or $Receipt.api_port -gt 65535 -or
+            $Receipt.pid -ne $Receipt.runtime.pid -or $Receipt.pid -eq $Receipt.launcher.pid) { return $null }
+        $config = Get-SkeletonConfig -Layout $Layout
+        $python = Get-SkeletonVenvPython -RepoRoot ([string]$config.repo_root)
+        if ($Receipt.python_path -cne $python) { return $null }
+        if (-not (Test-SkeletonNativeIdentityEqual -Expected $Receipt.launcher -Observed $Receipt.launcher) -or
+            $Receipt.launcher.python_path -cne $python -or $Receipt.launcher.executable_path -cne $python) { return $null }
+        $base = Get-SkeletonBasePythonPath -PythonPath $python
+        $runtime = Get-Process -Id $Receipt.runtime.pid -ErrorAction Stop
+        $null = $runtime.Handle
+        $observed = Get-SkeletonNativeProcessIdentity -ProcessId $runtime.Id -PythonPath $base
+        if (-not (Test-SkeletonNativeIdentityEqual -Expected $Receipt.runtime -Observed $observed) -or
+            $runtime.StartTime.ToUniversalTime().ToString('o') -cne $Receipt.runtime.started_utc -or $runtime.HasExited) { return $null }
+        $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($runtime.Id)" -ErrorAction Stop
+        if ($current.ParentProcessId -ne $Receipt.launcher.pid -or
+            $runtime.StartTime.ToUniversalTime() -lt [DateTime]::Parse($Receipt.launcher.started_utc).ToUniversalTime()) { return $null }
+        # A start-issued runtime identity survives the original redirector's
+        # exit. A reused launcher PID never grants authority over its new owner.
+        $launcher = Get-Process -Id $Receipt.launcher.pid -ErrorAction SilentlyContinue
+        if ($launcher) {
+            $null = $launcher.Handle
+            if ($launcher.StartTime.ToUniversalTime().ToString('o') -ceq $Receipt.launcher.started_utc) {
+                $observedLauncher = Get-SkeletonNativeProcessIdentity -ProcessId $launcher.Id -PythonPath $python
+                if (-not (Test-SkeletonNativeIdentityEqual -Expected $Receipt.launcher -Observed $observedLauncher)) { return $null }
+            }
+            else { $launcher.Dispose(); $launcher = $null }
+        }
+        $runtime | Add-Member -NotePropertyName SkeletonLauncherProcess -NotePropertyValue $launcher -Force
+        $runtime | Add-Member -NotePropertyName SkeletonProcessReceipt -NotePropertyValue $Receipt -Force
+        $verified = $true
+        return $runtime
+    }
+    catch { return $null }
+    finally {
+        if (-not $verified) {
+            if ($runtime) { $runtime.Dispose() }
+            if ($launcher) { $launcher.Dispose() }
+        }
+    }
+}
+
+function Write-SkeletonApiProcessReceipt {
+    [CmdletBinding()] param([Parameter(Mandatory)]$Layout, [Parameter(Mandatory)]$Receipt, [switch]$Replace)
+    $temporary = $Layout.PidFile + '.tmp-' + [guid]::NewGuid().ToString('n')
+    try {
+        $Receipt | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $temporary -Encoding UTF8
+        Set-SkeletonOwnerOnly -Path $temporary
+        if ($Replace) { [IO.File]::Replace($temporary, $Layout.PidFile, [NullString]::Value) }
+        else { Move-Item -LiteralPath $temporary -Destination $Layout.PidFile }
+    }
+    finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
+}
+
 function Read-SkeletonApiProcessReceipt {
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
     try {
@@ -539,6 +682,10 @@ function Read-SkeletonApiProcessReceipt {
 function Get-SkeletonApiProcess {
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
     $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
+    if ($receipt -and $receipt.PSObject.Properties['schema'] -and
+        $receipt.schema -ceq 'skeleton.windows-native-api-process.v2') {
+        return Get-SkeletonV2ApiProcess -Layout $Layout -Receipt $receipt
+    }
     $proc = $null
     $verified = $false
     try {
@@ -578,12 +725,28 @@ function Start-SkeletonApi {
         # A previous release wrote only a numeric PID. Keep a live or unknown
         # record for explicit recovery; do not overwrite it or adopt its owner.
         $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
+        if ($receipt -and $receipt.PSObject.Properties['schema'] -and
+            $receipt.schema -ceq 'skeleton.windows-native-api-launch-pending.v1') {
+            throw 'Prior launch child admission is incomplete. Its pending receipt was retained for explicit process recovery; a closed port cannot establish child exit.'
+        }
         $oldId = 0
-        $raw = if ($receipt -and $receipt.PSObject.Properties.Name -contains 'pid') { [string]$receipt.pid }
+        $raw = if ($receipt -and $receipt.PSObject.Properties['pid']) { [string]$receipt.pid }
             else { (Get-Content -LiteralPath $Layout.PidFile -Raw).Trim() }
         if (-not [int]::TryParse($raw, [ref]$oldId) -or $oldId -le 0 -or
             (Get-Process -Id $oldId -ErrorAction SilentlyContinue)) {
             throw 'An unverified process record exists. Inspect the prior process and stop it manually before repairing run\api.pid; no process was stopped or adopted.'
+        }
+        $oldPort = 0
+        if (-not $receipt -or -not $receipt.PSObject.Properties['api_port'] -or
+            -not [int]::TryParse([string]$receipt.api_port, [ref]$oldPort) -or
+            $oldPort -lt 1024 -or $oldPort -gt 65535 -or -not (Wait-SkeletonApiPortClosed -Port $oldPort)) {
+            throw 'The prior API process is gone but its recorded port remains open or unverified. Its receipt was retained; inspect the prior child or conflicting listener manually.'
+        }
+        if ($receipt.schema -ceq 'skeleton.windows-native-api-process.v2') {
+            $oldLauncher = Get-Process -Id $receipt.launcher.pid -ErrorAction SilentlyContinue
+            if ($oldLauncher -and $oldLauncher.StartTime.ToUniversalTime().ToString('o') -ceq $receipt.launcher.started_utc) {
+                throw 'The prior runtime exited but its original launcher remains live. Its receipt was retained.'
+            }
         }
         Move-Item -LiteralPath $Layout.PidFile -Destination ($Layout.PidFile + '.stale-' + [guid]::NewGuid().ToString('n'))
     }
@@ -593,6 +756,12 @@ function Start-SkeletonApi {
     $out = Join-Path $Layout.Logs "api-$stamp.out.log"
     $err = Join-Path $Layout.Logs "api-$stamp.err.log"
     $envMap = Get-SkeletonChildEnvironment -Layout $Layout
+    $port = [int]$envMap['SKELETON_API_PORT']
+    if (-not (Test-SkeletonApiPortClosed -Port $port)) {
+        throw 'The selected API port is already open or unverified. No listener was adopted and no process was launched.'
+    }
+    $windowsHost = Test-SkeletonIsWindows
+    $basePython = if ($windowsHost) { Get-SkeletonBasePythonPath -PythonPath $py } else { $null }
     $startArgs = @{
         FilePath               = $py
         ArgumentList           = @('-m', 'skeleton.app.windows_first_install', 'serve')
@@ -601,17 +770,30 @@ function Start-SkeletonApi {
         RedirectStandardError  = $err
         PassThru               = $true
     }
-    if (Test-SkeletonIsWindows) { $startArgs['WindowStyle'] = 'Hidden' }
+    if ($windowsHost) { $startArgs['WindowStyle'] = 'Hidden' }
     $proc = Invoke-SkeletonWithEnvironment -Environment $envMap -Script { Start-Process @startArgs }
+    $null = $proc.Handle
     $identity = Get-SkeletonNativeProcessIdentity -ProcessId $proc.Id -PythonPath $py
-    if (-not $identity) {
+    if (-not $identity -or $proc.HasExited -or $proc.StartTime.ToUniversalTime().ToString('o') -cne $identity.started_utc) {
         throw 'The launched API process identity could not be verified. Inspect the install logs; no unrelated process will be stopped automatically.'
     }
-    $identity | Add-Member -NotePropertyName api_port -NotePropertyValue ([int]$envMap['SKELETON_API_PORT'])
-    $temporary = $Layout.PidFile + '.tmp-' + [guid]::NewGuid().ToString('n')
-    $identity | ConvertTo-Json -Compress | Set-Content -LiteralPath $temporary -Encoding UTF8
-    Set-SkeletonOwnerOnly -Path $temporary
-    Move-Item -LiteralPath $temporary -Destination $Layout.PidFile
+    $initial = [ordered]@{}
+    foreach ($field in $identity.PSObject.Properties) { $initial[$field.Name] = $field.Value }
+    $initial['api_port'] = $port
+    if ($windowsHost) { $initial['schema'] = 'skeleton.windows-native-api-launch-pending.v1' }
+    Write-SkeletonApiProcessReceipt -Layout $Layout -Receipt $initial
+    if ($windowsHost) {
+        $child = Wait-SkeletonRedirectedApiChild -Launcher $proc -LauncherIdentity $identity -BasePythonPath $basePython
+        $receipt = [ordered]@{
+            schema = 'skeleton.windows-native-api-process.v2'; api_port = $port
+            pid = $child.Process.Id; python_path = $py
+            launcher = $identity; runtime = $child.Identity
+        }
+        Write-SkeletonApiProcessReceipt -Layout $Layout -Receipt $receipt -Replace
+        $child.Process | Add-Member -NotePropertyName SkeletonLauncherProcess -NotePropertyValue $proc -Force
+        $child.Process | Add-Member -NotePropertyName SkeletonProcessReceipt -NotePropertyValue ([pscustomobject]$receipt) -Force
+        return $child.Process
+    }
     return $proc
 }
 
@@ -651,9 +833,13 @@ function Stop-SkeletonApi {
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
     $proc = Get-SkeletonApiProcess -Layout $Layout
     $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
+    if (-not $proc -and $receipt -and $receipt.PSObject.Properties['schema'] -and
+        $receipt.schema -ceq 'skeleton.windows-native-api-launch-pending.v1') {
+        throw 'Prior launch child admission is incomplete. Its pending receipt was retained for explicit process recovery; no unverified child was stopped.'
+    }
     if (-not $proc -and (Test-Path -LiteralPath $Layout.PidFile)) {
         $oldId = 0
-        $raw = if ($receipt -and $receipt.PSObject.Properties.Name -contains 'pid') { [string]$receipt.pid }
+        $raw = if ($receipt -and $receipt.PSObject.Properties['pid']) { [string]$receipt.pid }
             else { (Get-Content -LiteralPath $Layout.PidFile -Raw).Trim() }
         if ([int]::TryParse($raw, [ref]$oldId) -and $oldId -gt 0 -and
             (Get-Process -Id $oldId -ErrorAction SilentlyContinue)) {
@@ -661,28 +847,77 @@ function Stop-SkeletonApi {
         }
     }
     if ($proc) {
+        if ($receipt.schema -ceq 'skeleton.windows-native-api-process.v2') {
+            if ($proc.PSObject.Properties.Name -notcontains 'SkeletonProcessReceipt' -or
+                ($proc.SkeletonProcessReceipt | ConvertTo-Json -Depth 4 -Compress) -cne ($receipt | ConvertTo-Json -Depth 4 -Compress)) {
+                throw 'The API receipt changed after process verification. No process was stopped; custody was retained.'
+            }
+        }
         $port = 0
         if (-not [int]::TryParse([string]$receipt.api_port, [ref]$port) -or $port -lt 1024 -or $port -gt 65535) {
             throw 'The recorded API port is invalid. The process receipt was retained; inspect the private install configuration.'
         }
-        $proc.Kill()
+        if ($receipt.schema -cne 'skeleton.windows-native-api-process.v2' -or -not $proc.HasExited) { $proc.Kill() }
         if (-not $proc.WaitForExit(10000)) {
             throw 'The tracked API process has not acknowledged exit. Its receipt was retained; inspect the process and logs before retrying.'
+        }
+        if ($receipt.schema -ceq 'skeleton.windows-native-api-process.v2' -and
+            $proc.PSObject.Properties.Name -contains 'SkeletonLauncherProcess' -and $proc.SkeletonLauncherProcess) {
+            $launcher = $proc.SkeletonLauncherProcess
+            if (-not $launcher.WaitForExit(1000)) {
+                # This is the separately verified retained handle, never a
+                # process reopened by PID or a recursive process-tree kill.
+                $launcher.Kill()
+                if (-not $launcher.WaitForExit(10000)) {
+                    throw 'The verified Python launcher has not acknowledged exit. Its receipt was retained.'
+                }
+            }
         }
         if (-not (Wait-SkeletonApiPortClosed -Port $port)) {
             throw 'The tracked launcher exited but the API port remains open or unverified. Its receipt was retained; inspect the prior API child or conflicting listener manually.'
         }
     }
-    elseif ($receipt -and $receipt.PSObject.Properties.Name -contains 'api_port' -and
-        $receipt.PSObject.Properties.Name -contains 'schema' -and $receipt.schema -ceq 'skeleton.windows-native-api-process.v1') {
+    elseif ($receipt -and $receipt.PSObject.Properties['api_port'] -and
+        $receipt.PSObject.Properties['schema'] -and $receipt.schema -cin @(
+            'skeleton.windows-native-api-process.v1', 'skeleton.windows-native-api-process.v2',
+            'skeleton.windows-native-api-launch-pending.v1')) {
         $port = 0
         if (-not [int]::TryParse([string]$receipt.api_port, [ref]$port) -or $port -lt 1024 -or $port -gt 65535 -or
             -not (Wait-SkeletonApiPortClosed -Port $port)) {
             throw 'The prior API process is gone but its port remains open or unverified. Its receipt was retained; inspect the prior child or conflicting listener manually.'
         }
+        if ($receipt.schema -ceq 'skeleton.windows-native-api-process.v2') {
+            $oldLauncher = Get-Process -Id $receipt.launcher.pid -ErrorAction SilentlyContinue
+            if ($oldLauncher -and $oldLauncher.StartTime.ToUniversalTime().ToString('o') -ceq $receipt.launcher.started_utc) {
+                throw 'The prior runtime exited but its original launcher remains live. Its receipt was retained.'
+            }
+        }
+    }
+    if ($receipt -and $receipt.PSObject.Properties['schema'] -and $receipt.schema -ceq 'skeleton.windows-native-api-process.v2' -and
+        ($receipt | ConvertTo-Json -Depth 4 -Compress) -cne ((Read-SkeletonApiProcessReceipt -Layout $Layout) | ConvertTo-Json -Depth 4 -Compress)) {
+        throw 'The API receipt was replaced during stop. The replacement receipt was retained.'
     }
     if (Test-Path -LiteralPath $Layout.PidFile) { Remove-Item -LiteralPath $Layout.PidFile -Force }
     return [bool]$proc
+}
+
+function Test-SkeletonApiLiveness {
+    <# This is the canonical native liveness shape, not AI or application readiness. #>
+    [CmdletBinding()] param($Response)
+    try {
+        if ($Response.StatusCode -ne 200 -or $Response.Content -isnot [string] -or
+            $Response.Content.Length -gt 65536 -or [Text.Encoding]::UTF8.GetByteCount($Response.Content) -gt 65536) { return $false }
+        $body = $Response.Content | ConvertFrom-Json
+        if ($body -isnot [pscustomobject] -or $body.alive -isnot [bool] -or $body.alive -ne $true -or
+            $body.application -isnot [pscustomobject]) { return $false }
+        $app = $body.application
+        if ($app.name -isnot [string] -or $app.name -cne 'Skeleton' -or
+            $app.component -isnot [string] -or $app.component -cne 'engine' -or
+            $app.ingress_prefix -isnot [string] -or $app.ingress_prefix -cne '/api/v1' -or
+            $app.version -isnot [string] -or [string]::IsNullOrWhiteSpace($app.version) -or $app.version.Length -gt 128) { return $false }
+        return $true
+    }
+    catch { return $false }
 }
 
 function Wait-SkeletonApi {
@@ -692,16 +927,7 @@ function Wait-SkeletonApi {
     while ((Get-Date) -lt $deadline) {
         try {
             $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/v1/health/live" -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0
-            if ($response.StatusCode -eq 200 -and $response.Content.Length -le 65536) {
-                $body = $response.Content | ConvertFrom-Json
-                if ($body.status -ceq 'up' -and $body.application.name -ceq 'Skeleton' -and
-                    $body.application.component -ceq 'engine' -and
-                    $body.application.version -is [string] -and $body.application.version.Length -gt 0 -and
-                    $body.probes -is [array] -and $body.probes.Count -le 128 -and
-                    @($body.probes | Where-Object { $_.ok -isnot [bool] -or $_.ok -ne $true }).Count -eq 0) {
-                    return $true
-                }
-            }
+            if (Test-SkeletonApiLiveness -Response $response) { return $true }
         }
         catch { }  # Authentication failures, redirects and malformed bodies never certify startup.
         Start-Sleep -Milliseconds 750

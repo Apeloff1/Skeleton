@@ -32,7 +32,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 Import-Module (Join-Path $PSScriptRoot 'SkeletonFirstInstall.psm1') -Force
 $layout = Get-SkeletonLayout -DataRoot $DataRoot
 if ($DataRoot) { $env:SKELETON_HOME = $layout.Root }

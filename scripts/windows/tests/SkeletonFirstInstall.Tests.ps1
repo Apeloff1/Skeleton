@@ -231,9 +231,9 @@ Describe 'Wait-SkeletonApi startup identity' {
             Mock Invoke-WebRequest {
                 $script:probeCalls++
                 if ($script:probeCalls -eq 1) {
-                    return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"up","application":{"name":"Other App"},"probes":[]}' }
+                    return [pscustomobject]@{ StatusCode = 200; Content = '{"alive":true,"application":{"name":"Other App","version":"16.0.0","component":"engine","ingress_prefix":"/api/v1"}}' }
                 }
-                return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"up","application":{"name":"Skeleton","component":"engine","version":"16.0.0"},"probes":[]}' }
+                return [pscustomobject]@{ StatusCode = 200; Content = '{"alive":true,"application":{"name":"Skeleton","version":"16.0.0","component":"engine","ingress_prefix":"/api/v1"}}' }
             }
             Wait-SkeletonApi -Port 8799 -TimeoutSeconds 2 | Should -BeTrue
             $script:probeCalls | Should -Be 2
@@ -247,7 +247,7 @@ Describe 'Wait-SkeletonApi startup identity' {
             Mock Invoke-WebRequest {
                 $script:probeCalls++
                 if ($script:probeCalls -eq 1) { throw [Net.WebException]::new('HTTP 401') }
-                return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"up","application":{"name":"Skeleton","component":"engine","version":"16.0.0"},"probes":[]}' }
+                return [pscustomobject]@{ StatusCode = 200; Content = '{"alive":true,"application":{"name":"Skeleton","version":"16.0.0","component":"engine","ingress_prefix":"/api/v1"}}' }
             }
             Wait-SkeletonApi -Port 8799 -TimeoutSeconds 2 | Should -BeTrue
             $script:probeCalls | Should -Be 2

@@ -53,6 +53,8 @@ What the bootstrap does, in order:
    GitHub release into `%LOCALAPPDATA%\Skeleton\tools\godot-4.6-stable`. It checks the
    archive's SHA-512 against the pinned value before extracting. A mismatched download
    is deleted and the install stops.
+   Native proof runs the full `Godot_v4.6-stable_win64.exe` engine directly, so its
+   physical exit and captured output describe the actual game process.
 4. **Creates `.venv`** in the checkout and installs Skeleton with its real native
    inference dependencies (`pip install -e ".[local-inference]"`). Exact native
    versions come from `packaging/windows/native-constraints.txt`, independently of
@@ -210,7 +212,7 @@ with `winget uninstall Python.Python.3.11` and `winget uninstall Git.Git`.
 | `Python 3.11 or newer was not found` | Re-run with `-InstallMissing`, or install Python from python.org and tick **Add python.exe to PATH**. Typing `python` and getting the Microsoft Store means the Store alias is on: turn off **App execution aliases → python.exe** in Settings, or rely on the `py` launcher. |
 | `winget is not available` | Install **App Installer** from the Microsoft Store (https://aka.ms/getwinget), or install Python and Git yourself and re-run without `-InstallMissing`. |
 | `Godot archive SHA-512 mismatch` | The download was corrupted or intercepted (proxy or antivirus) and has been deleted. Re-run. If you are behind a TLS-inspecting proxy, download `Godot_v4.6-stable_win64.exe.zip` from https://github.com/godotengine/godot/releases/tag/4.6-stable yourself and pass `-GodotArchive <path>`. The hash is still enforced. |
-| Already have Godot 4.x | `-GodotPath C:\path\Godot_v4.x-stable_win64_console.exe`. Use the `_console` build so headless proofs can read its output. |
+| Already have Godot 4.x | `-GodotPath C:\path\Godot_v4.x-stable_win64.exe`. Use the full engine directly for bounded headless proof; the small `_console.exe` wrapper is not the proof process. |
 | `pip install failed` | Check the transcript in `%LOCALAPPDATA%\Skeleton\logs\bootstrap-*.log`. Behind a proxy, set `HTTPS_PROXY` first. A path-too-long error means you should enable long paths (see the doctor warning) or clone to a shorter folder such as `C:\src\Skeleton`. |
 | `skeleton_import: import failed` in the doctor | The `.venv` is incomplete. Delete `.venv` and re-run the bootstrap. |
 | `The API did not start` / `is not answering on port 8710` | Run `skeleton.cmd logs`. If another program uses port 8710, re-run the bootstrap with `-Port 8711`. If Windows Defender Firewall asks about Python, you can choose **Cancel**: the API only listens on 127.0.0.1. |
