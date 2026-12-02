@@ -571,6 +571,40 @@ function Test-SkeletonNativeIdentityEqual {
     catch { return $false }
 }
 
+function Get-SkeletonSystemConsoleHostPath {
+    [CmdletBinding()] param()
+    # This is the OS API's system directory, never an inherited WINDIR/PATH.
+    if (-not [Environment]::SystemDirectory) { throw 'The OS system directory is unavailable.' }
+    return Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
+}
+
+function Test-SkeletonInfrastructureConsoleChild {
+    [CmdletBinding()] param([Parameter(Mandatory)]$Observation, [Parameter(Mandatory)]$Launcher)
+    $console = $null
+    try {
+        $expected = Get-SkeletonSystemConsoleHostPath
+        if ($Observation.ExecutablePath -isnot [string] -or $Observation.CommandLine -isnot [string] -or
+            -not [string]::Equals($Observation.ExecutablePath, $expected, [StringComparison]::OrdinalIgnoreCase) -or
+            $Observation.CommandLine.Length -gt 8192 -or $Observation.ParentProcessId -ne $Launcher.Id) { return $false }
+        $grammar = $Observation.CommandLine.TrimEnd([char[]]@([char]32, [char]9))
+        $recognized = $false
+        foreach ($prefix in @($expected, ('\??\' + $expected), ('"' + $expected + '"'), ('"\??\' + $expected + '"'))) {
+            if ([string]::Equals($grammar, ($prefix + ' 0x4'), [StringComparison]::OrdinalIgnoreCase)) { $recognized = $true; break }
+        }
+        if (-not $recognized) { return $false }
+        $console = Get-Process -Id $Observation.ProcessId -ErrorAction Stop
+        $null = $console.Handle
+        $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($console.Id)" -ErrorAction Stop
+        if ($console.HasExited -or $console.StartTime.ToUniversalTime() -lt $Launcher.StartTime.ToUniversalTime() -or
+            $current.ParentProcessId -ne $Launcher.Id -or
+            -not [string]::Equals([string]$current.ExecutablePath, $expected, [StringComparison]::OrdinalIgnoreCase) -or
+            [string]$current.CommandLine -cne $Observation.CommandLine) { return $false }
+        return $true
+    }
+    catch { return $false }
+    finally { if ($console) { $console.Dispose() } }
+}
+
 function Wait-SkeletonRedirectedApiChild {
     [CmdletBinding()] param([Parameter(Mandatory)]$Launcher, [Parameter(Mandatory)]$LauncherIdentity,
         [Parameter(Mandatory)][string]$BasePythonPath, [ValidateRange(1, 30000)][int]$TimeoutMilliseconds = 15000)
@@ -579,12 +613,21 @@ function Wait-SkeletonRedirectedApiChild {
         $Launcher.Refresh()
         if ($Launcher.HasExited) { throw 'The verified Python launcher exited before runtime child admission.' }
         $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $($Launcher.Id)" -ErrorAction Stop)
-        if ($children.Count -gt 1) { throw 'The Python launcher has an ambiguous child tree; custody was retained.' }
-        if ($children.Count -eq 1) {
+        if ($children.Count -gt 2) { throw 'The Python launcher has an ambiguous child tree; custody was retained.' }
+        $runtimeCandidates = New-Object System.Collections.Generic.List[object]
+        $consoleCount = 0
+        foreach ($observation in $children) {
+            if (Test-SkeletonInfrastructureConsoleChild -Observation $observation -Launcher $Launcher) { $consoleCount++ }
+            else { $runtimeCandidates.Add($observation) }
+        }
+        if ($runtimeCandidates.Count -gt 1 -or $consoleCount -gt 1) {
+            throw 'The Python launcher has an ambiguous child tree; custody was retained.'
+        }
+        if ($runtimeCandidates.Count -eq 1) {
             $child = $null
             $admitted = $false
             try {
-                $child = Get-Process -Id $children[0].ProcessId -ErrorAction Stop
+                $child = Get-Process -Id $runtimeCandidates[0].ProcessId -ErrorAction Stop
                 $null = $child.Handle
                 $identity = Get-SkeletonNativeProcessIdentity -ProcessId $child.Id -PythonPath $BasePythonPath
                 $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($child.Id)" -ErrorAction Stop

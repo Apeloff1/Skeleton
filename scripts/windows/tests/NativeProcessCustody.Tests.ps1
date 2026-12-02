@@ -10,9 +10,9 @@ BeforeAll {
     }
     function New-TestNativeProcess {
         param([int]$Number, [DateTime]$Started, [bool]$Acknowledges = $true)
-        $process = [pscustomobject]@{ Id = $Number; Handle = 1; StartTime = $Started; HasExited = $false; Kills = 0; Acknowledges = $Acknowledges }
+        $process = [pscustomobject]@{ Id = $Number; Handle = 1; StartTime = $Started; HasExited = $false; Kills = 0; Acknowledges = $Acknowledges; Disposed = $false }
         $process | Add-Member ScriptMethod Refresh { }
-        $process | Add-Member ScriptMethod Dispose { }
+        $process | Add-Member ScriptMethod Dispose { $this.Disposed = $true }
         $process | Add-Member ScriptMethod Kill { $this.Kills++; $this.HasExited = $true }
         $process | Add-Member ScriptMethod WaitForExit { param($timeout) return $this.Kills -gt 0 -and $this.Acknowledges }
         return $process
@@ -67,6 +67,88 @@ Describe 'Exact Windows native command grammar' {
             Mock Get-Process { $script:grammarProcess }
             Mock Get-CimInstance { [pscustomobject]@{ ExecutablePath = $script:grammarPython; CommandLine = $script:grammarCommand } }
             Get-SkeletonNativeProcessIdentity -ProcessId 77 -PythonPath $python | Should -BeNullOrEmpty
+        }
+    }
+}
+
+Describe 'Trusted OS console infrastructure classification' {
+    BeforeEach {
+        $started = [DateTime]::Parse('2026-12-02T16:00:00Z').ToUniversalTime()
+        $launcher = New-TestNativeProcess -Number 77 -Started $started
+        $console = New-TestNativeProcess -Number 66 -Started $started.AddMilliseconds(7)
+        $systemHost = 'C:\Windows\System32\conhost.exe'
+        $observation = [pscustomobject]@{ ProcessId = 66; ParentProcessId = 77; ExecutablePath = $systemHost; CommandLine = ('\??\' + $systemHost + ' 0x4') }
+    }
+    It 'observes the exact system host without granting termination authority' {
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; console = $console; observation = $observation; systemHost = $systemHost } {
+            param($launcher, $console, $observation, $systemHost)
+            $script:consoleFixture = $console; $script:consoleObservation = $observation; $script:systemHostFixture = $systemHost
+            Mock Get-SkeletonSystemConsoleHostPath { $script:systemHostFixture }
+            Mock Get-Process { $script:consoleFixture }
+            Mock Get-CimInstance { $script:consoleObservation }
+            Test-SkeletonInfrastructureConsoleChild -Observation $observation -Launcher $launcher | Should -BeTrue
+            $console.Kills | Should -Be 0
+            $console.Disposed | Should -BeTrue
+        }
+    }
+    It 'rejects forged or stale console infrastructure: <scenario>' -TestCases @(
+        @{ scenario = 'lookalike path' }, @{ scenario = 'extra arguments' }, @{ scenario = 'Unicode suffix' },
+        @{ scenario = 'wrong parent' }, @{ scenario = 'older generation' }
+    ) {
+        param($scenario)
+        switch ($scenario) {
+            'lookalike path' { $observation.ExecutablePath = 'C:\Temp\conhost.exe' }
+            'extra arguments' { $observation.CommandLine += ' --foreign' }
+            'Unicode suffix' { $observation.CommandLine += [char]0xa0 }
+            'wrong parent' { $observation.ParentProcessId = 999 }
+            'older generation' { $console.StartTime = $launcher.StartTime.AddSeconds(-1) }
+        }
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; console = $console; observation = $observation; systemHost = $systemHost } {
+            param($launcher, $console, $observation, $systemHost)
+            $script:consoleFixture = $console; $script:consoleObservation = $observation; $script:systemHostFixture = $systemHost
+            Mock Get-SkeletonSystemConsoleHostPath { $script:systemHostFixture }
+            Mock Get-Process { $script:consoleFixture }
+            Mock Get-CimInstance { $script:consoleObservation }
+            Test-SkeletonInfrastructureConsoleChild -Observation $observation -Launcher $launcher | Should -BeFalse
+            $console.Kills | Should -Be 0
+        }
+    }
+    It 'waits through console-only startup before admitting one exact runtime' {
+        $runtime = New-TestNativeProcess -Number 88 -Started $started.AddMilliseconds(49)
+        $launchIdentity = New-TestNativeIdentity -Number 77 -Started $launcher.StartTime -PythonPath 'installed-venv-python'
+        $runtimeIdentity = New-TestNativeIdentity -Number 88 -Started $runtime.StartTime -PythonPath 'attested-base-python'
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; console = $console; runtime = $runtime; observation = $observation; systemHost = $systemHost; launchIdentity = $launchIdentity; runtimeIdentity = $runtimeIdentity } {
+            param($launcher, $console, $runtime, $observation, $systemHost, $launchIdentity, $runtimeIdentity)
+            $script:consoleFixture = $console; $script:runtimeFixture = $runtime; $script:consoleObservation = $observation
+            $script:systemHostFixture = $systemHost; $script:runtimeIdentityFixture = $runtimeIdentity; $script:childSnapshots = 0
+            Mock Get-SkeletonSystemConsoleHostPath { $script:systemHostFixture }
+            Mock Get-Process { if ($Id -eq 66) { $script:consoleFixture } else { $script:runtimeFixture } }
+            Mock Get-CimInstance {
+                if ($Filter -eq 'ParentProcessId = 77') {
+                    $script:childSnapshots++
+                    if ($script:childSnapshots -eq 1) { $script:consoleObservation }
+                    else { @($script:consoleObservation, [pscustomobject]@{ ProcessId = 88; ParentProcessId = 77 }) }
+                }
+                elseif ($Filter -eq 'ProcessId = 66') { $script:consoleObservation }
+                else { [pscustomobject]@{ ProcessId = 88; ParentProcessId = 77 } }
+            }
+            Mock Get-SkeletonNativeProcessIdentity { $script:runtimeIdentityFixture }
+            Mock Start-Sleep { }
+            $child = Wait-SkeletonRedirectedApiChild -Launcher $launcher -LauncherIdentity $launchIdentity -BasePythonPath 'attested-base-python'
+            $child.Process.Id | Should -Be 88
+            $script:childSnapshots | Should -Be 2
+            $console.Kills | Should -Be 0
+        }
+    }
+    It 'does not ignore a forged console alongside the runtime' {
+        $launchIdentity = New-TestNativeIdentity -Number 77 -Started $launcher.StartTime -PythonPath 'installed-venv-python'
+        $observation.ExecutablePath = 'C:\Temp\conhost.exe'
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; observation = $observation; systemHost = $systemHost; launchIdentity = $launchIdentity } {
+            param($launcher, $observation, $systemHost, $launchIdentity)
+            $script:consoleObservation = $observation; $script:systemHostFixture = $systemHost
+            Mock Get-SkeletonSystemConsoleHostPath { $script:systemHostFixture }
+            Mock Get-CimInstance { @($script:consoleObservation, [pscustomobject]@{ ProcessId = 88; ParentProcessId = 77 }) }
+            { Wait-SkeletonRedirectedApiChild -Launcher $launcher -LauncherIdentity $launchIdentity -BasePythonPath 'attested-base-python' } | Should -Throw '*ambiguous*'
         }
     }
 }
@@ -320,6 +402,7 @@ Describe 'Physical Windows venv API roundtrip' {
         finally { $listener.Stop() }
         Set-SkeletonConfig -Layout $layout -RepoRoot $repo -Provider none -Port $port | Out-Null
         $clean = $false
+        $primaryFailure = $null
         try {
             $first = Start-SkeletonApi -RepoRoot $repo -Layout $layout
             Wait-SkeletonApi -Port $port -TimeoutSeconds 30 | Should -BeTrue
@@ -340,10 +423,18 @@ Describe 'Physical Windows venv API roundtrip' {
             Test-SkeletonApiPortClosed -Port $port | Should -BeTrue
             $clean = $true
         }
+        catch { $primaryFailure = $_; throw }
         finally {
-            if (Test-Path -LiteralPath $layout.PidFile) {
-                Stop-SkeletonApi -Layout $layout | Out-Null
-                $clean = Test-SkeletonApiPortClosed -Port $port
+            try {
+                if (Test-Path -LiteralPath $layout.PidFile) {
+                    Stop-SkeletonApi -Layout $layout | Out-Null
+                    $clean = Test-SkeletonApiPortClosed -Port $port
+                }
+            }
+            catch {
+                $clean = $false
+                if (-not $primaryFailure) { throw }
+                Write-Warning ('Qualification cleanup held: ' + $_.Exception.Message)
             }
             if ($clean) { Remove-Item -LiteralPath $root -Recurse -Force }
             else { Write-Warning "Private Windows qualification custody retained at $root; inspect its process receipt before cleanup." }
