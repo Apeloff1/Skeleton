@@ -27,6 +27,7 @@ GET  /api/memory-engine/savings       — estimated token savings report
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -59,8 +60,17 @@ class ComposeRequest(BaseModel):
 
 @router.get("/status")
 async def memory_status() -> dict:
+    try:
+        from services.rag_service import get_rag_service
+        observed = await asyncio.to_thread(lambda: get_rag_service().get_stats())
+        rag_available = (observed.get("status") == "healthy" and observed.get("full_guarded") is True
+                         and observed.get("projection", {}).get("transport") == "http"
+                         and observed.get("projection", {}).get("fallback") is False)
+    except Exception:
+        observed, rag_available = {"status": "unavailable"}, False
     return {
-        "stack": {"rag": True, "cag": True, "mag": True},
+        "stack": {"rag": rag_available, "cag": True, "mag": True},
+        "rag": observed,
         "cag": cag.registry.stats(),
         "mag": mag.stats(),
     }
@@ -89,11 +99,12 @@ async def compose(body: ComposeRequest, scope: dict = Depends(require_authentica
     if body.use_rag and body.rag_limit > 0:
         try:
             from services.rag_service import RAGService
-            rag = RAGService()
-            hits = rag.get_relevant_context(
-                scope["owner_id"], body.query, pipeline=body.pipeline, limit=body.rag_limit,
-                tenant_id=scope["tenant_id"],
-            )
+            def retrieve():
+                rag = RAGService()
+                return rag.get_relevant_context(
+                    scope["owner_id"], body.query, pipeline=body.pipeline, limit=body.rag_limit,
+                    tenant_id=scope["tenant_id"])
+            hits = await asyncio.to_thread(retrieve)
             retrieved = [h["content"] for h in hits]
         except Exception:
             retrieved = []  # RAG optional; CAG prefix still applies

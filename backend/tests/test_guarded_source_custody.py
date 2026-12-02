@@ -63,7 +63,8 @@ async def real_sources():
     if not config_path.is_file():
         pytest.skip('Private real replica-set qualification configuration is absent')
     config = json.loads(config_path.read_text())
-    client = AsyncIOMotorClient(config['uri'], serverSelectionTimeoutMS=3000)
+    client = AsyncIOMotorClient(config['uri'], serverSelectionTimeoutMS=3000,
+                               retryWrites=False, retryReads=False)
     suffix = uuid4().hex[:12]
     names = [f'source_{part}_{suffix}_qualification' for part in ('app', 'memory', 'epoch')]
     value = SourceDeploymentBinding('source-qualification-' + suffix, 1, config['replica_set'], *names, 'a' * 64)
@@ -135,7 +136,7 @@ async def test_real_mongo_nonce_signature_sequence_close_and_namespace_binding(r
     await worker.start()
     # A separate Motor client proves no shared Python owner/lock is the witness.
     config = json.loads(Path('/workspace/verticals-runtime/guarded-v2/mongo.json').read_text())
-    peer = AsyncIOMotorClient(config['uri'], serverSelectionTimeoutMS=3000)
+    peer = AsyncIOMotorClient(config['uri'], serverSelectionTimeoutMS=3000, retryWrites=False, retryReads=False)
     try:
         verifier = MongoSourceCustodyVerifier(peer[value.epoch_database], binding=value,
             public_key=key.public_key(), authority_id=worker.authority_id)
@@ -186,7 +187,7 @@ from skeleton.persistence.mongo_source_epoch import MongoCanonicalSourceEpoch
 async def main():
  config=json.load(open(sys.argv[1]))
  binding=SourceDeploymentBinding.from_wire(json.loads(sys.argv[2]))
- client=AsyncIOMotorClient(config['uri'])
+ client=AsyncIOMotorClient(config['uri'], retryWrites=False, retryReads=False)
  epoch=MongoCanonicalSourceEpoch(client[binding.epoch_database],source_binding=binding)
  async with epoch.writer(tenant_id='tenant',actor_id='owner'):
   print('held',flush=True)

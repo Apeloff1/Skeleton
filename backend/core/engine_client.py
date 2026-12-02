@@ -593,7 +593,7 @@ def command_from_context(
         raise TypeError("context must be ContextEnvelope")
     normalized_cooperation = None
     if cooperation is not None:
-        from skeleton.intelligence.cooperation import normalize_cooperation_policy
+        from skeleton.intelligence.cooperation import normalize_cooperation_policy, cooperation_stages
 
         try:
             normalized_cooperation = normalize_cooperation_policy(cooperation)
@@ -603,7 +603,7 @@ def command_from_context(
             raise EngineProtocolError("cooperative text review cannot execute tools")
         max_model_turns = max(
             _positive_int(max_model_turns, "max_model_turns", maximum=64),
-            2 + 2 * normalized_cooperation["review_rounds"],
+            len(cooperation_stages(normalized_cooperation)),
         )
     actor = _text(actor_id, "actor_id", maximum=512)
     cap = _text(capability, "capability", maximum=256)
@@ -887,7 +887,7 @@ def command_from_context(
     if normalized_cooperation is not None:
         # Each finite stage is admitted once; this increases neither aggregate
         # output tokens nor the operation's original wall/cost allowance.
-        resource_budget["max_provider_attempts"] = 2 + 2 * normalized_cooperation["review_rounds"]
+        resource_budget["max_provider_attempts"] = len(cooperation_stages(normalized_cooperation))
         if resolved_output_tokens < 64 * resource_budget["max_provider_attempts"]:
             raise EngineProtocolError("output allowance cannot cover every cooperation stage")
         resource_budget["max_input_tokens"] = input_capacity * resource_budget["max_provider_attempts"]
@@ -1181,6 +1181,61 @@ class EngineClient:
         except httpx.HTTPError as exc:
             raise EngineUnavailableError("engine transport failed") from exc
         return _bounded_engine_json(content)
+
+    @staticmethod
+    def _local_embedding_identity(value: object) -> dict[str, Any]:
+        from skeleton.memory.local_embeddings import embedding_identity
+        expected = embedding_identity()
+        if (type(value) is not dict or set(value) != set(expected)
+                or any(type(value[key]) is not type(item) or value[key] != item
+                       for key, item in expected.items())):
+            raise EngineProtocolError("engine local embedding identity mismatch")
+        return dict(value)
+
+    async def local_embeddings(self, texts: list[str]) -> list[list[float]]:
+        """Delegate bounded semantic execution to the authenticated engine."""
+        from skeleton.memory.local_embeddings import embedding_identity, validate_texts, validate_vectors
+        texts = validate_texts(texts)
+        payload = await self._request("POST", "/memory/embeddings", json_body={
+            "schema": "skeleton.local-embedding-request.v1", "texts": texts,
+            "expected_identity": embedding_identity()}, max_response_bytes=262144)
+        if (set(payload) != {"schema", "identity", "embeddings"}
+                or payload["schema"] != "skeleton.local-embeddings.v1"):
+            raise EngineProtocolError("engine local embedding response invalid")
+        self._local_embedding_identity(payload["identity"])
+        try:
+            return validate_vectors(payload["embeddings"], count=len(texts))
+        except ValueError:
+            raise EngineProtocolError("engine local embedding vectors invalid") from None
+
+    async def local_embedding_health(self) -> dict[str, Any]:
+        payload = await self._request("GET", "/memory/embeddings", max_response_bytes=8192)
+        if (set(payload) != {"schema", "loaded", "identity", "execution", "executed_texts", "semantic_quality_certified"}
+                or payload["schema"] != "skeleton.local-embedding-health.v1"
+                or type(payload["loaded"]) is not bool
+                or type(payload["executed_texts"]) is not int or not 0 <= payload["executed_texts"] < (1 << 63)
+                or payload["execution"] != "local-onnx-cpu"
+                or payload["semantic_quality_certified"] is not False):
+            raise EngineProtocolError("engine local embedding health invalid")
+        self._local_embedding_identity(payload["identity"])
+        return payload
+
+    @staticmethod
+    def _require_embedding_worker() -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        raise EngineProtocolError("synchronous embedding delegate requires a worker thread")
+
+    def local_embeddings_sync(self, texts: list[str]) -> list[list[float]]:
+        """Sync RAG compatibility; retain the same bounded/authenticated owner."""
+        self._require_embedding_worker()
+        return asyncio.run(self.local_embeddings(texts))
+
+    def local_embedding_health_sync(self) -> dict[str, Any]:
+        self._require_embedding_worker()
+        return asyncio.run(self.local_embedding_health())
 
     @staticmethod
     def _validate_image_payload(
@@ -1626,9 +1681,12 @@ class EngineClient:
     async def submit(
         self,
         command: EngineExecutionCommand,
+        *, defer_start: bool = False,
     ) -> dict[str, Any]:
         if not isinstance(command, EngineExecutionCommand):
             raise TypeError("command must be EngineExecutionCommand")
+        if type(defer_start) is not bool:
+            raise TypeError("defer_start must be an exact boolean")
         return await self._request(
             "POST",
             "/executions",
@@ -1636,9 +1694,23 @@ class EngineClient:
                 "actor_id": command.operation.actor_id,
                 "tenant_id": command.operation.tenant_id,
                 "command": command.as_dict(),
+                **({"defer_start": True} if defer_start else {}),
             },
             trace_id=command.operation.trace_id,
         )
+
+    async def start_execution(self, command: EngineExecutionCommand) -> dict[str, Any]:
+        """Explicitly start the exact durably held original command, once."""
+        if not isinstance(command, EngineExecutionCommand):
+            raise TypeError("command must be EngineExecutionCommand")
+        execution = quote(_text(command.execution_request.execution_id, "execution_id", maximum=192), safe="")
+        result = await self._request("POST", f"/executions/{execution}/start", json_body={
+            "actor_id": command.operation.actor_id, "tenant_id": command.operation.tenant_id,
+            "submission_digest": command.submission_digest}, trace_id=command.operation.trace_id)
+        self._validate_ack_identity(result, command)
+        if result.get("start_state") != "started":
+            raise EngineProtocolError("engine did not acknowledge the exact explicit start")
+        return result
 
     async def tenant_model_inventory(
         self, *, actor_id: str, tenant_id: str, trace_id: str | None = None
@@ -2631,16 +2703,25 @@ class EngineClient:
         )
         started = monotonic()
         attempts = 0
+        interval = max(self.config.poll_interval_s, timeout / self.config.max_poll_attempts)
+        deadline = started + timeout
         try:
             # One poll can read status, events and the terminal result. Their
             # individual HTTP deadlines cannot extend this aggregate wait.
             async with asyncio.timeout(timeout):
                 while True:
-                    attempts += 1
-                    if attempts > self.config.max_poll_attempts:
-                        raise EngineUnavailableError("engine polling budget exhausted")
-                    if monotonic() - started >= timeout:
+                    # Spread the fixed read allowance across this observation
+                    # window. Fast responses must not consume a long-running
+                    # execution's entire request budget near its start.
+                    scheduled = min(deadline, started + attempts * interval)
+                    if attempts >= self.config.max_poll_attempts:
+                        scheduled = deadline
+                    delay = scheduled - monotonic()
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    if monotonic() >= deadline or attempts >= self.config.max_poll_attempts:
                         raise EngineUnavailableError("engine execution did not reach terminal state in time")
+                    attempts += 1
 
                     terminal = await self.terminal_result_if_available(
                         execution_id=execution_id,
@@ -2655,7 +2736,6 @@ class EngineClient:
                             )
                         return terminal
 
-                    await asyncio.sleep(self.config.poll_interval_s)
         except TimeoutError as exc:
             raise EngineUnavailableError("engine execution did not reach terminal state in time") from exc
 

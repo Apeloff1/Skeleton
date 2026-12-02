@@ -58,6 +58,7 @@ from core.engine_client import (
     EngineConflictError,
     EngineExecutionFailed,
     EngineNotFoundError,
+    EngineProtocolError,
     EngineRequestRejectedError,
     EngineUnavailableError,
     command_from_context,
@@ -1513,6 +1514,37 @@ async def ai_assist(request: AIAssistRequest) -> AIAssistResponse:
     )
 
 
+async def _submit_prepared_engine_execution(client, command, *, thread_id, message_id,
+    metadata, tenant_id, owner_id):
+    """Durable held admission -> source admitted metadata -> explicit start."""
+    protected = getattr(getattr(conversation_authority, "canonical_source_epoch", None), "source_binding", None) is not None
+    ack = await client.submit(command, defer_start=True) if protected else await client.submit(command)
+    client._validate_ack_identity(ack, command)
+    if protected and ack.get("start_state") not in {"held", "started"}:
+        raise EngineProtocolError("protected execution has no durable held/start acknowledgement")
+    current = await conversation_authority.chat_dispatch_state(thread_id, message_id,
+        tenant_id=tenant_id, owner_id=owner_id, record_digest=metadata["record_digest"])
+    if current is None:
+        raise ConversationConflict("original dispatch identity changed")
+    if protected and ack["start_state"] == "started" and current.get("state") != "admitted":
+        # A started engine cannot justify inventing an earlier source commit.
+        # Fail closed and ask the actual engine to cancel the conflicting work.
+        await client.cancel(command.execution_request.execution_id, actor_id=owner_id,
+            tenant_id=tenant_id, reason="source_admission_mismatch", trace_id=command.operation.trace_id)
+        raise EngineProtocolError("started execution lacks its original source admission")
+    admitted = current if current.get("state") == "admitted" else await conversation_authority.chat_dispatch(
+        thread_id, message_id, tenant_id=tenant_id, owner_id=owner_id,
+        record_digest=metadata["record_digest"], action="admitted")
+    if admitted is None:
+        raise ConversationConflict("original dispatch admission changed")
+    if admitted.get("cancel_requested"):
+        await client.cancel(command.execution_request.execution_id, actor_id=owner_id,
+            tenant_id=tenant_id, reason="user_cancelled", trace_id=command.operation.trace_id)
+    elif protected:
+        await client.start_execution(command)
+    return ack
+
+
 async def _prepare_new_chat_execution(
     request, user, *, thread, transcript, tenant_id, owner_id, attachment_refs, existing_message=None
 ):
@@ -2270,25 +2302,15 @@ async def ai_chat(
                             },
                         )
                 if request.response_mode == "deferred" or prepared_command is not None:
-                    ack = await engine_client.submit(command)
-                    engine_client._validate_ack_identity(ack, command)
                     if prepared_command is not None:
-                        admitted = await conversation_authority.chat_dispatch(
-                            request.thread_id,
-                            user_message.message_id,
-                            tenant_id=tenant_id,
-                            owner_id=owner_id,
-                            record_digest=prepared_metadata["record_digest"],
-                            action="admitted",
-                        )
-                        if admitted and admitted.get("cancel_requested"):
-                            await engine_client.cancel(
-                                execution_id,
-                                actor_id=owner_id,
-                                tenant_id=tenant_id,
-                                reason="user_cancelled",
-                                trace_id="chat:" + operation_id,
-                            )
+                        ack = await _submit_prepared_engine_execution(engine_client, command,
+                            thread_id=request.thread_id, message_id=user_message.message_id,
+                            metadata=prepared_metadata, tenant_id=tenant_id, owner_id=owner_id)
+                    else:
+                        if getattr(getattr(conversation_authority, "canonical_source_epoch", None), "source_binding", None) is not None:
+                            raise EngineProtocolError("protected execution requires its original prepared command")
+                        ack = await engine_client.submit(command)
+                        engine_client._validate_ack_identity(ack, command)
                     if request.response_mode == "wait" and prepared_command is not None:
                         try:
                             engine_result = await asyncio.wait_for(
@@ -2906,7 +2928,7 @@ async def get_ai_chat_turn(
             trace_id=trace_id,
         )
         if prepared_metadata is not None:
-            dispatch = await conversation_authority.chat_dispatch(
+            dispatch = await conversation_authority.chat_dispatch_state(
                 thread_id,
                 user_message.message_id,
                 tenant_id=tenant_id,
@@ -3069,7 +3091,7 @@ async def get_ai_chat_turn(
     except EngineNotFoundError:
         dispatch = None
         if prepared_metadata is not None:
-            dispatch = await conversation_authority.chat_dispatch(
+            dispatch = await conversation_authority.chat_dispatch_state(
                 thread_id,
                 user_message.message_id,
                 tenant_id=tenant_id,
@@ -4208,7 +4230,7 @@ async def resume_ai_chat_turn(
                 "message": "This older turn has no frozen server request; its original client must reconcile it.",
             },
         )
-    dispatch = await conversation_authority.chat_dispatch(
+    dispatch = await conversation_authority.chat_dispatch_state(
         thread_id,
         message.message_id,
         tenant_id=tenant_id,
@@ -4279,24 +4301,9 @@ async def resume_ai_chat_turn(
             reason_code="exact-prepared-command-resumed",
             lease=lease,
         )
-        ack = await client.submit(command)
-        client._validate_ack_identity(ack, command)
-        admitted = await conversation_authority.chat_dispatch(
-            thread_id,
-            message.message_id,
-            tenant_id=tenant_id,
-            owner_id=owner_id,
-            record_digest=metadata["record_digest"],
-            action="admitted",
-        )
-        if admitted and admitted.get("cancel_requested"):
-            await client.cancel(
-                execution_id,
-                actor_id=owner_id,
-                tenant_id=tenant_id,
-                reason="user_cancelled",
-                trace_id="chat:" + operation_id,
-            )
+        ack = await _submit_prepared_engine_execution(client, command,
+            thread_id=thread_id, message_id=message.message_id, metadata=metadata,
+            tenant_id=tenant_id, owner_id=owner_id)
         if request.response_mode == "wait":
             try:
                 await asyncio.wait_for(
@@ -4501,6 +4508,8 @@ async def get_ai_providers() -> Dict[str, Any]:
         }
 
     public_providers: list[dict[str, Any]] = []
+    public_readiness_codes = frozenset({"local_guard_unavailable", "local_guard_configuration_invalid"})
+    active_readiness_code = None
     for raw in runtime["providers"]:
         row = {
             "id": raw["id"],
@@ -4512,6 +4521,11 @@ async def get_ai_providers() -> Dict[str, Any]:
             value = raw.get(key)
             if isinstance(value, str) and value:
                 row[key] = value
+        readiness_code = raw.get("readiness_code")
+        if type(readiness_code) is str and readiness_code in public_readiness_codes:
+            row["readiness_code"] = readiness_code
+            if raw["id"] == runtime["active"] and raw.get("active", True) is True:
+                active_readiness_code = readiness_code
         artifact = raw.get("artifact")
         if isinstance(artifact, dict):
             allowed = {
@@ -4537,6 +4551,7 @@ async def get_ai_providers() -> Dict[str, Any]:
         "llm_available": bool(runtime["available"]),
         "configured": True,
         "availability_observed": True,
+        **({"active_readiness_code": active_readiness_code} if active_readiness_code is not None else {}),
     }
 
 

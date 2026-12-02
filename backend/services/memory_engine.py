@@ -24,6 +24,7 @@ here beyond prompt assembly and the cost ledger.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -98,6 +99,7 @@ class MemoryEngine:
         user_query: str,
         *,
         user_id: str | None = None,
+        tenant_id: str | None = None,
         pipeline: str | None = None,
         retrieve_k: int = 3,
         prefix: CAGPrefix | None = None,
@@ -108,11 +110,17 @@ class MemoryEngine:
         prefix = prefix or jeeves_system_prefix()
 
         retrieved: list[str] = []
+        rag_available = False
         if _rag is not None and user_id:
             try:
-                hits = _rag.get_relevant_context(user_id, user_query, pipeline=pipeline, limit=retrieve_k)
+                hits = _rag.get_relevant_context(user_id, user_query, pipeline=pipeline,
+                                                 limit=retrieve_k, tenant_id=tenant_id)
                 retrieved = [h["content"] for h in hits]
+                rag_available = getattr(_rag, "_full_guarded", False) is True
             except Exception:
+                from services import rag_service
+                if rag_service._full_guarded_required:
+                    raise
                 retrieved = []
 
         prompt, meta = compose_prompt(prefix, user_query, retrieved)
@@ -130,16 +138,26 @@ class MemoryEngine:
             total_tokens=meta["total_tokens"],
             retrieved_count=len(retrieved),
             fillers_used=[f.key for f in get_store().all() if f.is_fresh()],
-            rag_available=_rag is not None,
+            rag_available=rag_available,
             cost=_cost_ledger(cached, fresh),
         )
+
+    async def build_context_async(self, user_query: str, **kwargs) -> MemoryContext:
+        """Keep actual synchronous retrieval off the application's event loop."""
+        return await asyncio.to_thread(self.build_context, user_query, **kwargs)
 
     def health(self) -> dict:
         store_stats = get_store().stats()
         warmer_stats = get_warmer().stats()
         from services.cag import registry as _reg
+        rag_available = False
+        if _rag is not None and getattr(_rag, "_full_guarded", False) is True:
+            try:
+                rag_available = _rag.get_stats().get("status") == "healthy"
+            except Exception:
+                pass
         return {
-            "rag_available": _rag is not None,
+            "rag_available": rag_available,
             "cag": _reg.stats(),
             "mag": {"store": store_stats, "warmer": warmer_stats},
             "requests": self.requests,

@@ -19,7 +19,9 @@ from typing import Any, Callable
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from .mongo_source_epoch import MongoCanonicalSourceEpoch, MongoSourceEpochError
+from .mongo_source_epoch import (
+    DeliveryAuthorizationReceipt, MongoCanonicalSourceEpoch, MongoSourceEpochError, _digest_field,
+)
 
 PROTOCOL_VERSION = "source-writer-v2"
 SOURCE_SCHEMA = "skeleton.canonical-source-binding.v2"
@@ -132,6 +134,7 @@ def source_writer_inventory() -> dict[str, Any]:
             "memento": ["publish", "retire_thread"],
             "derived_only": ["mark_projection_published"],
             "held": ["delete_thread_with_governance", "execute_due_retention", "execute_governed_deletion"],
+            "driver_retry_policy": {"retry_writes": False, "retry_reads": False},
             "collections": {key: list(names) for key, names in COLLECTIONS.items()}}
 
 
@@ -147,10 +150,22 @@ def _collection(database: Any, name: str, *, linearizable: bool = False) -> Any:
         read_preference=ReadPreference.PRIMARY, write_concern=WriteConcern(w="majority", j=True, wtimeout=5000))
 
 
+def require_nonretrying_source_driver(database: Any) -> None:
+    """Reject automatic driver replays before the first protected operation."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    client = getattr(database, "client", None)
+    if not isinstance(client, AsyncIOMotorClient):
+        raise SourceCustodyError("canonical source driver required")
+    options = client.delegate.options
+    if options.retry_writes is not False or options.retry_reads is not False:
+        raise SourceCustodyError("automatic source driver retries forbidden")
+
+
 async def verify_authenticated_source_database(database: Any, binding: SourceDeploymentBinding) -> str:
     if type(binding) is not SourceDeploymentBinding or database.name != binding.epoch_database:
         raise SourceCustodyError("source custody database mismatch")
     try:
+        require_nonretrying_source_driver(database)
         async with asyncio.timeout(3):
             hello = await database.command("hello")
             auth = await database.command("connectionStatus")
@@ -285,7 +300,7 @@ class MongoSourceWriterCustodian:
         if type(row) is not dict or "purge_at" not in row:
             raise SourceCustodyError("source challenge expiry required")
         row = {key: value for key, value in row.items() if key != "purge_at"}
-        fields = {"_id", "schema", "authority_id", "session_id", "binding_sha256", "nonce", "tenant_id", "actor_id", "context_id", "epoch", "issued_at", "expires_at", "state", "operation", "thread_id", "turn_id"}
+        fields = {"_id", "schema", "authority_id", "session_id", "binding_sha256", "nonce", "tenant_id", "actor_id", "context_id", "epoch", "issued_at", "expires_at", "state", "operation", "thread_id", "turn_id", "delivery_request"}
         if (type(row) is not dict or set(row) != fields or row["schema"] != "skeleton.source-custody-challenge.v2"
                 or row["authority_id"] != self.authority_id or row["session_id"] != self.session_id
                 or row["binding_sha256"] != self.binding.digest or row["state"] != "queued"
@@ -296,15 +311,22 @@ class MongoSourceWriterCustodian:
                 or row["expires_at"] - row["issued_at"] != _TTL):
             raise SourceCustodyError("source custody challenge invalid")
         _scope(row["tenant_id"], row["actor_id"], row["context_id"])
-        if row["operation"] not in ("attest", "context"):
+        if row["operation"] not in ("attest", "context", "delivery_authorize"):
             raise SourceCustodyError("unknown source custody operation")
-        if row["operation"] == "attest":
+        if row["operation"] in ("attest", "delivery_authorize"):
             if row["thread_id"] != "" or row["turn_id"] != "":
-                raise SourceCustodyError("attestation does not read context")
+                raise SourceCustodyError("source authorization does not read context")
         elif (not callable(self._context_reader) or type(row["thread_id"]) is not str
                 or len(row["thread_id"]) > 512 or type(row["turn_id"]) is not str
                 or not row["turn_id"] or len(row["turn_id"]) > 512):
             raise SourceCustodyError("source context request invalid")
+        if row["operation"] == "delivery_authorize":
+            request = row["delivery_request"]
+            if (type(request) is not dict or set(request) != {"request_sha256", "output_sha256", "reviewer_generation_sha256"}
+                    or any(not _digest_field(value) for value in request.values())):
+                raise SourceCustodyError("exact bounded delivery request required")
+        elif row["delivery_request"] is not None:
+            raise SourceCustodyError("unexpected source delivery request")
         self._inventory_digest()
         await verify_active_source_migration(self.database, self.binding)
         if await verify_authenticated_source_database(self.database, self.binding) != self._principal:
@@ -321,6 +343,11 @@ class MongoSourceWriterCustodian:
             if claimed.modified_count != 1:
                 return
             context = None
+            delivery_receipt = None
+            if row["operation"] == "delivery_authorize":
+                delivery_receipt = (await self.epoch.authorize_delivery(
+                    tenant_id=row["tenant_id"], actor_id=row["actor_id"], expected_epoch=row["epoch"],
+                    expected_binding_sha256=self.binding.digest, **row["delivery_request"])).to_wire()
             if row["operation"] == "context":
                 context = await self._context_reader(tenant_id=row["tenant_id"], actor_id=row["actor_id"],
                     context_id=row["context_id"], thread_id=row["thread_id"], turn_id=row["turn_id"])
@@ -334,7 +361,7 @@ class MongoSourceWriterCustodian:
             if sequenced is None:
                 raise SourceCustodyError("source writer sequence unavailable")
             payload = {"schema": "skeleton.source-custody-response.v2", "challenge": row,
-                       "sequence": sequenced["sequence"], "context": context,
+                       "sequence": sequenced["sequence"], "context": context, "delivery_receipt": delivery_receipt,
                        "inventory_sha256": self._inventory_digest(), "principal_sha256": self._principal,
                        "release_sha256": self.binding.release_sha256, "protocol_version": self.binding.protocol_version}
             signature = self._key.sign(_DOMAIN + _canonical(payload, limit=1024 * 1024)).hex()
@@ -380,7 +407,7 @@ class MongoSourceCustodyVerifier:
             try:
                 async with asyncio.timeout(6):
                     await self._verify(tenant_id=tenant_id, actor_id=actor_id, context_id=context_id, epoch=epoch,
-                        operation="attest", thread_id="", turn_id="")
+                        operation="attest", thread_id="", turn_id="", delivery_request=None)
             except SourceCustodyError:
                 raise
             except Exception:
@@ -398,7 +425,7 @@ class MongoSourceCustodyVerifier:
             try:
                 async with asyncio.timeout(6):
                     result = await self._verify(tenant_id=tenant_id, actor_id=actor_id, context_id=context_id,
-                        epoch=epoch, operation="context", thread_id=thread_id, turn_id=turn_id)
+                        epoch=epoch, operation="context", thread_id=thread_id, turn_id=turn_id, delivery_request=None)
                 if type(result) is not dict:
                     raise SourceCustodyError("signed current context missing")
                 return result
@@ -406,6 +433,32 @@ class MongoSourceCustodyVerifier:
                 raise
             except Exception:
                 raise SourceCustodyError("signed current context unavailable") from None
+
+    async def authorize_delivery(self, *, tenant_id: str, actor_id: str, context_id: str,
+        epoch: int, request_sha256: str, output_sha256: str,
+        reviewer_generation_sha256: str) -> DeliveryAuthorizationReceipt:
+        """Ask the actual backend writer to authorize exact reviewed output once."""
+        _scope(tenant_id, actor_id, context_id)
+        request = {"request_sha256": request_sha256, "output_sha256": output_sha256,
+                   "reviewer_generation_sha256": reviewer_generation_sha256}
+        if (type(epoch) is not int or epoch < 2 or epoch % 2
+                or any(not _digest_field(value) for value in request.values())):
+            raise SourceCustodyError("source delivery request invalid")
+        if self._slot.locked():
+            raise SourceCustodyError("source custody verifier capacity occupied")
+        async with self._slot:
+            try:
+                async with asyncio.timeout(6):
+                    result = await self._verify(tenant_id=tenant_id, actor_id=actor_id,
+                        context_id=context_id, epoch=epoch, operation="delivery_authorize",
+                        thread_id="", turn_id="", delivery_request=request)
+                return DeliveryAuthorizationReceipt.from_wire(result)
+            except SourceCustodyError:
+                raise
+            except Exception:
+                # In particular never retry the claimed challenge/CAS after
+                # a transport timeout or ambiguous backend publication.
+                raise SourceCustodyError("source delivery authorization unavailable") from None
 
     async def _verify(self, **scope: Any):
         principal = await verify_authenticated_source_database(self.database, self.binding)
@@ -432,17 +485,24 @@ class MongoSourceCustodyVerifier:
         if type(response) is not dict or set(response) != {"_id", "payload", "signature", "purge_at"}:
             raise SourceCustodyError("live source writer response unavailable")
         payload = response["payload"]
-        if (type(payload) is not dict or set(payload) != {"schema", "challenge", "inventory_sha256", "principal_sha256", "release_sha256", "protocol_version", "sequence", "context"}
+        if (type(payload) is not dict or set(payload) != {"schema", "challenge", "inventory_sha256", "principal_sha256", "release_sha256", "protocol_version", "sequence", "context", "delivery_receipt"}
                 or payload["schema"] != "skeleton.source-custody-response.v2"
                 or payload["challenge"] != challenge or int(time.time()) > challenge["expires_at"]
                 or payload["inventory_sha256"] != source_writer_inventory_digest()
                 or payload["release_sha256"] != self.binding.release_sha256
                 or payload["protocol_version"] != self.binding.protocol_version
                 or type(payload["sequence"]) is not int or payload["sequence"] <= self._sequences.get(session["session_id"], 0)
-                or (scope["operation"] == "attest" and payload["context"] is not None)
+                or (scope["operation"] != "context" and payload["context"] is not None)
+                or (scope["operation"] != "delivery_authorize" and payload["delivery_receipt"] is not None)
                 or type(payload["principal_sha256"]) is not str or not _HEX.fullmatch(payload["principal_sha256"])
                 or type(response["signature"]) is not str or len(response["signature"]) != 128):
             raise SourceCustodyError("source writer response binding invalid")
+        if scope["operation"] == "delivery_authorize":
+            receipt = DeliveryAuthorizationReceipt.from_wire(payload["delivery_receipt"])
+            if (receipt.tenant_id != scope["tenant_id"] or receipt.actor_id != scope["actor_id"]
+                    or receipt.source_epoch != scope["epoch"] or receipt.binding_sha256 != self.binding.digest
+                    or any(getattr(receipt, key) != value for key, value in scope["delivery_request"].items())):
+                raise SourceCustodyError("signed delivery authorization binding invalid")
         if scope["operation"] == "context":
             context = payload["context"]
             if (type(context) is not dict or set(context) != {"schema", "thread", "messages", "command", "snapshot"}
@@ -473,4 +533,4 @@ class MongoSourceCustodyVerifier:
         # A process has one current source session; do not retain unbounded old
         # session metadata across operator-authorized restarts.
         self._sequences = {session["session_id"]: payload["sequence"]}
-        return payload["context"]
+        return payload["delivery_receipt"] if scope["operation"] == "delivery_authorize" else payload["context"]

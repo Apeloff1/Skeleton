@@ -125,6 +125,9 @@ def _install_prepared_cutover(
             raise AssertionError("invalid dispatch transition")
         return {"state": state["dispatch"], "cancel_requested": False}
 
+    async def chat_dispatch_state(_thread_id, message_id, *, record_digest, **kwargs):
+        return await chat_dispatch(_thread_id, message_id, record_digest=record_digest, action="read", **kwargs)
+
     async def empty(*_args, **_kwargs):
         return ()
 
@@ -178,7 +181,7 @@ def _install_prepared_cutover(
         SimpleNamespace(
             get_thread=get_thread, active_transcript=active_transcript,
             append_message=append_message, chat_execution=chat_execution,
-            chat_dispatch=chat_dispatch, dragon_context_segments=empty,
+            chat_dispatch=chat_dispatch, chat_dispatch_state=chat_dispatch_state, dragon_context_segments=empty,
             chat_history_dependencies=empty,
             commit_assistant_message=commit_assistant_message,
         ),

@@ -1777,8 +1777,36 @@ class MongoConversationAuthority(RequiredSourceEpochOwner):
             for record in rows
         ]
 
-    @fence_conversation_write
+    async def chat_dispatch_state(
+        self, thread_id, message_id, *, tenant_id, owner_id, record_digest,
+    ):
+        """Read dispatch metadata without acquiring or advancing a writer epoch."""
+        thread = await self.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+        try:
+            doc = await self.messages.find_one({"_id": message_id, "thread_id": thread_id,
+                "sequence": {"$lte": thread.message_sequence}, "_chat_execution.record_digest": record_digest})
+        except PyMongoError as exc:
+            raise ConversationStorageUnavailable("chat admission state is unavailable") from exc
+        return None if doc is None else doc.get("_chat_dispatch")
+
     async def chat_dispatch(
+        self, thread_id, message_id, *, tenant_id, owner_id, record_digest, action="read",
+    ):
+        current = await self.chat_dispatch_state(thread_id, message_id,
+            tenant_id=tenant_id, owner_id=owner_id, record_digest=record_digest)
+        if action == "read":
+            return current
+        if current is not None and (
+                action in {"claim", "admitted"} and current.get("state") == "admitted"
+                or action == "cancel" and current.get("cancel_requested") is True):
+            # Exact resume/poll/cancel acknowledgement is read-only. All actual
+            # transitions below remain in the inventoried durable writer.
+            return current
+        return await self._mutate_chat_dispatch(thread_id, message_id,
+            tenant_id=tenant_id, owner_id=owner_id, record_digest=record_digest, action=action)
+
+    @fence_conversation_write
+    async def _mutate_chat_dispatch(
         self, thread_id, message_id, *, tenant_id, owner_id, record_digest, action="read"
     ):
         """Serialize original command admission and owner cancellation on its row."""
@@ -1818,8 +1846,6 @@ class MongoConversationAuthority(RequiredSourceEpochOwner):
                     {"$set": {"_chat_dispatch.state": "admitted"}},
                     return_document=ReturnDocument.AFTER,
                 )
-            elif action == "read":
-                doc = await self.messages.find_one(query)
             else:
                 raise ValueError("unsupported chat dispatch transition")
         except PyMongoError as exc:

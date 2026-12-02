@@ -20,6 +20,7 @@ from skeleton.api.engine_authority import (
 from skeleton.artifact_plane.usage import ArtifactUsageMeter
 from skeleton.contracts.ai_execution import (
     AIExecutionRequest,
+    AIExecutionResult,
     ExecutionState,
     execution_failure_code,
     execution_payload_digest,
@@ -1079,6 +1080,8 @@ class _StoredSubmission:
     principal: str
     command: EngineExecutionCommand
     ack: EngineExecutionAck
+    start_mode: str = "automatic"
+    start_state: str = "started"
 
 
 class SQLiteEngineSubmissionStore:
@@ -1115,6 +1118,8 @@ class SQLiteEngineSubmissionStore:
                     command_json TEXT NOT NULL,
                     ack_json TEXT NOT NULL,
                     accepted_at TEXT NOT NULL,
+                    start_mode TEXT NOT NULL DEFAULT 'automatic',
+                    start_state TEXT NOT NULL DEFAULT 'started',
                     PRIMARY KEY(
                         namespace, service_principal, tenant_id,
                         operation_id, idempotency_key
@@ -1147,6 +1152,11 @@ class SQLiteEngineSubmissionStore:
                 );
                 """
             )
+
+            columns = {row[1] for row in self._connection.execute("PRAGMA table_info(engine_submission)")}
+            for name, default in (("start_mode", "automatic"), ("start_state", "started")):
+                if name not in columns:
+                    self._connection.execute(f"ALTER TABLE engine_submission ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
 
     @staticmethod
     def _ack_from_dict(data: Mapping[str, Any]) -> EngineExecutionAck:
@@ -1215,11 +1225,11 @@ class SQLiteEngineSubmissionStore:
                 raise EngineServiceError(
                     "stored engine submission is corrupt"
                 )
-            return _StoredSubmission(
-                principal=row["service_principal"],
-                command=command,
-                ack=ack,
-            )
+            mode, state = row["start_mode"], row["start_state"]
+            if mode not in ("automatic", "explicit") or state not in ("held", "started") or mode == "automatic" and state != "started":
+                raise EngineServiceError("stored engine start state is corrupt")
+            return _StoredSubmission(principal=row["service_principal"], command=command, ack=ack,
+                start_mode=mode, start_state=state)
 
     def get_by_execution_id(
         self,
@@ -1249,7 +1259,10 @@ class SQLiteEngineSubmissionStore:
         service_principal: str,
         command: EngineExecutionCommand,
         ack: EngineExecutionAck,
+        defer_start: bool = False,
     ) -> EngineExecutionAck:
+        if type(defer_start) is not bool:
+            raise EngineServiceError("defer_start must be a boolean")
         key = (
             self.namespace,
             service_principal,
@@ -1262,7 +1275,7 @@ class SQLiteEngineSubmissionStore:
             try:
                 row = self._connection.execute(
                     """
-                    SELECT command_digest, command_json, ack_json
+                    SELECT command_digest, command_json, ack_json, start_mode
                     FROM engine_submission
                     WHERE namespace = ?
                       AND service_principal = ?
@@ -1289,8 +1302,8 @@ class SQLiteEngineSubmissionStore:
                             "stored engine submission is corrupt"
                         ) from exc
                     if (
-                        stored_command.submission_digest
-                        != command.submission_digest
+                        stored_command.submission_digest != command.submission_digest
+                        or row["start_mode"] != ("explicit" if defer_start else "automatic")
                     ):
                         raise EngineSubmissionConflict(
                             "engine idempotency identity was reused with different command"
@@ -1305,8 +1318,8 @@ class SQLiteEngineSubmissionStore:
                     INSERT INTO engine_submission(
                         namespace, service_principal, tenant_id,
                         operation_id, idempotency_key, execution_id,
-                        command_digest, command_json, ack_json, accepted_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        command_digest, command_json, ack_json, accepted_at, start_mode, start_state
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         *key,
@@ -1325,6 +1338,8 @@ class SQLiteEngineSubmissionStore:
                             ensure_ascii=False,
                         ),
                         ack.accepted_at.isoformat(),
+                        "explicit" if defer_start else "automatic",
+                        "held" if defer_start else "started",
                     ),
                 )
                 self._connection.execute("COMMIT")
@@ -1338,6 +1353,26 @@ class SQLiteEngineSubmissionStore:
                 self._connection.execute("ROLLBACK")
                 raise
 
+
+    def authorize_start(self, execution_id: str, submission_digest: str) -> _StoredSubmission:
+        """CAS only the existing durable command; never replace admission mode."""
+        with self._lock:
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                stored = self.get_by_execution_id(execution_id)
+                if stored is None or stored.command.submission_digest != submission_digest:
+                    raise EngineSubmissionConflict("engine start command digest mismatch")
+                if stored.start_state == "held":
+                    changed = self._connection.execute(
+                        "UPDATE engine_submission SET start_state='started' WHERE namespace=? AND execution_id=? AND command_digest=? AND start_mode='explicit' AND start_state='held'",
+                        (self.namespace, execution_id, submission_digest))
+                    if changed.rowcount != 1:
+                        raise EngineSubmissionConflict("engine start authorization CAS rejected")
+                self._connection.execute("COMMIT")
+            except BaseException:
+                self._connection.execute("ROLLBACK")
+                raise
+        return self.get_by_execution_id(execution_id)
 
     @staticmethod
     def _approval_from_row(row: sqlite3.Row) -> EngineToolApproval:
@@ -1565,6 +1600,7 @@ class EngineExecutionService:
         admission_runtime: AdmissionRuntime | None = None,
         governance_registry: GovernanceRegistry | None = None,
         governance_lifecycle_executor: LifecycleExecutor | None = None,
+        require_explicit_start: bool = False,
     ) -> None:
         if not isinstance(repository, SQLiteExecutionRepository):
             raise TypeError("repository must be SQLiteExecutionRepository")
@@ -1592,6 +1628,9 @@ class EngineExecutionService:
             raise TypeError(
                 "governance_lifecycle_executor must be LifecycleExecutor"
             )
+        if type(require_explicit_start) is not bool:
+            raise TypeError("require_explicit_start must be a boolean")
+        self._require_explicit_start = require_explicit_start
         self.repository = repository
         self.submissions = submissions
         self.authorities = authorities
@@ -2454,7 +2493,10 @@ class EngineExecutionService:
         actor_id: str | None = None,
         tenant_id: str | None = None,
         now: datetime | None = None,
+        defer_start: bool = False,
     ) -> EngineExecutionAck:
+        if type(defer_start) is not bool or self._require_explicit_start and not defer_start:
+            raise EngineServiceError("explicit held admission is required for protected execution")
         instant = (
             datetime.now(timezone.utc)
             if now is None
@@ -2482,8 +2524,8 @@ class EngineExecutionService:
         )
         if existing is not None:
             if (
-                existing.command.submission_digest
-                != command.submission_digest
+                existing.command.submission_digest != command.submission_digest
+                or existing.start_mode != ("explicit" if defer_start else "automatic")
             ):
                 raise EngineSubmissionConflict(
                     "engine idempotency identity was reused with different command"
@@ -2554,10 +2596,68 @@ class EngineExecutionService:
                 service_principal=verified_service_principal,
                 command=command,
                 ack=ack,
+                defer_start=defer_start,
             )
         except Exception:
             self.release_execution_admission(command)
             raise
+
+    @property
+    def require_explicit_start(self) -> bool:
+        return self._require_explicit_start
+
+    def execution_start_allowed(self, command: EngineExecutionCommand) -> bool:
+        stored = self.submissions.get_by_execution_id(command.execution_request.execution_id)
+        if stored is None or stored.command.submission_digest != command.submission_digest:
+            raise EngineSubmissionConflict("engine start requires its original durable command")
+        return stored.start_state == "started" and (not self._require_explicit_start or stored.start_mode == "explicit")
+
+    def reconcile_held_admission(self, command: EngineExecutionCommand, *, now: datetime | None = None) -> bool:
+        """Retire cancelled/expired held intent without provider or tool work."""
+        stored = self.submissions.get_by_execution_id(command.execution_request.execution_id)
+        if stored is None or stored.start_mode != "explicit" or stored.start_state != "held":
+            return False
+        if stored.command.submission_digest != command.submission_digest:
+            raise EngineSubmissionConflict("held execution command differs")
+        current = self.repository.get(command.execution_request.execution_id)
+        if current.terminal:
+            return True
+        instant = datetime.now(timezone.utc) if now is None else _aware(now, "held.now")
+        expired = instant >= command.operation.deadline or command.delegated_authority.expired(now=instant)
+        if not current.cancellation_requested and not expired:
+            return False
+        if current.state is not ExecutionState.CREATED or current.checkpoint_version != 0:
+            raise EngineSubmissionConflict("held admission unexpectedly contains execution work")
+        cancelled = current.cancellation_requested
+        result = AIExecutionResult(operation_id=current.operation_id, execution_id=current.execution_id,
+            status="cancelled" if cancelled else "failed",
+            usage={"model_turns": 0, "tool_calls": 0,
+                   "error_code": "held_admission_cancelled" if cancelled else "held_admission_expired"},
+            stream_terminal_event="stream-terminal:" + current.execution_id + ":held-retired",
+            completed_at=instant)
+        self.meter_execution_storage(command, "engine-held-retirement", "held-retirement:" + current.execution_id,
+            result.as_dict(), now=instant)
+        self.repository.finalize(result, expected_execution_version=current.version, now=instant,
+            require_no_staged_intent=True)
+        self.complete_execution_admission(current.execution_id, now=instant)
+        return True
+
+    def start_execution(self, execution_id: str, *, verified_service_principal: str,
+                        actor_id: str, tenant_id: str, submission_digest: str,
+                        now: datetime | None = None) -> _StoredSubmission:
+        if type(submission_digest) is not str or len(submission_digest) != 64 or any(c not in "0123456789abcdef" for c in submission_digest):
+            raise EngineServiceError("engine start submission digest invalid")
+        stored = self._stored_for_access(execution_id, verified_service_principal=verified_service_principal,
+            scope="engine:submit", now=now, require_live_delegation=True)
+        if (type(actor_id) is not str or type(tenant_id) is not str
+                or actor_id != stored.command.operation.actor_id or tenant_id != stored.command.operation.tenant_id
+                or submission_digest != stored.command.submission_digest
+                or self._require_explicit_start and stored.start_mode != "explicit"):
+            raise EngineSubmissionConflict("engine start identity or command mismatch")
+        current = self.repository.get(execution_id)
+        if stored.start_state == "held" and (current.terminal or current.cancellation_requested):
+            raise EngineSubmissionConflict("cancelled or terminal held execution cannot start")
+        return self.submissions.authorize_start(execution_id, submission_digest)
 
     def _stored_for_access(
         self,
@@ -3065,6 +3165,7 @@ class EngineExecutionService:
                 expected_version=current.version,
                 now=now,
             )
+        self.reconcile_held_admission(stored.command, now=now)
         return self.status(
             execution_id,
             verified_service_principal=verified_service_principal,
