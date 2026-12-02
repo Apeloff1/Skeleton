@@ -64,12 +64,50 @@ Describe 'ConvertTo-SkeletonConstraintFile' {
         $lines | Should -Contain 'pywin32==311; sys_platform == "win32"'
         ($lines -join "`n") | Should -Not -Match '\[|loose|^-'
     }
-    It 'produces constraints pip accepts for the real backend pins' {
-        $repo = Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')
-        $out = Join-Path $TestDrive 'backend-constraints.txt'
-        $count = ConvertTo-SkeletonConstraintFile -Requirements (Join-Path $repo 'backend' 'requirements.txt') -Destination $out
-        $count | Should -BeGreaterThan 20
-        (Get-Content -LiteralPath $out) | ForEach-Object { $_ | Should -Not -Match '\[' }
+}
+
+Describe 'Canonical native dependency installation' {
+    It 'denies a missing native constraint file before creating a virtual environment' {
+        $repo = Join-Path $TestDrive 'incomplete-source'
+        New-Item -ItemType Directory -Path $repo | Out-Null
+        $layout = [pscustomobject]@{ Run = (Join-Path $TestDrive 'unused-run') }
+        { Initialize-SkeletonVenv -RepoRoot $repo -Python ([pscustomobject]@{ Path = 'unavailable-python'; Version = '3.11.9' }) -Layout $layout } |
+            Should -Throw '*native-constraints.txt is missing*'
+        Test-Path -LiteralPath (Join-Path $repo '.venv') | Should -BeFalse
+        Test-Path -LiteralPath $layout.Run | Should -BeFalse
+    }
+    It 'passes canonical native constraints and local-inference to pip without backend graph coupling' {
+        $source = (Resolve-Path (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') '..') '..')).Path
+        $repo = Join-Path $TestDrive 'source with spaces [copy]'
+        $packaging = Join-Path (Join-Path $repo 'packaging') 'windows'
+        $backend = Join-Path $repo 'backend'
+        $run = Join-Path $TestDrive 'native-run'
+        New-Item -ItemType Directory -Path $packaging, $backend, $run -Force | Out-Null
+        $canonical = Join-Path (Join-Path (Join-Path $source 'packaging') 'windows') 'native-constraints.txt'
+        Copy-Item -LiteralPath $canonical -Destination (Join-Path $packaging 'native-constraints.txt')
+        Set-Content -LiteralPath (Join-Path $backend 'requirements.txt') -Value 'bcrypt==4.3.0' -Encoding ASCII
+        $fakePython = Join-Path $TestDrive 'capture-pip.ps1'
+        @'
+ConvertTo-Json -InputObject @($args) -Compress | Set-Content -LiteralPath $env:SKELETON_TEST_PIP_ARGUMENTS -Encoding UTF8
+$global:LASTEXITCODE = 0
+'@ | Set-Content -LiteralPath $fakePython -Encoding ASCII
+        $prior = $env:SKELETON_TEST_PIP_ARGUMENTS
+        try {
+            $env:SKELETON_TEST_PIP_ARGUMENTS = Join-Path $TestDrive 'pip-arguments.json'
+            InModuleScope SkeletonFirstInstall -Parameters @{ repo = $repo; fakePython = $fakePython; run = $run } {
+                param($repo, $fakePython, $run)
+                $script:nativeTestPython = $fakePython
+                Mock Get-SkeletonVenvPython { $script:nativeTestPython }
+                Initialize-SkeletonVenv -RepoRoot $repo -Python ([pscustomobject]@{ Path = 'unused'; Version = '3.11.9' }) -Layout ([pscustomobject]@{ Run = $run }) |
+                    Should -BeExactly $fakePython
+            }
+            $arguments = Get-Content -LiteralPath $env:SKELETON_TEST_PIP_ARGUMENTS -Raw | ConvertFrom-Json
+            $arguments | Should -Contain '--require-virtualenv'
+            $arguments[([Array]::IndexOf($arguments, '--editable') + 1)] | Should -BeExactly "$($repo)[local-inference]"
+            $arguments[([Array]::IndexOf($arguments, '--constraint') + 1)] | Should -BeExactly (Join-Path $run 'constraints.txt')
+            (Get-FileHash -LiteralPath (Join-Path $run 'constraints.txt')).Hash | Should -BeExactly (Get-FileHash -LiteralPath $canonical).Hash
+        }
+        finally { $env:SKELETON_TEST_PIP_ARGUMENTS = $prior }
     }
 }
 

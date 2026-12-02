@@ -26,7 +26,9 @@
     "backend/Dockerfile.dockerignore",
     "frontend/Dockerfile",
     "skeleton/app/studio_readiness.py",
-    "scripts/install_game_desktop_toolchains.py"
+    "scripts/install_game_desktop_toolchains.py",
+    "scripts/windows/SkeletonFirstInstall.psm1",
+    "packaging/windows/native-constraints.txt"
   ],
   "services": [
     "mongo",
@@ -93,6 +95,13 @@
     "automated_tests_run": false,
     "production_promoted": false,
     "masterplan_completion_granted": false
+  },
+  "native_windows_dependencies": {
+    "owner": "scripts/windows/SkeletonFirstInstall.psm1",
+    "metadata": "pyproject.toml project.dependencies and local-inference extra",
+    "constraints": "packaging/windows/native-constraints.txt",
+    "policy": "Require the canonical native constraint file before creating or changing the virtual environment; retain its exact bytes in the private run/constraints.txt installation receipt. Resolve the native root package with local-inference, independently of backend/requirements.txt and its legacy passlib graph. No backend pin downgrade, implicit unpinned fallback, model acquisition or guarded activation follows from package installation.",
+    "acceptance": "Actual Python 3.11 Windows x64 binary-wheel dependency resolution, root requirement compatibility, missing-constraint denial and archived public payload byte identity. Physical laptop startup and native game/model qualification remain separate."
   },
   "existing_security_authority": "backend/core/auth_security.py",
   "configuration": {

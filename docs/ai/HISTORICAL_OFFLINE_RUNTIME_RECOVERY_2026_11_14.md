@@ -45,6 +45,10 @@ collision with the independent `status.md` training-domain guide. These are
 historical source records, not current runtime or release evidence. No old
 workflow or architecture metadata is substituted for the current main version.
 
+The later duplicate of the historical uppercase filename is now retained as
+`native_candidate/SOURCE_INVENTORY.md`, so both independent documents can be
+checked out on Windows. The original contents and recovery alias remain intact.
+
 ## Installed package-data gate
 
 The six recovered packages carry 3,456 original JSON scenario, evaluation,

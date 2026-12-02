@@ -27,6 +27,7 @@ REQUIRED_GUARDED = {
     'skeleton/memory/local_embeddings.py', 'skeleton/provider_runtime.py',
     'backend/services/guarded_bootstrap.py', 'backend/core/guarded_sources.py',
     'machine/ai_local_embedding_provisioning.json', 'machine/ai_local_model_provisioning.json',
+    'packaging/windows/native-constraints.txt',
 }
 BOOTSTRAP_CONTRACTS = {
     'machine/manifest.json', 'machine/architecture.json', 'machine/ai_app_construction.json',

@@ -53,8 +53,13 @@ What the bootstrap does, in order:
    GitHub release into `%LOCALAPPDATA%\Skeleton\tools\godot-4.6-stable`. It checks the
    archive's SHA-512 against the pinned value before extracting. A mismatched download
    is deleted and the install stops.
-4. **Creates `.venv`** in the checkout and installs Skeleton (`pip install -e .`). The
-   exact versions in `backend/requirements.txt` are used as constraints.
+4. **Creates `.venv`** in the checkout and installs Skeleton with its real native
+   inference dependencies (`pip install -e ".[local-inference]"`). Exact native
+   versions come from `packaging/windows/native-constraints.txt`, independently of
+   the backend image's legacy authentication dependencies. A missing constraint
+   file stops installation; restore the complete checkout and retry. The exact
+   constraint bytes are retained in `%LOCALAPPDATA%\Skeleton\run\constraints.txt`.
+   NumPy and Pillow installation does not download or activate a model.
 5. **Writes your configuration** under `%LOCALAPPDATA%\Skeleton\config`. That folder is
    readable only by your Windows account (inheritance removed). Secrets are stored
    separately in `secrets.json`, encrypted with Windows DPAPI for your user:

@@ -257,23 +257,23 @@ function ConvertTo-SkeletonConstraintFile {
 }
 
 function Initialize-SkeletonVenv {
-    <# Create .venv and install Skeleton with the backend's pinned versions as constraints. #>
+    <# Install the canonical native root graph independently of the backend image. #>
     [CmdletBinding()] param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)]$Python, [Parameter(Mandatory)]$Layout)
+    $pinned = Join-Path (Join-Path (Join-Path $RepoRoot 'packaging') 'windows') 'native-constraints.txt'
+    if (-not (Test-Path -LiteralPath $pinned -PathType Leaf)) {
+        throw 'The required packaging\windows\native-constraints.txt is missing. Restore the complete source checkout before running bootstrap again.'
+    }
     $venvPython = Get-SkeletonVenvPython -RepoRoot $RepoRoot
     if (-not (Test-Path -LiteralPath $venvPython)) {
         Write-SkeletonStep "Creating virtual environment (.venv) with Python $($Python.Version)"
         & $Python.Path -m venv (Join-Path $RepoRoot '.venv') | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'python -m venv failed' }
     }
-    $pinned = Join-Path (Join-Path $RepoRoot 'backend') 'requirements.txt'
-    $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--require-virtualenv')
-    if (Test-Path -LiteralPath $pinned) {
-        $constraints = Join-Path $Layout.Run 'constraints.txt'
-        $count = ConvertTo-SkeletonConstraintFile -Requirements $pinned -Destination $constraints
-        Write-SkeletonStep "Using $count pinned versions from backend\requirements.txt as constraints" -Kind info
-        $pipArgs += @('--constraint', $constraints)
-    }
-    $pipArgs += @('--editable', $RepoRoot)
+    $constraints = Join-Path $Layout.Run 'constraints.txt'
+    Copy-Item -LiteralPath $pinned -Destination $constraints -Force
+    Write-SkeletonStep 'Using the canonical native Windows dependency constraints' -Kind info
+    $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--require-virtualenv', '--constraint', $constraints)
+    $pipArgs += @('--editable', "$($RepoRoot)[local-inference]")
     Write-SkeletonStep 'Installing Skeleton and pinned dependencies (first run takes a few minutes)'
     $previous = $env:PIP_DISABLE_PIP_VERSION_CHECK
     try {

@@ -180,6 +180,7 @@
     "skeleton/app/windows_launcher.py",
     "packaging/windows/launcher_entry.py",
     "packaging/windows/SkeletonSetup.iss",
+    "packaging/windows/native-constraints.txt",
     "scripts/windows/build_installer.ps1",
     "machine/architecture.json",
     "docs/ARCHITECTURE_MAP.md",
