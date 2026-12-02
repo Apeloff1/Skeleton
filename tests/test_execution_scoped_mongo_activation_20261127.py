@@ -180,9 +180,83 @@ async def test_service_keeps_one_task_scope_through_dispatch_and_postflight(real
     async def generation(*args,**kwargs):
         assert gate.review_authority(request,snapshot).to_dict()["request_id"]=="execution-one"
         await kwargs["_before_dispatch"]();observed.append(asyncio.current_task())
-        return "explicit-model-fixture","explicit-receipt-fixture"
+        from skeleton.ai.runtime.inference.local import LocalInferenceResult
+        from skeleton.context.pre_delivery_guard import PreDeliveryReceipt
+        fields = gate.review_authority(request, snapshot).to_dict()
+        result = LocalInferenceResult("explicit-model-fixture", "fixture-only", "a"*64, 3, 2)
+        receipt = PreDeliveryReceipt(snapshot.root, "e"*64, "test-reviewer", request.digest,
+            hashlib.sha256(result.text.encode()).hexdigest(), "d"*64,
+            "1"*64, "2"*64, "f"*64, fields["generation_id"])
+        return result, receipt
     guard=object.__new__(GuardedLocalInference);guard.generate=generation
     service=CanonicalGuardedLocalService(guard,snapshots=SimpleNamespace(resolve=resolve),activation_gate=gate)
     result=await service.generate(request,tenant_scope_id="tenant",context_id="context-one")
-    assert result.result=="explicit-model-fixture" and all(task is owner for task in observed)
+    assert result.result.text=="explicit-model-fixture" and all(task is owner for task in observed)
+    assert result.delivery_authorization.delivery_sequence == 1
+    assert result.delivery_authorization.output_sha256 == hashlib.sha256(b"explicit-model-fixture").hexdigest()
     with pytest.raises(ActivationBlocked):gate._active_execution()
+
+
+def delivery_fixture(gate, request, snapshot):
+    """Native/review result fixture only; the remote Mongo CAS remains real."""
+    from skeleton.ai.runtime.inference.local import LocalInferenceResult
+    from skeleton.context.pre_delivery_guard import PreDeliveryReceipt
+    generation = gate.review_authority(request, snapshot).to_dict()['generation_id']
+    result = LocalInferenceResult('bounded reviewed fixture', 'fixture-only', 'a'*64, 3, 2)
+    receipt = PreDeliveryReceipt(snapshot.root, 'e'*64, 'test-reviewer', request.digest,
+        hashlib.sha256(result.text.encode()).hexdigest(), 'd'*64,
+        '1'*64, '2'*64, 'f'*64, generation)
+    return result, receipt
+
+
+@pytest.mark.asyncio
+async def test_delivery_authorizes_same_native_input_as_distinct_durable_executions(real_sources):
+    gate, _, _, _, policy = await gate_fixture(real_sources)
+    request = LocalInferenceRequest(prompt='same bytes', instructions='test policy')
+    snapshot = TrustedContextSnapshot(merkle_root(request_parts(request)), policy, 1, 'tenant', 'context-one')
+    receipts = []
+    for execution in ['delivery-one', 'delivery-two']:
+        async with gate.execution_scope(metadata(request, execution=execution)) as permit:
+            result, reviewed = delivery_fixture(gate, request, snapshot)
+            receipts.append(await gate.authorize_delivery(permit, request=request, result=result, receipt=reviewed))
+    assert receipts[0].request_sha256 != receipts[1].request_sha256
+    assert [item.delivery_sequence for item in receipts] == [1, 2]
+    assert all(item.output_sha256 == hashlib.sha256(b'bounded reviewed fixture').hexdigest() for item in receipts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('field,value', [('review_generation_id','foreign-generation'),
+    ('request_digest','8'*64), ('response_sha256','9'*64), ('review_policy_sha256','0'*64),
+    ('preflight_binding_sha256',None), ('postflight_binding_sha256','1'*64)])
+async def test_delivery_denies_changed_phase_binding_before_remote_cas(real_sources, field, value):
+    from dataclasses import replace
+    gate, epoch, _, _, policy = await gate_fixture(real_sources)
+    request = LocalInferenceRequest(prompt='receipt tamper', instructions='test policy')
+    snapshot = TrustedContextSnapshot(merkle_root(request_parts(request)), policy, 1, 'tenant', 'context-one')
+    async with gate.execution_scope(metadata(request)) as permit:
+        result, reviewed = delivery_fixture(gate, request, snapshot)
+        with pytest.raises(ActivationBlocked):
+            await gate.authorize_delivery(permit, request=request, result=result, receipt=replace(reviewed, **{field:value}))
+    row = await epoch._reader.find_one({'tenant_id':'tenant','actor_id':'owner'})
+    assert not row.get('delivery_authorizations')
+
+
+@pytest.mark.asyncio
+async def test_revocation_acknowledged_after_cas_but_before_authorization_return_withholds_result(real_sources, monkeypatch):
+    gate, epoch, _, _, policy = await gate_fixture(real_sources)
+    async def fixture_authorizer(**scope):
+        return scope == dict(tenant_id='tenant', actor_id='owner', expected_epoch=2, reason_code='operator-revoke')
+    operator = MongoCanonicalSourceEpoch(epoch._database, source_binding=gate.source_binding,
+        revocation_authorizer=fixture_authorizer)
+    original = gate._source_verifier.authorize_delivery
+    async def revoke_after_authorization(**kwargs):
+        authorized = await original(**kwargs)
+        await operator.revoke_actor(tenant_id='tenant', actor_id='owner', expected_epoch=2, reason_code='operator-revoke')
+        return authorized
+    monkeypatch.setattr(gate._source_verifier, 'authorize_delivery', revoke_after_authorization)
+    request = LocalInferenceRequest(prompt='withhold revoked', instructions='test policy')
+    snapshot = TrustedContextSnapshot(merkle_root(request_parts(request)), policy, 1, 'tenant', 'context-one')
+    async with gate.execution_scope(metadata(request)) as permit:
+        result, reviewed = delivery_fixture(gate, request, snapshot)
+        with pytest.raises(ActivationBlocked):
+            await gate.authorize_delivery(permit, request=request, result=result, receipt=reviewed)

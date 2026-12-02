@@ -40,6 +40,7 @@ class GuardedGeneration:
     result: Any
     receipt: PreDeliveryReceipt
     canonical_snapshot_version: int
+    delivery_authorization: Any | None = None
 
 
 class CanonicalGuardedLocalService:
@@ -180,7 +181,13 @@ class CanonicalGuardedLocalService:
             raise SealedContextReplayError("canonical context changed during local inference")
         if self.activation_gate is not None:
             await self.activation_gate.assert_active(permit)
-        return GuardedGeneration(result, receipt, after.snapshot_version)
+        from .compose_activation import ExecutionScopedMongoGuardedActivation
+        authorization = None
+        if type(self.activation_gate) is ExecutionScopedMongoGuardedActivation:
+            authorization = await self.activation_gate.authorize_delivery(
+                permit, request=request, result=result, receipt=receipt,
+            )
+        return GuardedGeneration(result, receipt, after.snapshot_version, authorization)
 
     async def generate_adaptive(self, requests, *, tenant_scope_id: str, context_id: str,
                                 policy, evaluator_id: str, assess,

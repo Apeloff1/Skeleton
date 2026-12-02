@@ -10219,6 +10219,17 @@
     }
   },
   "first_install_continuation_2026_10_15": {
+    "native_windows_provider_and_health": {
+      "process_custody": "The existing Windows launcher records the actual native API process PID, UTC start identity, explicit install-owned virtual-environment Python path, observed executable and digest of the exact known -m skeleton.app.windows_first_install serve command. Windows CIM or Linux procfs observations revalidate that custody before reuse/stop. A numeric PID, process name, missing/malformed receipt, changed process generation or unrelated Python process is insufficient: never terminate or overwrite a live unverified process record. Stale records may be preserved separately only after observing that their original PID is no longer live.",
+      "owners": [
+        "scripts/windows/SkeletonFirstInstall.psm1",
+        "scripts/windows/bootstrap.ps1",
+        "scripts/windows/skeleton.ps1"
+      ],
+      "provider_environment": "Explicit no-model/local installation clears inherited hosted credentials, endpoints, models and fallback selection before starting a child; local mode preserves required guard and local-only policy. The caller process environment is restored after the child. Canonical provider ownership remains skeleton/provider_runtime.py; unsupported no-model registry selection must not be invented in the launcher.",
+      "startup": "Only an exact successful Skeleton liveness response from the selected loopback endpoint establishes API startup; a foreign service, arbitrary 401, redirect or malformed body never qualifies.",
+      "qualification": "Source and Linux checks are not Windows laptop installation evidence; target OS/provider/native play acceptance remains required."
+    },
     "status": "implementation_candidate",
     "scope": "Finish first-install platform launch, canonical AI chat/tool/model handoff and scoped bounded Dragon crawler operation within existing owners; no new runtime root, model boundary or physical database.",
     "contracts": [
@@ -10597,14 +10608,20 @@
     "scope": "One local-only guarded installation through existing provider, source, inference, security, storage, application and deployment owners. No remote inference, mock readiness, fallback approval or self-attested artifact pins.",
     "owners": {
       "trusted_assembly": "skeleton/app/guarded_stack.py",
+      "engine_source_reader": "skeleton/persistence/guarded_source_reader.py",
+      "guarded_compose": "docker-compose.guarded.yml",
       "engine_bootstrap": "skeleton/api/server.py",
-      "application_bootstrap": "backend/server.py",
+      "application_bootstrap": [
+        "backend/server.py",
+        "backend/services/guarded_bootstrap.py"
+      ],
       "source_epoch": "skeleton/persistence/mongo_source_epoch.py",
       "source_custody": "skeleton/persistence/source_writer_custody.py",
       "application_sources": [
         "backend/core/conversations.py",
         "backend/core/canonical_memory.py",
-        "backend/core/guarded_sources.py"
+        "backend/core/guarded_sources.py",
+        "backend/core/databases.py"
       ],
       "native_backend": [
         "skeleton/ai/runtime/inference/resident_guarded_gguf.py",
@@ -10621,10 +10638,13 @@
       "embeddings": "skeleton/memory/local_embeddings.py",
       "vector_projection": [
         "backend/services/rag_service.py",
-        "skeleton/memory/rag.py"
+        "skeleton/memory/rag.py",
+        "backend/services/memory_engine.py",
+        "backend/routes/memory_engine.py"
       ],
       "operator": [
         "skeleton/app/guarded_stack.py",
+        "skeleton/app/guarded_migration.py",
         "skeleton/app/setup_runtime.py",
         "skeleton/app/installer.py",
         "scripts/chroma_backup.py"
@@ -10639,6 +10659,8 @@
       "frontend": "Existing product shell/ingress; local same-origin APIs; readiness derives from actual participating services."
     },
     "source_binding": {
+      "engine_projection": "The exact SignedExecutionSourceFactory binds actual durable engine submissions to signed current application conversation projections and the real read-only Mongo memory owner. It never impersonates an application writer or imports backend code; every projection revalidates active migration, live writer custody, full command equality, current epoch, canonical dataclass contracts and execution lifecycle before and after awaited reads. Operator-pinned immutable InstructionPolicy objects contribute actual policy bytes and stable segment identities; signed canonical terminal markers exclude their abandoned user turns exactly as the application compiler. Unsupported source inventories deny instead of copying handoff digests.",
+      "driver_retry_policy": "The canonical backend/core/databases.py async and synchronous funnels use retryWrites=false and retryReads=false. Guarded source custody verifies actual driver retry options before any source proof; ambiguous source mutation is never automatically replayed by either application code or driver policy.",
       "contract": "Closed deployment-owned binding declares replica-set/deployment identity, conversation database, memory database, epoch database and fixed collections; distinct source databases are allowed on one attested deployment and must never silently merge or relocate.",
       "in_process": "All participating local source owners share the exact epoch object. Source collections themselves require majority+journal acknowledgement before STABLE publication.",
       "cross_process": "Different clients/processes prove the same physical epoch witness and explicit source bindings. Authenticated Mongo challenge/response records carry Ed25519-signed live writer custody, exact nonce, scope, deployment generation, release/protocol inventory and namespace binding. No engine import of application code or reverse application HTTP dependency is required.",
@@ -10653,7 +10675,56 @@
       "administrative_boundary": "Cold freeze/thaw/restore/eviction cannot mutate protected canonical collections, including force/admin callers. Only the audited source migration/reconciliation owner may act under explicit maintenance custody.",
       "new_actor": "Explicit authenticated onboarding, not source reads, may create an initial epoch only for an admitted new identity after deployment migration, with no pre-existing canonical data and no existing/malformed/writing epoch; concurrency remains create-only.",
       "migration": "Fresh isolated namespaces require proven new deployment custody. Upgrades preserve all source databases/data, inventory actual scopes, require backup/restore references and verifiable old-process/credential/session retirement, initialize absent epochs create-only and quarantine uncertain records. No caller quiescent boolean, heartbeat-only proof, automatic WRITING reset, merge or lease takeover.",
-      "revocation_delivery": "Review, generation and final delivery bind current actor epoch, source versions, principal/role/primary generation and custody. An atomic delivery authorization boundary must define ordering against acknowledged revocation; a pair of read windows alone does not claim atomic delivery custody."
+      "revocation_delivery": "Review, generation and final delivery bind current actor epoch, source versions, principal/role/primary generation and custody. An atomic delivery authorization boundary must define ordering against acknowledged revocation; a pair of read windows alone does not claim atomic delivery custody.",
+      "delivery_authorization": {
+        "owner": "skeleton/persistence/mongo_source_epoch.py",
+        "method": "MongoCanonicalSourceEpoch.authorize_delivery",
+        "inputs": [
+          "tenant_id",
+          "actor_id",
+          "expected_epoch",
+          "expected_binding_sha256",
+          "request_sha256",
+          "output_sha256",
+          "reviewer_generation_sha256"
+        ],
+        "bounds": "Exact builtin scalar types; stable even int64 epoch; SHA256 fields lowercase64hex; at most4096 immutable digest receipts per actor in one stable source epoch. Delivery sequence remains globally monotonic signed-int64 across acknowledged source transitions. Capacity exhaustion holds within the epoch.",
+        "linearization": "One majority+journal actor-row CAS compares stable epoch/deployment binding and absent request identity, assigns monotonic delivery_sequence and immutable receipt. revoke_actor CAS serializes on the same row: successful authorization is ordered before acknowledged revocation; authorization after revoked phase is denied. Already transmitted bytes are not retractable.",
+        "idempotency": "Only an exactly matching original request/output/reviewer-generation/binding/epoch receipt can replay while the actor remains in that same stable epoch. An acknowledged fenced source-writer transition atomically closes the old receipt window, clears only those obsolete per-epoch receipts, and opens an empty window for the new stable epoch without resetting the lifetime delivery sequence. Old-epoch replay denies. Mismatch, malformed receipt, writer phase, revocation, overflow and within-epoch capacity deny.",
+        "uncertainty": "Timed-out/cancelled or otherwise ambiguous CAS denies plaintext release and is never retried or inferred rolled back. An explicit subsequent exact request may recover an independently observed original receipt; no automatic generation rerun.",
+        "acceptance": [
+          "real authenticated replica-set concurrent authorization and revocation",
+          "exact receipt replay with no additional sequence increment",
+          "changed request binding/output/reviewer generation denial",
+          "CAS uncertainty holds and never retries",
+          "actor writing/revoked phase and malformed/capacity counters deny"
+        ]
+      },
+      "held_start_protocol": {
+        "owners": [
+          "skeleton/api/engine_service.py",
+          "skeleton/api/engine_routes.py",
+          "skeleton/api/engine_runtime.py",
+          "backend/core/engine_client.py",
+          "backend/routes/ai.py"
+        ],
+        "state": "Add held/started state to the existing engine_submission row atomically with its immutable command/ack. No new queue, execution authority or database.",
+        "trusted_policy": "Protected v2 service composition requires held submission. Explicit legacy runtime policy alone preserves legacy auto-start; a request cannot opt protected execution out of the barrier.",
+        "interfaces": [
+          "POST existing /engine/executions with strict defer_start=true",
+          "POST /engine/executions/{execution_id}/start with authenticated actor_id,tenant_id and exact submission_digest"
+        ],
+        "application_order": "Persist immutable backend command; submit held; verify original engine acknowledgement; commit canonical Mongo chat_dispatch admitted; explicitly start exact held execution. Cancellation/unknown acknowledgement never auto-generates or invents admitted evidence.",
+        "recovery": "Coordinator submit, restart sweep, polling, ensure_execution and approval continuation must never start held work. Exact explicit start is idempotent; changed command/mode/scope/digest denied. Held cancellation cannot invoke provider.",
+        "acceptance": [
+          "held submission never invokes provider",
+          "restart and GET/poll do not start held execution",
+          "source admitted commit happens before explicit start",
+          "lost submit/start acknowledgements preserve exact original identity",
+          "cancelled/terminal/foreign held executions never start",
+          "legacy explicitly unprotected behavior remains compatible"
+        ]
+      }
     },
     "review_v2": {
       "operations": [
@@ -10697,9 +10768,11 @@
       },
       "evaluator": "Real pinned local evaluator/model and independently versioned policy, explicit positive/negative checks, uncertainty/invalid result denies. No approve-all, generated self-verdict or signing fixture as final acceptance.",
       "custody": "Private signing/TLS keys only in reviewer role, public anchor and client identity in consumer roles; observe OS/container/filesystem separation. Local cryptographic/process separation is not a claim of independent organizational administration.",
-      "release": "Revalidate binding, scope, snapshot, epoch, reviewer identity/policy, backend session and activation after awaited postflight before releasing any answer."
+      "release": "Revalidate binding, scope, snapshot, epoch, reviewer identity/policy, backend session and activation after awaited postflight before releasing any answer.",
+      "delivery_authority": "The exact execution-scoped activation gate hashes actual execution/actor/context/native-request/source-binding custody and both immutable signed-review phase receipts, then obtains a live backend-signed majority delivery-authorization CAS receipt through its same MongoSourceCustodyVerifier. CanonicalGuardedLocalService withholds output until receipt validation and a final active-custody check; the local adapter requires that receipt in v2. This linearizes authorization against acknowledged revocation; it cannot retract network bytes previously authorized."
     },
     "native_local": {
+      "process_environment": "Trusted guarded CPU roles provide a deterministic finite native process environment before execution-profile admission: PATH=/usr/local/bin:/usr/bin:/bin and explicit reviewed absence/values for ambient accelerator and OpenMP controls. Effective environment remains hashed and checked; restart or laptop PATH changes cannot silently alter admitted artifact identity. New stable profile pins require explicit operator acquisition/qualification, never copying current backend identity as approval.",
       "exact_backends": [
         "NativeTransformerModel",
         "ResidentGuardedGGUF"
@@ -10717,7 +10790,10 @@
       "authority": "Canonical Mongo remains source of truth; Chroma/index/outbox delivery are rebuildable projections. Query hits must still pass current tenant/namespace/record lifecycle checks.",
       "ready": "Full local mode requires observed remote heartbeat/version, actual persist/query/restart/rebuild and semantic embedding acceptance; empty mocks or container ping do not qualify retrieval."
     },
+    "installer_readiness": "The existing installer may require AI readiness explicitly with --require-ai/require_ai=True and --start. Base service success alone does not satisfy this mode: a bounded canonical provider observation must identify the exact configured provider, configured readiness and required local guard. Observation is not actual model-judgment or target-laptop qualification, which needs authenticated exercised product requests.",
     "bootstrap": {
+      "packaging": "Canonical pyproject.toml/setup.cfg expose an additive guarded-local extra pinned to admitted ONNX/tokenizer/regex/thin-Chroma versions; backend/pyproject.toml exposes only its thin Chroma client. Ordinary images are not qualified by metadata changes: selected role images must install these extras, use compatible glibc/Python and actual separated UIDs, then pass the executed profile gates.",
+      "source_first_admission": "The known backend composition starts the actual fenced source custodian before opening diagnostic/authentication-only HTTP admission. Full retrieval is irreversibly required before any startup await; pre-existing legacy RAG aliases and new default constructors cannot execute or report healthy while the actual full owner is pending. Full-profile retrieval startup is an owned bounded task that waits for the authenticated local engine and real Chroma; product admission and full readiness stay unavailable until actual preparation completes. Invalid identity/configuration never retries, transient pre-preparation engine unavailability retries within a fixed bound, and cancellation drains physical retrieval work before source custody closes. This permits the first real account to register and be explicitly onboarded before the engine attests that actor; liveness and source-ready never certify full capability.",
       "trusted_entry": "Closed local deployment/secret manifests parsed by known canonical composition code and passed to create_app trusted callback. No HTTP/env-selected Python bootstrap, guard opt-out or request-controlled trust anchor.",
       "order": [
         "validate contracts and local role/secret/artifact manifests",
@@ -10735,7 +10811,15 @@
         "guarded-local",
         "full-guarded-local"
       ],
-      "execution": "Existing Compose owner declares reviewer/replica members and role isolation. A separately declared local-process qualification profile may use the same canonical owners; it cannot certify unexecuted production images."
+      "execution": "Existing Compose owner declares reviewer/replica members and role isolation. A separately declared local-process qualification profile may use the same canonical owners; it cannot certify unexecuted production images.",
+      "session_lifecycle": {
+        "owner": "skeleton/app/guarded_stack.py",
+        "interface": "Known local role CLI --supervise launches only the same installed module, declared role and private manifest path; no request/environment-selected factories. Reserved child exit 75 requests renewal after a completed orderly drain.",
+        "engine": "Before the pinned native hard lifetime, stop HTTP admission, revoke the old activation, drain existing durable engine coordinator/SQLite workers and physical children under their existing owners, then close dependent clients. A new process reloads unchanged operator artifact/policy pins with fresh native session and fully reattests application source and local reviewer custody before admission. Never replace a backend in an active generation.",
+        "reviewer": "The reviewer role drains its bounded physical evaluation worker and private child before intentional renewal. No logical timeout releases native capacity or silently substitutes an evaluator.",
+        "reviewer_cancellation": "An observed caller/deadline cancellation that intentionally retires the exact native child may request reserved exit 75 only after worker and child drainage is proven. Existing known role supervision then creates a fresh process/session from unchanged operator pins and reattests readiness. Artifact drift, unexplained child failure and uncertain drainage remain terminal holds rather than automatic retries.",
+        "failure": "Invalid configuration, failed source/reviewer/model custody, failed physical drain or unexpected child exit holds the role; local supervision restarts only an intentional completed renewal, while stop signals forward to the current known child and wait for its actual exit. Historical acceptance receipts do not establish readiness after reboot."
+      }
     },
     "acceptance": [
       "real authenticated replica set and independent OS clients/processes, primary change and majority loss",

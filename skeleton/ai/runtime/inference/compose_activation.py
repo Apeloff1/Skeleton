@@ -743,6 +743,48 @@ class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
                 "renderer_sha256":hashlib.sha256(pins["renderer"].encode()).hexdigest()},
             "execution_session_custody":session})
 
+    async def authorize_delivery(self, permit, *, request, result, receipt):
+        """Order exact reviewed output against the backend's actor revocation."""
+        from dataclasses import asdict
+        from skeleton.context.pre_delivery_guard import PreDeliveryReceipt
+        from skeleton.persistence.mongo_source_epoch import DeliveryAuthorizationReceipt
+        record = self._active_execution()
+        if (type(permit) is not ActivationPermit or permit != record.permit
+                or type(receipt) is not PreDeliveryReceipt
+                or request.digest != record.metadata["request_digest"]
+                or receipt.request_digest != request.digest
+                or receipt.review_generation_id != record.generation_id
+                or receipt.review_policy_sha256 != self._reviewer_trust_anchor.review_policy_sha256
+                or receipt.reviewer_id != self._reviewer_trust_anchor.authority_id
+                or type(result.text) is not str
+                or receipt.response_sha256 != hashlib.sha256(result.text.encode("utf-8")).hexdigest()
+                or any(type(value) is not str or _HEX64.fullmatch(value) is None
+                       for value in (receipt.preflight_binding_sha256, receipt.postflight_binding_sha256))
+                or receipt.preflight_binding_sha256 == receipt.postflight_binding_sha256):
+            raise ActivationBlocked("delivery does not bind the reviewed execution")
+        request_identity = {**dict(record.metadata), "source_binding_sha256": self._source_binding.digest}
+        canonical = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
+        request_hash = hashlib.sha256(b"skeleton.execution-delivery-request.v2\0" + canonical(request_identity)).hexdigest()
+        review_hash = hashlib.sha256(b"skeleton.execution-delivery-review.v2\0" + canonical(asdict(receipt))).hexdigest()
+        authorized = await self._source_verifier.authorize_delivery(
+            tenant_id=record.metadata["tenant_id"], actor_id=record.metadata["actor_id"],
+            context_id=record.metadata["context_id"], epoch=permit.epoch,
+            request_sha256=request_hash, output_sha256=receipt.response_sha256,
+            reviewer_generation_sha256=review_hash,
+        )
+        self._active_execution()
+        if (type(authorized) is not DeliveryAuthorizationReceipt
+                or authorized.binding_sha256 != self._source_binding.digest
+                or authorized.source_epoch != permit.epoch
+                or authorized.request_sha256 != request_hash
+                or authorized.output_sha256 != receipt.response_sha256
+                or authorized.reviewer_generation_sha256 != review_hash
+                or (authorized.tenant_id, authorized.actor_id)
+                   != (record.metadata["tenant_id"], record.metadata["actor_id"])):
+            raise ActivationBlocked("backend delivery authorization does not match output")
+        await self.assert_active(permit)
+        return authorized
+
     async def revoke(self):
         async with self._lock:
             self._phase=ActivationPhase.REVOKED;self._generation+=1;self._parent_custody=None
