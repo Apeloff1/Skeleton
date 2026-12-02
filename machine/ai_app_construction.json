@@ -7610,7 +7610,7 @@
       },
       {
         "surface": "skeleton/memory/vector.py",
-        "current": "process-local vector store",
+        "current": "process-local vector store with independent _cosine_similarity/_python_top_k ranking; overlapping ingestion, retrieve, rank and storage surfaces",
         "target": "derived retrieval projection/reference implementation"
       }
     ],
@@ -10661,7 +10661,7 @@
       "frontend": "Existing product shell/ingress; local same-origin APIs; readiness derives from actual participating services."
     },
     "source_binding": {
-      "engine_projection": "The exact SignedExecutionSourceFactory binds actual durable engine submissions to signed current application conversation projections and the real read-only Mongo memory owner. It never impersonates an application writer or imports backend code; every projection revalidates active migration, live writer custody, full command equality, current epoch, canonical dataclass contracts and execution lifecycle before and after awaited reads. Operator-pinned immutable InstructionPolicy objects contribute actual policy bytes and stable segment identities; signed canonical terminal markers exclude their abandoned user turns exactly as the application compiler. Unsupported source inventories deny instead of copying handoff digests.",
+      "engine_projection": "The exact SignedExecutionSourceFactory binds actual durable engine submissions to signed current application conversation projections and the real read-only Mongo memory owner. It never impersonates an application writer or imports backend code; every projection revalidates active migration, live writer custody, full command equality, current epoch, canonical dataclass contracts and execution lifecycle before and after awaited reads. The lower-layer reader requires an unreplaced bound explicit-start authority interface; the trusted CLI composition checks the exact canonical engine service class without an upward persistence-to-API import. Operator-pinned immutable InstructionPolicy objects contribute actual policy bytes and stable segment identities; signed canonical terminal markers exclude their abandoned user turns exactly as the application compiler. Unsupported source inventories deny instead of copying handoff digests.",
       "driver_retry_policy": "The canonical backend/core/databases.py async and synchronous funnels use retryWrites=false and retryReads=false. Guarded source custody verifies actual driver retry options before any source proof; ambiguous source mutation is never automatically replayed by either application code or driver policy.",
       "contract": "Closed deployment-owned binding declares replica-set/deployment identity, conversation database, memory database, epoch database and fixed collections; distinct source databases are allowed on one attested deployment and must never silently merge or relocate.",
       "in_process": "All participating local source owners share the exact epoch object. Source collections themselves require majority+journal acknowledgement before STABLE publication.",
@@ -10770,11 +10770,13 @@
         "review_deadline_seconds": 30
       },
       "evaluator": "Real pinned local evaluator/model and independently versioned policy, explicit positive/negative checks, uncertainty/invalid result denies. No approve-all, generated self-verdict or signing fixture as final acceptance.",
+      "evaluator_decoding": "The local reviewer may request the fixed closed verdict JSON schema through ResidentGuardedGGUF.generate_text and the exact admitted llama-server completion json_schema sampler. The existing typed LocalInferenceRequest binds that schema into the native request digest. The independently pinned review policy includes the immutable schema; strict JSON parsing and semantic allow/reason consistency remain mandatory. Constrained decoding does not promote generic public structured-output or sampler support and cannot convert uncertainty into approval.",
       "custody": "Private signing/TLS keys only in reviewer role, public anchor and client identity in consumer roles; observe OS/container/filesystem separation. Local cryptographic/process separation is not a claim of independent organizational administration.",
       "release": "Revalidate binding, scope, snapshot, epoch, reviewer identity/policy, backend session and activation after awaited postflight before releasing any answer.",
       "delivery_authority": "The exact execution-scoped activation gate hashes actual execution/actor/context/native-request/source-binding custody and both immutable signed-review phase receipts, then obtains a live backend-signed majority delivery-authorization CAS receipt through its same MongoSourceCustodyVerifier. CanonicalGuardedLocalService withholds output until receipt validation and a final active-custody check; the local adapter requires that receipt in v2. This linearizes authorization against acknowledged revocation; it cannot retract network bytes previously authorized."
     },
     "native_local": {
+      "framing_admission": "For declared ChatML profiles, independently tokenize conversation content without trusted framing under both actual native parse_special modes. If a literal content sequence would become a native control token, protected preparation denies it before generation; a byte Merkle echo alone is not proof of role framing. Generic tokenizer roundtrips remain available for identity tests, no content is silently rewritten and ordinary Unicode is preserved. Reviewer evidence JSON may encode angle brackets as Unicode escapes only when decoded JSON values are byte-equivalent to the signed evidence.",
       "process_environment": "Trusted guarded CPU roles provide a deterministic finite native process environment before execution-profile admission: PATH=/usr/local/bin:/usr/bin:/bin and explicit reviewed absence/values for ambient accelerator and OpenMP controls. Effective environment remains hashed and checked; restart or laptop PATH changes cannot silently alter admitted artifact identity. New stable profile pins require explicit operator acquisition/qualification, never copying current backend identity as approval.",
       "exact_backends": [
         "NativeTransformerModel",

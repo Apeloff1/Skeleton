@@ -241,7 +241,7 @@
       "source": "skeleton/persistence",
       "destination": "skeleton/ai/runtime/persistence",
       "kind": "tree",
-      "source_git_object_sha": "80cf308b0c7deaca780e340686d9438b9ad7f2a1",
+      "source_git_object_sha": "d02c8c6044ecaa0f589df8a13bb6539b6c2d733e",
       "role": "durable AI state and recovery",
       "work_package_refs": [
         "WP-W03",
