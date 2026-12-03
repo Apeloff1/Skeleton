@@ -154,7 +154,8 @@ def test_incomplete_private_phase_holds_without_overwriting(tmp_path):
     assert not (tmp_path / "phase-roles-complete.json").exists()
 
 
-def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bootstrap_owner", [False, True])
+def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers(tmp_path, monkeypatch, bootstrap_owner):
     from dataclasses import asdict
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
@@ -172,7 +173,7 @@ def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers
     binding = SourceDeploymentBinding("operator-fixture", 1, "guarded-local", "fixture_app", "fixture_memory", "fixture_epoch", "e" * 64).to_wire()
     identity = {"actor_id": "fixture@example.invalid", "tenant_id": "default", "context_id": "fixture-context",
         "source_authority_id": "fixture-source", "service_token": "s" * 48, "jwt_secret": "j" * 48,
-        "master_secret": "m" * 48, "seal_secret": "z" * 48}
+        "master_secret": "m" * 48, "seal_secret": "z" * 48, "bootstrap_owner": bootstrap_owner}
     resident = asdict(ResidentBatchPolicy(1, 4096, 0, 3 * 1024**3, cpu_only=True, timeout_seconds=30, max_session_seconds=600))
     resident.pop("tuning")
     pins = {"resident_policy": resident, "models": {}}
@@ -196,7 +197,11 @@ def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers
         return actual_path(value)
     monkeypatch.setattr(roles, "Path", remap)
     monkeypatch.setattr(roles.os, "chown", lambda *_: None)
-    receipt = roles.provision_roles()
+    from backend.core import auth_security
+    monkeypatch.setitem(sys.modules, "auth_security", auth_security)
+    request = {"bootstrap_owner": bootstrap_owner,
+        "account": {"email": identity["actor_id"], "password": "fixture-explicit-owner-password-32"} if bootstrap_owner else None}
+    receipt = roles.provision_roles(request)
     reviewer = json.loads((fixture_roles["reviewer_role"] / "reviewer.json").read_text())
     engine = json.loads((fixture_roles["engine_role"] / "engine.json").read_text())
     backend = json.loads((fixture_roles["backend_role"] / "backend.json").read_text())
@@ -212,6 +217,16 @@ def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers
     assert engine["reviewer"]["review_policy_sha256"] == LocalReviewPolicy.from_dict(reviewer["policy"]).digest
     assert engine["policy"]["instruction_policies"][1] == asdict(CHAT_EVIDENCE_POLICY)
     assert "GAMEFORGE_JWT_SECRET" not in engine["environment"]
+    assert "GAMEFORGE_SEED_ADMIN_EMAIL" not in engine["environment"]
+    assert "GAMEFORGE_SEED_ADMIN_PASSWORD" not in engine["environment"]
+    assert receipt["bootstrap_owner_requested"] is bootstrap_owner
+    assert "fixture-explicit-owner-password-32" not in json.dumps(receipt)
+    if bootstrap_owner:
+        assert backend["environment"]["GAMEFORGE_SEED_ADMIN_EMAIL"] == identity["actor_id"]
+        assert backend["environment"]["GAMEFORGE_SEED_ADMIN_PASSWORD"] == request["account"]["password"]
+    else:
+        assert "GAMEFORGE_SEED_ADMIN_EMAIL" not in backend["environment"]
+        assert "GAMEFORGE_SEED_ADMIN_PASSWORD" not in backend["environment"]
     assert (operator / "ca-key.pem").is_file()
     for directory in fixture_roles.values():
         assert not (directory / "ca-key.pem").exists()
@@ -221,7 +236,7 @@ def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers
     monkeypatch.setattr(roles.os, "geteuid", lambda: 21029)
     assert GuardedBackendRoleConfig.from_dict(backend).to_dict()["profile"] == "full-guarded-local"
     with pytest.raises(OperatorError, match="existing keys"):
-        roles.provision_roles()
+        roles.provision_roles(request)
 
 
 def test_operator_coordination_lock_excludes_concurrent_same_install(tmp_path):
@@ -254,3 +269,81 @@ def test_operator_instruction_bytes_match_canonical_application_policy():
     changed = source.replace(b'policy_id="backend.ai.chat.jeeves"', b'policy_id="foreign.policy"')
     with pytest.raises(OperatorError, match="policy bytes"):
         installer._policy_bytes(changed)
+
+
+def test_explicit_owner_uses_existing_strong_paired_credential_policy():
+    from backend.core.auth_security import resolve_seed_admin
+    account = {"email": "fixture@example.invalid", "password": "fixture-owner-password-strong-32"}
+    assert roles.owner_seed_environment(account, False, resolver=lambda _: pytest.fail("default flag seeded an owner")) == {}
+    assert roles.owner_seed_environment(account, True, resolver=resolve_seed_admin) == {
+        "GAMEFORGE_SEED_ADMIN_EMAIL": account["email"], "GAMEFORGE_SEED_ADMIN_PASSWORD": account["password"]}
+    with pytest.raises(OperatorError, match="existing auth owner's policy"):
+        roles.owner_seed_environment(dict(account, password="8charsok"), True, resolver=resolve_seed_admin)
+    with pytest.raises(OperatorError, match="boolean"):
+        roles.owner_seed_environment(account, 1, resolver=resolve_seed_admin)
+
+
+def test_bootstrap_owner_choice_is_create_only_and_cannot_change_on_resume(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    account = tmp_path / "account.json"
+    account.write_text(json.dumps({"email": "fixture@example.invalid", "password": "fixture-owner-password-strong-32"}))
+    account.chmod(0o600)
+    args = SimpleNamespace(operator_root=tmp_path / "private-operator", account_file=account,
+        repository=Path.cwd(), bootstrap_owner=True)
+    source = {"commit": "c" * 40, "tree": "d" * 40}
+    images = {role: "sha256:" + "b" * 64 for role in compose.ROLES}
+    monkeypatch.setattr(installer, "_source_bytes", lambda *_: b"# explicit fixture public source\n")
+    state = installer._new_root(args, source, images, {}, {})
+    assert state["bootstrap_owner"] is True
+    public_observation = (args.operator_root / "installation.json").read_text()
+    assert "fixture-owner-password-strong-32" not in public_observation
+    assert installer._load_root(args, source, images, {}, {}) == state
+    args.bootstrap_owner = False
+    with pytest.raises(OperatorError, match="identity differs"):
+        installer._load_root(args, source, images, {}, {})
+    args.operator_root = tmp_path / "weak-owner-must-not-create"
+    args.bootstrap_owner = True
+    account.write_text(json.dumps({"email": "fixture@example.invalid", "password": "8charsok"}))
+    with pytest.raises(OperatorError, match="existing auth owner's policy"):
+        installer._new_root(args, source, images, {}, {})
+    assert not args.operator_root.exists()
+
+
+def test_owner_login_reobserves_actual_admin_default_tenant_and_only_exact_signup_duplicate(monkeypatch):
+    account = {"email": "fixture@example.invalid", "password": "fixture-owner-password-strong-32"}
+    token = "fixture-real-route-token-" + "a" * 32
+    calls = []
+    responses = iter([(401, {}), (400, {"detail": "Email already registered"}),
+        (200, {"access_token": token, "role": "admin"}),
+        (200, {"authenticated": True, "user": {"email": account["email"], "tenant_id": "default", "role": "admin", "disabled": False}})])
+    def http(origin, path, **kwargs):
+        calls.append(path)
+        return next(responses)
+    monkeypatch.setattr(installer, "_http", http)
+    assert installer._authenticate_account("http://127.0.0.1:8001", account, True) == (token, "admin")
+    assert calls == ["/api/auth/login", "/api/auth/register", "/api/auth/login", "/api/auth/me"]
+    for refusal in ({"detail": "different rejection"}, {"detail": "Email already registered", "extra": True}):
+        replies = iter([(401, {}), (400, refusal)])
+        monkeypatch.setattr(installer, "_http", lambda *_args, **_kwargs: next(replies))
+        with pytest.raises(OperatorError, match="authentication/onboarding held"):
+            installer._authenticate_account("http://127.0.0.1:8001", account, True)
+
+
+@pytest.mark.parametrize("change", [{"role": "viewer"}, {"role": "editor"}, {"tenant_id": "foreign"}, {"email": "other@example.invalid"}, {"disabled": True}])
+def test_bootstrap_owner_never_trusts_jwt_role_without_actual_me_identity(change):
+    account = {"email": "fixture@example.invalid", "password": "fixture-owner-password-strong-32"}
+    user = {"email": account["email"], "tenant_id": "default", "role": "admin", "disabled": False, **change}
+    with pytest.raises(OperatorError, match="requested owner role"):
+        installer._assert_account_identity({"authenticated": True, "user": user}, account, True)
+
+
+def test_bootstrap_owner_cli_is_explicit_and_defaults_false(monkeypatch, capsys):
+    monkeypatch.setattr(installer.sys, "version_info", (3, 11, 0))
+    choices = []
+    monkeypatch.setattr(installer, "install", lambda args: choices.append(args.bootstrap_owner) or {"qualified": False})
+    arguments = ["--images-env", "fixture.env", "--build-receipt", "fixture.json", "--operator-root", "fixture-root",
+        "--cache-root", "fixture-cache", "--embedding-cache-root", "fixture-embedding", "--account-file", "fixture-account.json"]
+    assert installer.main(arguments) == 0
+    assert installer.main([*arguments, "--bootstrap-owner"]) == 0
+    assert choices == [False, True]
+    assert "qualified" in capsys.readouterr().out

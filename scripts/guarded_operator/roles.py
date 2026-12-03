@@ -31,6 +31,28 @@ def account_input(raw):
     return account
 
 
+def owner_seed_environment(account, enabled, *, resolver=None):
+    """Use the existing auth configuration owner for explicit paired bootstrap."""
+    if type(enabled) is not bool:
+        raise OperatorError("explicit bootstrap-owner boolean required")
+    if not enabled:
+        return {}
+    account = account_input(json.dumps(account).encode())
+    environment = {"GAMEFORGE_SEED_ADMIN_EMAIL": account["email"], "GAMEFORGE_SEED_ADMIN_PASSWORD": account["password"]}
+    if resolver is None:
+        # The exact committed framework-free owner is staged next to the known
+        # operator package. Engine images intentionally carry no backend app.
+        from auth_security import resolve_seed_admin
+        resolver = resolve_seed_admin
+    try:
+        seed = resolver(environment)
+    except Exception:
+        raise OperatorError("chosen bootstrap owner credentials fail the existing auth owner's policy") from None
+    if seed is None or seed.email != account["email"] or seed.password != account["password"]:
+        raise OperatorError("existing auth owner did not admit the exact chosen paired credentials")
+    return environment
+
+
 def _save(directory, name, raw, uid=0):
     path = directory / name
     write_new(path, raw)
@@ -47,15 +69,18 @@ def prepare_identity(input_data):
         raise OperatorError("fresh empty operator volume required; partial credentials require audit")
     nonce = input_data["nonce"]
     account = account_input(json.dumps(input_data["account"]).encode())
+    bootstrap_owner = input_data["bootstrap_owner"]
+    owner_seed_environment(account, bootstrap_owner)
     source = input_data["source"]
     release = hashlib.sha256(json.dumps(source, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     binding = SourceDeploymentBinding("guarded-local-" + nonce, 1, "guarded-local",
         "guarded_app_" + nonce[:16], "guarded_memory_" + nonce[:16], "guarded_epoch_" + nonce[:16], release)
     write_new(operator / "binding.json", binding.to_wire())
-    # Credentials are generation-specific and remain in Linux custody. The
-    # account password is used only by the host's explicit signup/login calls.
+    # The password is not stored in operator identity. An explicitly requested
+    # bootstrap owner is later passed only to the private backend auth owner.
     write_new(operator / "identity.json", {"actor_id": account["email"], "tenant_id": "default",
         "context_id": "guarded-install-" + nonce, "source_authority_id": "guarded-source-" + nonce,
+        "bootstrap_owner": bootstrap_owner,
         "service_token": secrets.token_urlsafe(48), "jwt_secret": secrets.token_urlsafe(48),
         "master_secret": secrets.token_urlsafe(48), "seal_secret": secrets.token_urlsafe(48)})
     mongo_uid = input_data["mongo_uid"]
@@ -83,7 +108,8 @@ def prepare_identity(input_data):
         directory.chmod(0o700)
         os.chown(directory, uid, uid)
     return {"schema": "skeleton.guarded-operator-identity.v1", "source_binding": binding.to_wire(),
-        "role_uids": UIDS, "mongo_uid": mongo_uid, "account_password_persisted": False}
+        "role_uids": UIDS, "mongo_uid": mongo_uid, "account_password_persisted_in_operator_identity": False,
+        "bootstrap_owner_requested": bootstrap_owner}
 
 
 def provision_roles(input_data=None):
@@ -101,6 +127,15 @@ def provision_roles(input_data=None):
     if principals.get("schema") != "skeleton.guarded-source-principals.v2" or principals.get("phase") != "active" or principals.get("binding") != binding:
         raise OperatorError("exact active canonical source principal custody required")
     credentials = principals["credentials"]
+    request = {"bootstrap_owner": False, "account": None} if input_data is None else input_data
+    if (type(request) is not dict or set(request) != {"bootstrap_owner", "account"}
+            or type(request["bootstrap_owner"]) is not bool
+            or request["bootstrap_owner"] is not identity.get("bootstrap_owner", False)):
+        raise OperatorError("bootstrap owner choice differs from fresh installation custody")
+    seed_environment = owner_seed_environment(request["account"], request["bootstrap_owner"])
+    if seed_environment and (seed_environment["GAMEFORGE_SEED_ADMIN_EMAIL"] != identity["actor_id"]
+                             or identity["tenant_id"] != "default" or binding["generation"] != 1):
+        raise OperatorError("fresh chosen default-tenant bootstrap owner binding required")
     artifacts = closed_json((operator / "artifact-observation.json").read_bytes())
     roles = {name: Path("/out") / name for name in ("reviewer_role", "engine_role", "backend_role")}
     if any(any(path.iterdir()) for path in roles.values()):
@@ -180,6 +215,7 @@ def provision_roles(input_data=None):
         "SKELETON_INTERNAL_URL": "http://skeleton:8001", "CORS_ORIGINS": "http://127.0.0.1:3000,http://localhost:3000",
         "SKIP_HEAVY_SEED": "1", "SKL_JEEVES_CANONICAL_CONVERSATIONS": "1", "SKELETON_ENGINE_EXECUTION_TIMEOUT_S": "120",
         "SKELETON_ENGINE_REQUEST_TIMEOUT_S": "30", "SKL_CHROMA_HOST": "chroma", "SKL_CHROMA_PORT": "8000"}
+    backend_environment.update(seed_environment)
     backend = {"schema": "skeleton.guarded-backend-role.v2", "profile": "full-guarded-local", "expected_uid": 21029,
         "host": "0.0.0.0", "port": 8001, "environment": backend_environment, "source_binding": binding,
         "mongo_uri": credentials["backend_uri"], "source_authority_id": identity["source_authority_id"],
@@ -189,6 +225,6 @@ def provision_roles(input_data=None):
     receipt = {"schema": "skeleton.guarded-operator-roles.v1", "review_policy_sha256": policy_hash,
         "instruction_policy_sha256": instruction_hash, "client_certificate_sha256": policy["client_certificate_sha256"],
         "reviewer_dns": "local-reviewer", "certificate_expiry": (now + timedelta(days=29)).isoformat(),
-        "ca_private_key_mounted_in_consumer": False, "qualified": False}
+        "ca_private_key_mounted_in_consumer": False, "bootstrap_owner_requested": request["bootstrap_owner"], "qualified": False}
     write_new(operator / "role-observation.json", receipt)
     return receipt

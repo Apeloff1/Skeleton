@@ -39,11 +39,15 @@ and denied. This flag cannot mutate anything in `inspect` mode.
 The real startup account is a private JSON file containing exactly `email` and
 `password`. Use a normalized lowercase email and a password of 8–72 UTF-8 bytes.
 Registration uses the application's existing `default` tenant and performs its
-canonical authenticated actor onboarding before returning a token. Existing
-registration creates a viewer. Obtain any required editor/admin authorization
-through the existing explicit role owner before game-build acceptance; the
-installer does not synthesize a privileged role. Do not use a qualification
-fixture identity. Credentials never belong in command arguments,
+canonical authenticated actor onboarding before returning a token. Default
+registration creates a viewer. For the first owner of a fresh local installation,
+explicitly add `--bootstrap-owner` to the invocation. The existing auth owner's
+paired seed credential policy then requires at least 16 password characters,
+while registration retains its 72 UTF-8 byte ceiling. The operator passes only
+the exact chosen account through the existing backend seed controls; it never
+updates Mongo roles directly or manufactures a JWT. Without this flag, obtain any
+required editor/admin authorization through the existing explicit role owner
+before game-build acceptance. Do not use a qualification fixture identity. Credentials never belong in command arguments,
 public environment files, source archives or logs.
 
 Keep the account file under an independently restricted directory. On Windows,
@@ -73,7 +77,9 @@ Repeat the same invocation with `--phase all` to execute. Add
 `--download-embeddings` when explicitly acquiring the semantic cache. POSIX uses
 the same arguments with POSIX absolute paths. The operator root must be new
 under an existing parent on first execution; subsequent invocations must use the
-same root, nonce, source, image IDs, caches and chosen account. The image env is
+same root, nonce, source, image IDs, caches, chosen account and
+`--bootstrap-owner` choice. The flag defaults false and cannot be enabled later
+on a retained installation. The image env is
 public; the operator env, Compose override, phase observations and acceptance
 token are private.
 
@@ -110,10 +116,19 @@ token are private.
    operator volume retains the CA private key. Role manifests/files are 0600 in
    separate 0700 UID-owned directories. The engine explicitly includes the exact
    canonical chat evidence instruction policy. Parse engine/backend manifests
-   under their actual UIDs before service startup.
+   under their actual UIDs before service startup. When explicitly requested, the
+   validated chosen seed email/password are stored only in the private backend
+   role manifest's existing `GAMEFORGE_SEED_ADMIN_EMAIL` and
+   `GAMEFORGE_SEED_ADMIN_PASSWORD` environment fields. Engine/reviewer files and
+   receipts receive neither credential.
 6. Start reviewer, Chroma and source-ready backend. Authenticate/register and
    explicitly onboard the chosen actual account through existing HTTP routes.
-   Start engine within the source-first retrieval window; require actual backend
+   Explicit owner bootstrap uses canonical login/seed behavior; an exact
+   `400 {"detail":"Email already registered"}` signup response permits login
+   fallback. The authenticated `/api/auth/me` observation must prove the same
+   account, tenant `default`, and role `admin` when the flag is set. The final
+   observation rechecks that live identity; admin authentication does not certify
+   the remaining product acceptance gates. Start engine within the source-first retrieval window; require actual backend
    and engine readiness, then start frontend. No automatic writer replacement or
    restart is used to make this ordering succeed.
 7. Run the committed `scripts/ai_chat_installed_smoke.py --exercise` using its
@@ -152,6 +167,12 @@ writer/migration recovery evidence and use the existing audited operator process
 clock expiry or process absence does not authorize session takeover. A
 `retrieval-held` phase likewise requires inspection and an explicit reviewed
 recovery. The installer does not restart an active generation automatically.
+
+The explicit backend seed configuration remains active across worker starts in
+this same fresh generation, following the existing auth owner's semantics.
+Its private credentials are not a one-use token. Password/role rotation requires
+the existing explicit operator process; this installer will not alter its
+create-only role manifest or adopt another deployment.
 
 Certificates expire after 29 days. Renewing trust requires explicit operator
 certificate/policy re-admission and the corresponding safe consumer drain; this

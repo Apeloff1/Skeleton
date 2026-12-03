@@ -29,7 +29,7 @@ from scripts.guarded_operator import artifacts, compose, mongo, roles
 SCHEMA = "skeleton.guarded-local-operator.v1"
 PUBLIC_JOB_FILES = ("scripts/provision_local_ai.py", "scripts/ai_chat_installed_smoke.py",
     "scripts/guarded_operator/__init__.py", "scripts/guarded_operator/artifacts.py",
-    "scripts/guarded_operator/roles.py")
+    "scripts/guarded_operator/roles.py", "backend/core/auth_security.py")
 
 
 def _write_owned(path, value):
@@ -77,9 +77,16 @@ def _images_env(images):
     return "".join("SKL_GUARDED_" + role.upper() + "_IMAGE=" + images[role] + "\n" for role in compose.ROLES).encode()
 
 
+def _validate_account_owner(account, bootstrap_owner):
+    # This existing framework-free owner needs no backend framework/runtime.
+    from backend.core.auth_security import resolve_seed_admin
+    roles.owner_seed_environment(account, bootstrap_owner, resolver=resolve_seed_admin)
+
+
 def _new_root(args, source, images, cache, embedding_cache):
     root = args.operator_root.expanduser().absolute()
     account = roles.account_input(read_bounded(private_path(args.account_file), maximum=8192))
+    _validate_account_owner(account, args.bootstrap_owner)
     if not root.parent.is_dir() or root.exists() or root.is_symlink():
         raise OperatorError("new operator root under an existing directory required")
     root.mkdir(mode=0o700)
@@ -88,7 +95,7 @@ def _new_root(args, source, images, cache, embedding_cache):
     state = {"schema": SCHEMA, "nonce": nonce, "source": source, "images": images,
         "volumes": compose.volume_names(nonce), "cache": cache, "embedding_cache": embedding_cache,
         "actor_sha256": hashlib.sha256(account["email"].encode()).hexdigest(),
-        "profile": "full-guarded-local", "readiness_qualified": False}
+        "profile": "full-guarded-local", "readiness_qualified": False, "bootstrap_owner": args.bootstrap_owner}
     _write_owned(root / "installation.json", state)
     _write_owned(root / "guarded-images.env", _images_env(images))
     _write_owned(root / "operator.env", _operator_env(state))
@@ -109,9 +116,10 @@ def _new_root(args, source, images, cache, embedding_cache):
 def _load_root(args, source, images, cache, embedding_cache):
     root = private_path(args.operator_root, directory=True)
     state = _read_owned(root / "installation.json")
-    if (set(state) != {"schema", "nonce", "source", "images", "volumes", "cache", "embedding_cache", "actor_sha256", "profile", "readiness_qualified"}
+    if (set(state) != {"schema", "nonce", "source", "images", "volumes", "cache", "embedding_cache", "actor_sha256", "profile", "readiness_qualified", "bootstrap_owner"}
             or state["schema"] != SCHEMA or state["source"] != source or state["images"] != images
             or state["profile"] != "full-guarded-local" or state["readiness_qualified"] is not False
+            or type(state["bootstrap_owner"]) is not bool or state["bootstrap_owner"] is not args.bootstrap_owner
             or state["volumes"] != compose.volume_names(state["nonce"]) or state["cache"] != cache or state["embedding_cache"] != embedding_cache):
         raise OperatorError("existing private installation identity differs; no adoption or retargeting")
     account = roles.account_input(read_bounded(private_path(args.account_file), maximum=8192))
@@ -253,6 +261,51 @@ def _wait_frontend(deadline):
     raise OperatorError("actual frontend HTML shell was not observed before deadline")
 
 
+def _assert_account_identity(identity, account, bootstrap_owner):
+    user = identity.get("user")
+    if (identity.get("authenticated") is not True or type(user) is not dict
+            or user.get("email") != account["email"] or user.get("tenant_id") != "default"
+            or user.get("disabled") is True or user.get("role") not in {"viewer", "editor", "admin"}
+            or bootstrap_owner and user.get("role") != "admin"):
+        raise OperatorError("chosen real account email, tenant or requested owner role was not independently authenticated")
+    return user["role"]
+
+
+def _authenticate_account(origin, account, bootstrap_owner):
+    # Existing login also invokes the explicit canonical seed owner. Signup
+    # fallback accepts only the exact declared duplicate response, then obtains
+    # a real session through login; no role/JWT is manufactured by the operator.
+    status, authenticated = _http(origin, "/api/auth/login", body=account, timeout=15)
+    if status == 401:
+        status, authenticated = _http(origin, "/api/auth/register", body=account, timeout=20)
+        if bootstrap_owner and status == 400 and authenticated == {"detail": "Email already registered"}:
+            status, authenticated = _http(origin, "/api/auth/login", body=account, timeout=15)
+    if status != 200:
+        raise OperatorError("real account authentication/onboarding held; private account retained, no fixture actor inserted")
+    token = authenticated.get("access_token")
+    if (type(token) is not str or not 32 <= len(token) <= 4096 or token != token.strip()
+            or bootstrap_owner and authenticated.get("role") != "admin"):
+        raise OperatorError("actual account onboarding did not return a bounded token and requested owner role")
+    status, identity = _http(origin, "/api/auth/me", token=token)
+    if status != 200:
+        raise OperatorError("chosen real account token was not independently authenticated")
+    role = _assert_account_identity(identity, account, bootstrap_owner)
+    return token, role
+
+
+def _current_owner_observation(operator, account_file):
+    enabled = operator.state["bootstrap_owner"]
+    if not enabled:
+        return {"bootstrap_owner_requested": False, "bootstrap_owner_authenticated": False}
+    account = roles.account_input(read_bounded(private_path(account_file), maximum=8192))
+    token = read_bounded(private_path(operator.root / "acceptance-token.txt"), maximum=8192).decode().strip()
+    status, identity = _http("http://127.0.0.1:8001", "/api/auth/me", token=token)
+    if status != 200:
+        raise OperatorError("requested bootstrap owner is no longer independently authenticated")
+    role = _assert_account_identity(identity, account, True)
+    return {"bootstrap_owner_requested": True, "bootstrap_owner_authenticated": True, "authenticated_role": role}
+
+
 def _activate(operator, account_file):
     # A repeated activation may inspect/reuse only this exact live generation.
     # Compose up is create-only here; --no-recreate forbids replacing a writer.
@@ -262,28 +315,17 @@ def _activate(operator, account_file):
     origin = "http://127.0.0.1:8001"
     diagnostic = _wait_http(origin, "/api/health/guarded", lambda value: value.get("source_ready") is True, deadline)
     account = roles.account_input(read_bounded(private_path(account_file), maximum=8192))
-    # Login first supports exact retained partial signup, while a fresh account
-    # receives an explicit real registration. Both routes perform canonical
-    # authenticated actor onboarding before returning a usable bearer.
-    status, authenticated = _http(origin, "/api/auth/login", body=account, timeout=15)
-    if status == 401:
-        status, authenticated = _http(origin, "/api/auth/register", body=account, timeout=20)
-    if status != 200:
-        raise OperatorError("real account authentication/onboarding held; private account retained, no fixture actor inserted")
-    token = authenticated.get("access_token")
-    if type(token) is not str or not 32 <= len(token) <= 4096 or token != token.strip():
-        raise OperatorError("actual account onboarding did not return a bounded token")
-    status, identity = _http(origin, "/api/auth/me", token=token)
-    if status != 200 or identity.get("authenticated") is not True or identity.get("user", {}).get("email") != account["email"]:
-        raise OperatorError("chosen real account token was not independently authenticated")
+    bootstrap_owner = operator.state["bootstrap_owner"]
+    token, authenticated_role = _authenticate_account(origin, account, bootstrap_owner)
     token_path = operator.root / "acceptance-token.txt"
     if token_path.exists():
         # Never replace a retained token without proving its file custody.
         private_path(token_path)
         existing = token_path.read_text().strip()
         status, prior = _http(origin, "/api/auth/me", token=existing)
-        if status != 200 or prior.get("authenticated") is not True or prior.get("user", {}).get("email") != account["email"]:
+        if status != 200:
             raise OperatorError("retained account token needs explicit private renewal")
+        _assert_account_identity(prior, account, bootstrap_owner)
     else:
         _write_owned(token_path, (token + "\n").encode())
     if time.monotonic() >= deadline:
@@ -295,7 +337,8 @@ def _activate(operator, account_file):
     frontend = _wait_frontend(time.monotonic() + 30)
     return {**frontend,"source_first_phase": diagnostic["phase"], "chosen_account_authenticated_and_onboarded": True,
         "backend_ready_observed": backend_ready["status"] == "ready", "engine_ready_observed": bool(engine_ready),
-        "full_stack_qualified": False}
+        "bootstrap_owner_requested": bootstrap_owner, "bootstrap_owner_authenticated": bootstrap_owner and authenticated_role == "admin",
+        "authenticated_role": authenticated_role, "full_stack_qualified": False}
 
 
 def install(args):
@@ -306,6 +349,10 @@ def install(args):
     for relative in (*PUBLIC_JOB_FILES, "scripts/provision_guarded_local.py", "scripts/guarded_operator/compose.py", "scripts/guarded_operator/mongo.py", "docker-compose.guarded.yml"):
         _source_bytes(args.repository, source["commit"], relative)
     _policy_bytes(_source_bytes(args.repository, source["commit"], "backend/routes/ai.py"))
+    # This framework-free canonical owner keeps host help/bootstrap stdlib-only.
+    # Its source was checked above before any private publication or mutation.
+    chosen_account = roles.account_input(read_bounded(private_path(args.account_file), maximum=8192))
+    _validate_account_owner(chosen_account, args.bootstrap_owner)
     cache = artifacts.inspect_cache(args.cache_root)
     cache["godot"] = artifacts.inspect_godot_cache(args.cache_root)
     godot_owner = _source_bytes(args.repository, source["commit"], "scripts/windows/SkeletonFirstInstall.psm1")
@@ -333,7 +380,8 @@ def install(args):
     embedding_cache = artifacts.inspect_cache(args.embedding_cache_root, catalog["artifacts"])
     if args.phase == "inspect" and not args.operator_root.exists():
         return {"schema": SCHEMA, "phase": "inspected", "source": source, "images": images, "daemon": daemon,
-            "cache_artifacts_verified": len(cache), "semantic_artifacts_verified": len(embedding_cache), "qualified": False}
+            "cache_artifacts_verified": len(cache), "semantic_artifacts_verified": len(embedding_cache),
+            "bootstrap_owner_requested": args.bootstrap_owner, "qualified": False}
     if args.operator_root.exists():
         state = _load_root(args, source, images, cache, embedding_cache)
     else:
@@ -359,7 +407,7 @@ def _execute(args, operator, state, source, images, cache, catalog, embedding_ca
         # Initial identity job writes Mongo secrets at /out/mongo_secrets.
         mounts = [(source, "/out/mongo_secrets" if target == "/run/mongo-secrets" else target, ro, kind) for source, target, ro, kind in mounts]
         result = operator.job("import sys,json; sys.path.insert(0,'/opt/operator'); from guarded_operator.roles import prepare_identity; print(json.dumps(prepare_identity(operator_input)))",
-            mounts=mounts, data={"nonce": state["nonce"], "source": source, "account": account, "mongo_uid": support["mongo_uid"]})
+            mounts=mounts, data={"nonce": state["nonce"], "source": source, "account": account, "mongo_uid": support["mongo_uid"], "bootstrap_owner": state["bootstrap_owner"]})
         result["support_images"] = support["images"]
         return result
     identity = _phase(operator, "identity", identity_phase)
@@ -403,7 +451,9 @@ def _execute(args, operator, state, source, images, cache, catalog, embedding_ca
     _phase(operator, "mongo", mongo_phase, resumable=True)
     if args.phase == "mongo":
         return {"schema": SCHEMA, "phase": "mongo-admitted", "qualified": False}
-    _phase(operator, "roles", lambda: _job(operator, "from guarded_operator.roles import provision_roles; print(json.dumps(provision_roles()))", keys=("reviewer_role", "engine_role", "backend_role")))
+    _phase(operator, "roles", lambda: _job(operator, "from guarded_operator.roles import provision_roles; print(json.dumps(provision_roles(operator_input)))",
+        keys=("reviewer_role", "engine_role", "backend_role"), data={"bootstrap_owner": state["bootstrap_owner"],
+            "account": roles.account_input(read_bounded(private_path(args.account_file), maximum=8192)) if state["bootstrap_owner"] else None}))
     # Parse role manifests under their actual UIDs before any consumer starts.
     for role, uid in (("engine", 21028), ("backend", 21029)):
         keys = ((role + "_role", "/run/skeleton", True, "volume"),)
@@ -415,7 +465,8 @@ def _execute(args, operator, state, source, images, cache, catalog, embedding_ca
         return {"schema": SCHEMA, "phase": "roles-admitted", "qualified": False}
     _phase(operator, "activate", lambda: _activate(operator, args.account_file), resumable=True)
     if args.phase == "activate":
-        return {"schema": SCHEMA, "phase": "activated-awaiting-product-exercise", "qualified": False}
+        owner = _current_owner_observation(operator, args.account_file)
+        return {"schema": SCHEMA, "phase": "activated-awaiting-product-exercise", **owner, "qualified": False}
     def verify_phase():
         # A historical phase receipt never substitutes for current health.
         _wait_http("http://127.0.0.1:8001", "/api/health/ready", lambda value: value.get("status") == "ready", time.monotonic() + 30)
@@ -428,14 +479,17 @@ def _execute(args, operator, state, source, images, cache, catalog, embedding_ca
         if status != 200 or final.get("ready") is not True or final.get("profile") != "full-guarded-local":
             raise OperatorError("actual full guarded readiness was not retained after chat")
         return {"authenticated_chat": rows[-1], "current_full_guarded_ready": True, "full_stack_qualified": False,
-            "remaining_acceptance": ["browser product journey", "review and memory/source mutation acceptance", "physical stop/restart and retrieval recovery", "explicit existing-owner editor/admin authorization before game build where required", "original game build and play"]}
+            "remaining_acceptance": ["browser product journey", "review and memory/source mutation acceptance", "physical stop/restart and retrieval recovery",
+                *([] if state["bootstrap_owner"] else ["explicit existing-owner editor/admin authorization before game build where required"]), "original game build and play"]}
     _phase(operator, "verify", verify_phase)
     _wait_http("http://127.0.0.1:8001", "/api/health/ready", lambda value: value.get("status") == "ready", time.monotonic() + 30)
     _wait_http("http://127.0.0.1:8010", "/api/v1/health/ready", lambda value: bool(value), time.monotonic() + 30)
     _wait_frontend(time.monotonic() + 30)
+    owner = _current_owner_observation(operator, args.account_file)
     return {"schema": SCHEMA, "phase": "application-started-and-chat-exercised", "full_stack_qualified": False,
-        "operator_root": str(operator.root), "game_build_authorization_observed": False,
-        "remaining_acceptance": ["explicit existing-owner role authorization before game build where required",
+        "operator_root": str(operator.root), **owner,
+        "game_build_authorization_observed": owner["bootstrap_owner_authenticated"],
+        "remaining_acceptance": [*([] if owner["bootstrap_owner_authenticated"] else ["explicit existing-owner role authorization before game build where required"]),
             "browser, trained review, source/memory mutation, physical restart/retrieval recovery and original game build/play"]}
 
 
@@ -449,6 +503,7 @@ def main(argv=None):
     parser.add_argument("--cache-root", type=Path, required=True)
     parser.add_argument("--embedding-cache-root", type=Path, required=True)
     parser.add_argument("--download-embeddings", action="store_true", help="explicitly acquire the two catalog-pinned semantic artifacts into the selected cache")
+    parser.add_argument("--bootstrap-owner", action="store_true", help="explicitly seed the chosen real account as admin through the existing auth owner in this fresh installation")
     parser.add_argument("--account-file", type=Path, required=True, help="private JSON with chosen real email/password; never argv values")
     parser.add_argument("--phase", choices=("inspect", "prepare", "mongo", "roles", "activate", "verify", "all"), default="inspect")
     args = parser.parse_args(argv)
