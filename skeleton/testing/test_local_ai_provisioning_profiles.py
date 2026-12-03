@@ -24,6 +24,23 @@ provisioner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(provisioner)
 
 
+def test_windows_pinned_download_preserves_system_dns_environment_without_other_credentials(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(provisioner.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("UNRELATED_PRIVATE_CREDENTIAL", "must-not-reach-the-download")
+    process = SimpleNamespace(wait=lambda **kwargs: 0, poll=lambda: 0)
+    monkeypatch.setattr(provisioner.subprocess, "Popen", lambda *args, **kwargs: calls.append((args, kwargs)) or process)
+    provisioner._download_pinned(tmp_path / "download.bin", {"url": "https://example.invalid/pinned", "bytes": 1})
+    assert calls[0][1]["env"]["SystemRoot"] == str(tmp_path)
+    assert "UNRELATED_PRIVATE_CREDENTIAL" not in calls[0][1]["env"]
+    assert calls[0][0][0][1:3] == ["-I", "-S"]
+    monkeypatch.delenv("SystemRoot")
+    with pytest.raises(ValueError, match="Windows system directory"):
+        provisioner._download_pinned(tmp_path / "another.bin", {"url": "https://example.invalid/pinned", "bytes": 1})
+    assert len(calls) == 1
+
+
 def test_provisioning_help_runs_before_site_packages_or_application_dependencies_exist():
     result = subprocess.run(
         [sys.executable, "-S", str(ROOT / "scripts/provision_local_ai.py"), "--help"],

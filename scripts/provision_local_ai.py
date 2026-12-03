@@ -183,6 +183,14 @@ def _download_pinned(destination: Path, recipe: dict) -> None:
     }
     environment = {name: os.environ[name] for name in names if name in os.environ}
     environment.update(PATH=os.defpath, LANG="C.UTF-8")
+    # Windows Winsock/side-by-side system components need the real Windows
+    # directory even in an otherwise isolated child environment. Without it,
+    # the pinned HTTPS acquisition fails DNS resolution with WinError 11003.
+    if sys.platform == "win32":
+        system_root = os.environ.get("SystemRoot")
+        if not system_root or not Path(system_root).is_absolute() or not Path(system_root).is_dir():
+            raise ValueError("Windows system directory is required for pinned artifact acquisition.")
+        environment["SystemRoot"] = system_root
     process = subprocess.Popen(
         [
             sys.executable,
