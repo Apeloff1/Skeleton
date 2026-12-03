@@ -663,12 +663,17 @@ class GuardedLocalInference:
         self, request: Any, *, snapshot: TrustedContextSnapshot,
         tenant_scope_id: str, contract: DeliveryContract = DeliveryContract(),
         _before_dispatch: Callable[[], Awaitable[None]] | None = None,
+        _canonical_final_text: Any = None,
         **engine_options: Any,
     ) -> tuple[Any, PreDeliveryReceipt]:
         if any(name in engine_options for name in (
                 "tenant_scope_id", "prepared_input", "review_authority", "require_bound_review",
                 "review_envelope", "review_verdict")):
             raise SealedContextBoundaryError("caller cannot override verified local scopes")
+        if _canonical_final_text is not None:
+            from skeleton.ai.runtime.inference.guarded_service import _CanonicalFinalText
+            if type(_canonical_final_text) is not _CanonicalFinalText:
+                raise SealedContextBoundaryError("unknown canonical final text mode")
         deadline = engine_options.get("deadline")
 
         def remaining_timeout(limit: float) -> float:
@@ -753,6 +758,10 @@ class GuardedLocalInference:
             result = await self.engine.generate(
                 request, tenant_scope_id=tenant_scope_id, **engine_options,
             )
+        if _canonical_final_text is not None:
+            # Invoke only the fixed canonical owner implementation. No callback,
+            # provider metadata or engine option can choose output rewriting.
+            result = _CanonicalFinalText.prepare(_canonical_final_text, result)
 
         delivery = await self._bounded_native_call(
             lambda: self._validate_delivery(
