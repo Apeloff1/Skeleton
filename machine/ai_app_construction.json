@@ -10803,6 +10803,45 @@
       "authority": "Canonical Mongo remains source of truth; Chroma/index/outbox delivery are rebuildable projections. Query hits must still pass current tenant/namespace/record lifecycle checks.",
       "ready": "Full local mode requires observed remote heartbeat/version, actual persist/query/restart/rebuild and semantic embedding acceptance; empty mocks or container ping do not qualify retrieval."
     },
+    "consumer_integration_2026_12_03": {
+      "authority": "Complete the existing guarded chat/source/memory and first-install owners. No additional service, provider, runtime root, source database or request-selected factory is introduced. These are construction contracts, not evidence that an installation is activated or qualified.",
+      "request_source_inputs": {
+        "owners": [
+          "backend/routes/ai.py",
+          "backend/core/chat_sessions.py",
+          "backend/core/guarded_sources.py",
+          "skeleton/persistence/guarded_source_reader.py",
+          "skeleton/ai/runtime/inference/canonical_owner_source_loader.py"
+        ],
+        "state": "Use dependencies.guarded_source_inputs inside the existing authoritative user-message _chat_execution metadata, under its existing majority-fenced append/edit and prepared-command binding. Closed schema skeleton.guarded-chat-source-inputs.v1 contains schema, bounded request_context string or null, and bounded explicit memory selectors containing namespace, memory_id, version and payload_digest. Existing ChatRequest/context/body limits remain authoritative. This is not a new collection or source owner.",
+        "projection": "The source custodian obtains the current prepared immutable command and metadata through read_prepared, checks record digest and command/request binding, and signs the existing source projection with its closed source_inputs extension. The independent reader reloads the original current source record and each selected canonical memory through the attested repository, checking actor, tenant, namespace, lifecycle, version and payload bytes. Handoff hashes, selected identifiers and the signed projection cannot substitute for original independently reconstructed content.",
+        "selection": "Only explicit current-turn selected memory and actual persisted request context become current candidates. Historical dependency inheritance retains causal validation pins but never promotes historical source_inputs or unselected memories into new context. A missing legacy input binding permits conversation-only compatibility only when no optional candidate is declared; unknown, changed, foreign or unavailable optional sources deny. Attachments, crawler and Dragon require their actual canonical owner reconstruction before they can qualify.",
+        "acceptance": "Exercise current selected versus unselected memory, arbitrary explicitly authorized canonical namespaces, request-context reconstruction, historical-context exclusion, source mutation and cross-actor/tenant/lifecycle/digest denial. A fixture candidate list is not source admission."
+      },
+      "closed_evidence_policy": {
+        "owners": [
+          "skeleton/context/instruction_policy.py",
+          "skeleton/app/guarded_stack.py"
+        ],
+        "contract": "Keep the independently pinned primary backend.ai.chat.jeeves policy and admit at most one additional fixed backend.ai.chat.evidence version 1 policy with the exact existing canonical instruction bytes, product-policy/internal metadata and schema 1. Share that existing constant through the canonical instruction-policy owner and its governed mirror. No arbitrary extra policy ID, version, instruction text, loader or factory is accepted.",
+        "binding": "The known factory supplies only that closed inventory. The signed independent source factory includes the evidence policy only when it has reconstructed actual current secondary evidence from its canonical owner; plain conversation remains primary-only. Native data-only framing, signed pre/postflight review, source epochs and final delivery CAS remain required."
+      },
+      "delegated_verified_memory": {
+        "owners": [
+          "skeleton/persistence/source_writer_custody.py",
+          "skeleton/persistence/mongo_source_epoch.py",
+          "backend/core/canonical_memory.py",
+          "backend/core/source_writer_custody.py",
+          "skeleton/api/server.py",
+          "skeleton/app/guarded_stack.py"
+        ],
+        "interface": "Bind exactly DelegatedCanonicalMemoryWriter to the existing engine finalization hook using the same MongoSourceCustodyVerifier, held EngineExecutionService and read-only source-epoch observer. Add only a closed one-use memory_commit operation to the existing signed Mongo custody challenge/response channel. No engine memory or epoch mutation credential, generic writer or local governed-writer substitution is granted.",
+        "authority": "The backend canonical memory handler validates immutable accepted command and explicit intent, exact reviewed output bytes, execution/native-request identity and the actual actor-row stored original delivery authorization. A public receipt or output-hash lookup alone grants no write. The existing epoch writer may add optional expected_epoch and exact stored-delivery-authorization guards to its acquisition CAS; ordinary nested governed memory writes reuse that same lease.",
+        "transition": "Only after original signed review and majority delivery authorization may the backend commit the exactly reviewed output under its existing governed writer and source fence. Its signed receipt binds intent, actor/tenant/context, execution, original delivery receipt, native/output hashes, canonical memory identity/version and old/new epoch. This explicit own-write transition cannot excuse unrelated drift, changed or stripped output, revoked custody, replay, a foreign receipt or an uncertain write. The engine validates the exact transition before final terminal commit; no silent epoch rebinding or retry is permitted.",
+        "failure": "One actual backend owner encompasses governed admission, commit and registration/tombstone. Bounded async bridges retain physical mutation custody until drained. Ambiguous admission/write/cancellation retains WRITING or the existing hold and emits no signed success; no stale-session takeover or fake rollback. The read-only engine remains unable to perform canonical mutations directly.",
+        "acceptance": "Test actual governed writer integration and source lease acquisition plus wrong intent/output/actor/epoch/native identity, forged or absent stored delivery receipt, replay and ambiguous commit/cancellation. Exercise real authenticated chat persistence and restart on the installed profile before reporting it ready."
+      }
+    },
     "installer_readiness": "The existing installer may require AI readiness explicitly with --require-ai/require_ai=True and --start. Base service success alone does not satisfy this mode: a bounded canonical provider observation must identify the exact configured provider, configured readiness and required local guard. Observation is not actual model-judgment or target-laptop qualification, which needs authenticated exercised product requests.",
     "native_windows_dependencies": {
       "owner": "scripts/windows/SkeletonFirstInstall.psm1",
@@ -10811,6 +10850,24 @@
       "graph": "Canonical root project.dependencies plus local-inference, independently pinned and resolved for Python 3.11 Windows x64. The backend passlib dependency graph is not a native constraint source. The required public constraint file is included in the exact source archive; absence denies bootstrap before virtual-environment mutation. Installing real NumPy/Pillow dependencies does not acquire a model or authorize guarded execution."
     },
     "bootstrap": {
+      "operator_installation_2026_12_03": {
+        "owner": "Existing first-install/deployment tooling orchestrating canonical guarded role, migration, artifact and source owners; never a consumer runtime or source authority.",
+        "public_paths": [
+          "scripts/provision_guarded_local.py",
+          "scripts/guarded_operator/__init__.py",
+          "scripts/guarded_operator/artifacts.py",
+          "scripts/guarded_operator/roles.py",
+          "scripts/guarded_operator/mongo.py",
+          "scripts/guarded_operator/compose.py",
+          "docs/install/guarded-local-operator.md"
+        ],
+        "execution": "A closed create-only phased operator command validates exact committed source, actual immutable image receipts and a Linux Docker daemon before constructing a fresh owner-private operator root and explicitly labelled fresh external Linux volumes. Windows orchestration must use native Docker CLI plus independently enforced current-user private ACLs; Linux orchestration uses owner-only POSIX custody. No Ubuntu distribution is assumed to exist, no Docker socket enters a consumer role, and no private secret, token, key, model or database enters a public source/image context.",
+        "artifacts": "Reuse existing pinned acquisition and typed model-deployment owners, content-check cached downloads and publish only on Linux filesystems with the exact existing role IDs, raw framing, empty extra arguments and reviewed KV/resource limits. Acquire semantic artifacts from the existing pinned catalog and validate the closed existing embedding manifest. Actual fixed-environment native admission/session and semantic execution are required, not copied Cloud pins or configured strings.",
+        "roles": "Generate fresh local TLS/signing/application credentials through existing cryptographic owners, including reviewer DNS local-reviewer and independently computed client/policy fingerprints. Role UID 21027 reviewer, 21028 engine and 21029 backend retain separate private 0700 directories and 0600 files; Mongo and Chroma ownership follows the actual admitted image identity. Operator CA custody is separate and never mounted in consumer roles. Preserve explicit renewal/re-admission requirements.",
+        "source_bootstrap": "Start only authenticated Mongo members first, initialize and independently observe the actual three-member replica-set identity, invoke existing publish_fresh_migration before source namespaces exist, then create_scoped_source_principals and required custody TTL indexes. No invented migration CLI, existing-state adoption, credential reassignment, destructive recovery or automatic writer-session retirement is permitted.",
+        "coordination": "Every Compose operation supplies exact public image env, private operator env and explicit private override for external native/semantic Linux volume aliases. Start source-ready backend/reviewer/retrieval owners, explicitly register/onboard the chosen actual account, start the engine within existing bounded admission windows and require actual full readiness before success. Authentication/setup availability never certifies inference, retrieval or product readiness.",
+        "receipts": "Each phase records redacted actual observations and immutable source/artifact/image identities. Existing uncertain partial state is retained and can resume only under independently verified installation custody; no foreign volume or role is silently adopted. Complete installation requires actual authenticated product requests, trained review, memory/source changes, physical stop/restart and retrieval/game acceptance. A provisioned image, key, health ping or phase file cannot self-promote readiness."
+      },
       "packaging": "Canonical pyproject.toml/setup.cfg expose an additive guarded-local extra pinned to admitted ONNX/tokenizer/regex/thin-Chroma versions; backend/pyproject.toml exposes only its thin Chroma client. Ordinary images are not qualified by metadata changes: selected role images must install these extras, use compatible glibc/Python and actual separated UIDs, then pass the executed profile gates.",
       "source_first_admission": "The known backend composition starts the actual fenced source custodian before opening diagnostic/authentication-only HTTP admission. Full retrieval is irreversibly required before any startup await; pre-existing legacy RAG aliases and new default constructors cannot execute or report healthy while the actual full owner is pending. Full-profile retrieval startup is an owned bounded task that waits for the authenticated local engine and real Chroma; product admission and full readiness stay unavailable until actual preparation completes. Invalid identity/configuration never retries, transient pre-preparation engine unavailability retries within a fixed bound, and cancellation drains physical retrieval work before source custody closes. This permits the first real account to register and be explicitly onboarded before the engine attests that actor; liveness and source-ready never certify full capability.",
       "trusted_entry": "Closed local deployment/secret manifests parsed by known canonical composition code and passed to create_app trusted callback. No HTTP/env-selected Python bootstrap, guard opt-out or request-controlled trust anchor.",
