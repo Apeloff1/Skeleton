@@ -128,7 +128,15 @@ try {
                   fs.readFileSync("/run/mongo-secrets/password", "utf8").trim())) {
     throw {code: 18};
   }
-  let result = admin.runCommand({replSetGetConfig: 1});
+  let result;
+  try {
+    result = admin.runCommand({replSetGetConfig: 1});
+  } catch (error) {
+    // mongosh throws NotYetInitialized instead of returning an ok:0 result.
+    // Only this exact initial read and numeric code may enter fresh bootstrap.
+    if (error === null || typeof error !== "object" || error.code !== 94) throw error;
+    result = {ok: 0, code: 94};
+  }
   let created = false;
   if (result.ok !== 1) {
     if (result.code !== 94 || !options.initialize || options.expected !== null) {

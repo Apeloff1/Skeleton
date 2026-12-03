@@ -358,3 +358,96 @@ def test_exact_mongo_auth_js_never_certifies_unauthenticated_standalone_or_faile
         ping_ok = 0
     observation = _execute_exact_auth_js(options, auth=auth, ping_ok=ping_ok)
     assert observation["status"] == 1 and observation["messages"] == []
+
+
+_REPLICA_NODE_HARNESS = r'''
+const vm = require('node:vm');
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const messages = [];
+let status = 0, configCalls = 0, initCalls = 0;
+const configuration = {_id: 'guarded-local', members: ['mongo-0:27017','mongo-1:27017','mongo-2:27017'].map((host,_id) => ({_id,host})),
+  settings: {replicaSetId: input.replicaId}};
+const admin = {
+  auth() { return true; },
+  runCommand(command) {
+    if (command.replSetGetConfig === 1) {
+      configCalls++;
+      if (configCalls === 1 && Object.hasOwn(input, 'initialError')) throw input.initialError;
+      if (configCalls > 1 && Object.hasOwn(input, 'afterInitError')) throw input.afterInitError;
+      return {ok:1, config:configuration};
+    }
+    if (command.replSetInitiate) {
+      initCalls++;
+      if (JSON.stringify(command.replSetInitiate) !== JSON.stringify({_id:configuration._id,members:configuration.members})) throw {code:1};
+      if (Object.hasOwn(input, 'initError')) throw input.initError;
+      return {ok:1};
+    }
+    if (command.hello === 1) return {ok:1,setName:'guarded-local',me:'mongo-0:27017',primary:'mongo-0:27017',isWritablePrimary:true};
+    throw {code:1};
+  }
+};
+function Mongo(uri) {
+  if (uri !== 'mongodb://127.0.0.1:27017/?directConnection=true&serverSelectionTimeoutMS=4000') throw {code:1};
+  this.getDB = name => {if(name!=='admin') throw {code:1}; return admin;};
+}
+const sandbox = {Mongo, print:value=>messages.push(value), quit:code=>{throw {fixtureQuit:code};},
+  require:name=>{if(name!=='fs') throw {code:1}; return {readFileSync:path=>{
+    if(!['/run/mongo-secrets/username','/run/mongo-secrets/password'].includes(path)) throw {code:1};
+    return 'explicit-fake-credential\n';
+  }};}};
+try {vm.runInNewContext(input.source,sandbox,{timeout:1000});}
+catch(error) {status=error && error.fixtureQuit !== undefined ? error.fixtureQuit : 99;}
+process.stdout.write(JSON.stringify({status,messages,configCalls,initCalls}));
+'''
+
+
+def _execute_exact_replica_js(*, initialize=True, expected=None, **scenario):
+    import shutil
+    import subprocess
+    from scripts.guarded_operator.mongo import _mongo_source
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to execute exact replica JavaScript observer fixtures")
+    value = {"source": _mongo_source(initialize=initialize, expected_replica_set_id=expected), "replicaId": IDENTITY, **scenario}
+    result = subprocess.run([node, "-e", _REPLICA_NODE_HARNESS], input=json.dumps(value).encode(),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, check=True)
+    assert len(result.stdout) <= 4096
+    return json.loads(result.stdout)
+
+
+def test_exact_replica_js_translates_initial_mongosh_94_into_one_fresh_init_and_observed_identity():
+    from scripts.guarded_operator.mongo import _reply
+    observation = _execute_exact_replica_js(initialError={"code": 94})
+    assert observation["status"] == 0
+    assert observation["initCalls"] == 1 and observation["configCalls"] == 2
+    physical = _reply(observation["messages"][0])
+    assert physical["created"] is True and physical["replica_set_id"] == IDENTITY
+    assert physical["members"] == sorted(MEMBERS)
+    assert physical["state"] == "PRIMARY"
+
+
+@pytest.mark.parametrize("error", [{"code": 13}, {"code": 50}, {"code": "94"}, {"code": None}, {"code": True}, {"code": 94.5}, {}])
+def test_exact_replica_js_denies_other_initial_errors_without_any_init(error):
+    observation = _execute_exact_replica_js(initialError=error)
+    assert observation["status"] == 1
+    assert observation["initCalls"] == 0 and observation["configCalls"] == 1
+    assert len(observation["messages"]) == 1
+
+
+@pytest.mark.parametrize("initialize,expected", [(False, None), (False, IDENTITY), (True, IDENTITY)])
+def test_exact_replica_js_never_initializes_readonly_or_previously_bound_missing_set(initialize, expected):
+    observation = _execute_exact_replica_js(initialize=initialize, expected=expected, initialError={"code": 94})
+    assert observation["status"] == 1 and observation["initCalls"] == 0
+
+
+def test_exact_replica_js_does_not_adopt_already_initialized_unknown_set():
+    observation = _execute_exact_replica_js()
+    assert observation["status"] == 1 and observation["initCalls"] == 0
+    assert json.loads(observation["messages"][0].split(" ", 1)[1])["error_code"] == 74001
+
+
+@pytest.mark.parametrize("scenario", [{"initError": {"code": 94}}, {"afterInitError": {"code": 94}}, {"afterInitError": {"code": 13}}])
+def test_exact_replica_js_does_not_retry_uncertain_init_or_post_init_error(scenario):
+    observation = _execute_exact_replica_js(initialError={"code": 94}, **scenario)
+    assert observation["status"] == 1 and observation["initCalls"] == 1
+    assert observation["configCalls"] == (1 if "initError" in scenario else 2)
