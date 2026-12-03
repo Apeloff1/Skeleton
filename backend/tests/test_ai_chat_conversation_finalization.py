@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -107,15 +108,23 @@ def _install_prepared_authority(
             "chat-request-sha256:" + execution_metadata["request_digest"]
         ) in candidate.attachment_refs
         state["user"] = candidate
-        state["metadata"] = execution_metadata
+        state["metadata"] = deepcopy(execution_metadata)
         return after_user, candidate
 
     async def chat_execution(_thread_id, message_id, **_kwargs):
         assert state["user"] is not None
         assert message_id == state["user"].message_id
-        return state["metadata"]
+        return deepcopy(state["metadata"])
 
     dispatch_state = "ready"
+
+    async def chat_dispatch_state(_thread_id, message_id, *, record_digest, tenant_id, owner_id):
+        assert _thread_id == after_user.thread_id
+        assert (tenant_id, owner_id) == (after_user.tenant_id, after_user.owner_id)
+        assert state["user"] is not None
+        assert state["user"].message_id == message_id
+        assert state["metadata"]["record_digest"] == record_digest
+        return {"state": dispatch_state, "cancel_requested": False}
 
     async def chat_dispatch(_thread_id, message_id, *, record_digest, action="read", **_kwargs):
         nonlocal dispatch_state
@@ -173,6 +182,7 @@ def _install_prepared_authority(
         append_message=append_message,
         chat_execution=chat_execution,
         chat_dispatch=chat_dispatch,
+        chat_dispatch_state=chat_dispatch_state,
         dragon_context_segments=no_segments,
         chat_history_dependencies=no_segments,
         commit_assistant_message=commit_assistant_message,
