@@ -933,6 +933,45 @@ def execution_handoff_binding(
         raise
 
 
+@router.get("/executions/{execution_id}/drain")
+async def execution_drain(
+    execution_id: str,
+    request: Request,
+    actor_id: str = Query(..., min_length=1, max_length=512),
+    tenant_id: str = Query(..., min_length=1, max_length=512),
+    service: EngineExecutionService = Depends(_engine_service),
+    service_token: str = Depends(_engine_service_token),
+    coordinator=Depends(_engine_coordinator),
+) -> dict[str, Any]:
+    principal = _verified_service_principal(request, service_token)
+    try:
+        # Reuse exact service/actor/tenant ownership and engine:read authority.
+        # The coordinator's in-process task inventory never authenticates a
+        # request or substitutes for the durable service's access decision.
+        owned = service.status(execution_id, verified_service_principal=principal,
+            actor_id=actor_id, tenant_id=tenant_id)
+        from skeleton.api.engine_runtime import EngineExecutionCoordinator, EngineExecutionCoordinatorError
+        observe = getattr(coordinator, "observe_execution_drain", None)
+        if (type(coordinator) is not EngineExecutionCoordinator or coordinator.service is not service
+                or getattr(observe, "__self__", None) is not coordinator
+                or getattr(observe, "__func__", None) is not EngineExecutionCoordinator.observe_execution_drain):
+            raise HTTPException(status_code=503, detail="engine physical custody observation unavailable")
+        try:
+            observed = await coordinator.observe_execution_drain(execution_id)
+        except EngineExecutionCoordinatorError as exc:
+            raise HTTPException(status_code=503, detail="engine physical custody observation unavailable") from exc
+        if (observed["operation_id"] != owned.operation_id
+                or observed["execution_id"] != execution_id
+                or observed["actor_id"] != actor_id or observed["tenant_id"] != tenant_id):
+            raise HTTPException(status_code=503, detail="engine physical custody observation changed")
+        return observed
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_engine_error(exc)
+        raise
+
+
 @router.post("/executions/{execution_id}/cancel")
 async def cancel_execution(
     execution_id: str,

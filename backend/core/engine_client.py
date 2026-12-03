@@ -2416,6 +2416,98 @@ class EngineClient:
             trace_id=trace_id,
         )
 
+    @staticmethod
+    def _execution_drain_receipt(payload: object, *, execution_id: str,
+                                 actor_id: str, tenant_id: str,
+                                 operation_id: str | None = None) -> dict[str, Any]:
+        from skeleton.contracts.ai_execution import ExecutionState
+        fields = {"schema", "operation_id", "execution_id", "actor_id", "tenant_id",
+            "coordinator_generation", "execution_state", "terminal_result_sha256", "driver_state", "drained"}
+        if (type(payload) is not dict or set(payload) != fields
+                or payload.get("schema") != "skeleton.engine-execution-drain.v1"
+                or any(type(payload.get(key)) is not str for key in (
+                    "operation_id", "execution_id", "actor_id", "tenant_id", "coordinator_generation",
+                    "execution_state", "driver_state"))
+                or (payload["execution_id"], payload["actor_id"], payload["tenant_id"])
+                != (execution_id, actor_id, tenant_id)
+                or operation_id is not None and payload["operation_id"] != operation_id
+                or not payload["operation_id"] or payload["operation_id"] != payload["operation_id"].strip()
+                or len(payload["operation_id"]) > 192
+                or re.fullmatch(r"[0-9a-f]{64}", payload["coordinator_generation"]) is None
+                or payload["execution_state"] not in {state.value for state in ExecutionState}
+                or payload["driver_state"] not in {"running", "retiring", "idle", "unknown"}
+                or type(payload["drained"]) is not bool):
+            raise EngineProtocolError("engine drain observation binding is invalid")
+        terminal = payload["execution_state"] in EngineClient._TERMINAL_STATES
+        digest = payload["terminal_result_sha256"]
+        if ((terminal and (type(digest) is not str or re.fullmatch(r"[0-9a-f]{64}", digest) is None))
+                or (not terminal and digest is not None)
+                or payload["drained"] != (terminal and payload["driver_state"] == "idle")):
+            raise EngineProtocolError("engine drain observation custody is inconsistent")
+        return dict(payload)
+
+    async def execution_drain(self, execution_id: str, *, actor_id: str, tenant_id: str,
+                              trace_id: str | None = None) -> dict[str, Any]:
+        """Observe the canonical engine's physical custody without starting work."""
+        execution = _text(execution_id, "execution_id", maximum=192)
+        actor = _text(actor_id, "actor_id", maximum=512)
+        tenant = _text(tenant_id, "tenant_id", maximum=512)
+        payload = await self._request("GET", f"/executions/{quote(execution, safe='')}/drain",
+            params={"actor_id": actor, "tenant_id": tenant}, trace_id=trace_id,
+            max_response_bytes=8192)
+        return self._execution_drain_receipt(payload, execution_id=execution, actor_id=actor, tenant_id=tenant)
+
+    async def cancel_and_observe_drain(self, execution_id: str, *, actor_id: str,
+            tenant_id: str, reason: str, timeout_s: float = 5.0,
+            trace_id: str | None = None) -> dict[str, Any]:
+        """Cancel once, then wait only for exact physical drain observations.
+
+        A timed-out observation never cancels a physical task, resubmits work or
+        assumes an ambiguous cancellation failed. The retirement caller keeps
+        its pending state and may explicitly observe the original identity.
+        """
+        execution = _text(execution_id, "execution_id", maximum=192)
+        actor = _text(actor_id, "actor_id", maximum=512)
+        tenant = _text(tenant_id, "tenant_id", maximum=512)
+        reason = _text(reason, "reason", maximum=2048)
+        timeout = _positive_float(timeout_s, "timeout_s", maximum=30.0)
+        started = monotonic()
+        generation = None
+        attempts = 0
+        interval = max(self.config.poll_interval_s, timeout / self.config.max_poll_attempts)
+        try:
+            async with asyncio.timeout(timeout):
+                cancelled = await self.cancel(execution, actor_id=actor, tenant_id=tenant,
+                    reason=reason, trace_id=trace_id)
+                if (type(cancelled) is not dict or type(cancelled.get("execution_id")) is not str
+                        or cancelled["execution_id"] != execution
+                        or type(cancelled.get("operation_id")) is not str
+                        or not cancelled["operation_id"] or len(cancelled["operation_id"]) > 192
+                        or type(cancelled.get("cancellation_requested")) is not bool):
+                    raise EngineProtocolError("engine cancellation identity is invalid")
+                operation_id = cancelled["operation_id"]
+                while attempts < self.config.max_poll_attempts:
+                    if monotonic() >= started + timeout:
+                        break
+                    observed = await self.execution_drain(execution, actor_id=actor,
+                        tenant_id=tenant, trace_id=trace_id)
+                    observed = self._execution_drain_receipt(observed, execution_id=execution,
+                        actor_id=actor, tenant_id=tenant, operation_id=operation_id)
+                    if generation is not None and observed["coordinator_generation"] != generation:
+                        raise EngineUnavailableError("engine coordinator changed during drain observation")
+                    generation = observed["coordinator_generation"]
+                    if observed["drained"]:
+                        if monotonic() >= started + timeout:
+                            raise EngineUnavailableError("engine physical drainage remains pending")
+                        return observed
+                    attempts += 1
+                    delay = min(started + attempts * interval, started + timeout) - monotonic()
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+        except TimeoutError as exc:
+            raise EngineUnavailableError("engine physical drainage remains pending") from exc
+        raise EngineUnavailableError("engine physical drainage remains pending")
+
     async def pending_tool_approvals(
         self,
         execution_id: str,

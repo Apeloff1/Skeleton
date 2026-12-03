@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import secrets
 import stat
 import traceback
 from datetime import datetime, timezone
@@ -16,7 +17,7 @@ from skeleton.api.engine_service import (
     EngineExecutionService,
     EngineServiceError,
 )
-from skeleton.contracts.ai_execution import AIExecutionRequest, AIExecutionResult
+from skeleton.contracts.ai_execution import AIExecutionRequest, AIExecutionResult, execution_payload_digest
 from skeleton.intelligence.admission_runtime import AdmissionRuntime
 from skeleton.intelligence.execution_runtime import (
     CognitiveExecutionError,
@@ -187,6 +188,7 @@ class EngineExecutionCoordinator:
                 raise TypeError("lifecycle must be RuntimeServiceLifecycle")
             self.lifecycle = lifecycle
             self._lock = asyncio.Lock()
+            self._generation = secrets.token_hex(32)
             self._tasks: dict[str, asyncio.Task[None]] = {}
             self._foreground_requests: dict[asyncio.Task[None], AIExecutionRequest] = {}
             self._lifecycle_leases: dict[asyncio.Task[None], WorkLease] = {}
@@ -449,6 +451,68 @@ class EngineExecutionCoordinator:
                     pass
                 except Exception:
                     pass
+
+    async def observe_execution_drain(self, execution_id: str) -> dict:
+        """Observe actual driver custody without waking or cancelling work.
+
+        A terminal row can coexist with a driver that is still retiring. Only
+        the live exclusive coordinator may combine that durable result with
+        the absence of its actual task and retained work leases. On restart,
+        the new owner must have acquired the same database's physical lock;
+        a peer's terminal status alone is never a drainage observation.
+        """
+        if (type(execution_id) is not str or not execution_id or execution_id != execution_id.strip()
+                or len(execution_id) > 192):
+            raise EngineExecutionCoordinatorError("exact execution identity required for drain observation")
+        self._require_database_owner()
+
+        def read_records():
+            return (self.service.submissions.get_by_execution_id(execution_id),
+                    self.service.repository.get(execution_id),
+                    self.service.repository.result(execution_id))
+
+        stored, execution, result = await asyncio.to_thread(read_records)
+        if stored is None or execution is None:
+            raise EngineExecutionCoordinatorError("execution custody is unavailable")
+        command = stored.command
+        operation = command.operation
+        if (command.execution_request.execution_id != execution_id
+                or execution.execution_id != execution_id
+                or execution.operation_id != operation.operation_id
+                or execution.request.as_dict() != command.execution_request.as_dict()):
+            raise EngineExecutionCoordinatorError("execution custody identity mismatch")
+        terminal = execution.terminal
+        result_digest = None
+        if result is not None:
+            expected_status = {"completed", "degraded"} if execution.state.value == "completed" else {execution.state.value}
+            if (not terminal or result.execution_id != execution_id
+                    or result.operation_id != operation.operation_id or result.status not in expected_status):
+                raise EngineExecutionCoordinatorError("execution terminal custody mismatch")
+            result_digest = execution_payload_digest(result.as_dict())
+        elif terminal:
+            raise EngineExecutionCoordinatorError("execution terminal result unavailable")
+
+        async with self._lock:
+            self._require_database_owner()
+            if self._closed or self._supervision_faults:
+                raise EngineExecutionCoordinatorError("execution coordinator cannot attest drainage")
+            task = self._tasks.get(execution_id)
+            work_id = "engine-execution:" + execution_id
+            retained = any(lease.work_id == work_id for lease in (
+                *self._lifecycle_leases.values(), *self._pending_lifecycle_leases.values()))
+            if task is not None:
+                driver_state = "retiring" if task.done() else "running"
+            elif retained:
+                driver_state = "retiring"
+            else:
+                driver_state = "idle" if terminal else "unknown"
+            drained = terminal and result_digest is not None and task is None and not retained
+        return {"schema": "skeleton.engine-execution-drain.v1",
+            "operation_id": operation.operation_id, "execution_id": execution_id,
+            "actor_id": operation.actor_id, "tenant_id": operation.tenant_id,
+            "coordinator_generation": self._generation, "execution_state": execution.state.value,
+            "terminal_result_sha256": result_digest, "driver_state": driver_state,
+            "drained": drained}
 
     async def recover(self) -> tuple[str, ...]:
         self._startup_waiter_scan = True
