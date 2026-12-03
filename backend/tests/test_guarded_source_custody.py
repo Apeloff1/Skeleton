@@ -256,7 +256,8 @@ async def test_signed_context_projection_is_nonce_scope_epoch_and_command_bound(
         return {'schema': 'skeleton.signed-current-context.v2',
             'thread': {'thread_id': 'thread-one', 'tenant_id': 'tenant', 'owner_id': 'owner'},
             'messages': [{'message_id': 'turn-one', 'thread_id': 'thread-one'}],
-            'command': {'immutable-command-fixture': 'not-an-execution'}, 'snapshot': {'version': 1}}
+            'command': {'immutable-command-fixture': 'not-an-execution'}, 'snapshot': {'version': 1},
+            'source_inputs': None}
     worker = make(key=key, context=fixture_context_reader)
     await worker.start()
     verifier = MongoSourceCustodyVerifier(worker.database, binding=value, public_key=key.public_key(), authority_id=worker.authority_id)

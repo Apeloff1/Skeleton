@@ -70,11 +70,24 @@ class GuardedApplicationSources:
         messages = await self.conversation.active_transcript(thread_id, **scope)
         if not 1 <= len(messages) <= 256 or not any(m.message_id == turn_id for m in messages):
             raise SourceCustodyError("canonical active context exceeds bound or misses turn")
+        from core.chat_sessions import read_prepared
+        from skeleton.ai.runtime.inference.canonical_owner_source_loader import decode_guarded_chat_source_inputs
+        user_message = next(message for message in messages if message.message_id == turn_id)
+        metadata, prepared_command = await read_prepared(
+            thread=thread, user_message=user_message, tenant_id=tenant_id,
+            owner_id=actor_id, authority=self.conversation,
+        )
+        source_inputs = None
+        if metadata is not None:
+            if prepared_command is None or prepared_command.as_dict() != command:
+                raise SourceCustodyError("canonical prepared source command differs")
+            source_inputs = metadata["dependencies"].get("guarded_source_inputs")
+            decode_guarded_chat_source_inputs(source_inputs)
         snapshot = await self.conversation.conversation_snapshot(thread_id, **scope,
             limit=256, expected_thread_version=thread.version)
         return {"schema": "skeleton.signed-current-context.v2", "thread": thread.as_dict(),
             "messages": [message.as_dict() for message in messages], "command": command,
-            "snapshot": snapshot}
+            "snapshot": snapshot, "source_inputs": source_inputs}
 
     async def provision_authenticated_actor(self, principal: object) -> None:
         if (type(principal) is not dict or principal.get("dev_mode")
@@ -151,8 +164,12 @@ async def install_guarded_sources(*, binding: SourceDeploymentBinding, epoch_dat
     memory.require_source_epoch(epoch)
     owner = GuardedApplicationSources(binding=binding, epoch=epoch, conversation=conversation, memory=memory, custodian=None)
     owner.verify_inventory()
+    from core.canonical_memory import build_reviewed_memory_writeback
+    reviewed_memory_writer = build_reviewed_memory_writeback(
+        conversation=conversation, epoch=epoch, binding=binding)
     custodian = MongoSourceWriterCustodian(epoch_database, binding=binding, private_key=private_key,
-        authority_id=authority_id, epoch=epoch, inventory_reader=owner.verify_inventory, context_reader=owner.read_current_context)
+        authority_id=authority_id, epoch=epoch, inventory_reader=owner.verify_inventory,
+        context_reader=owner.read_current_context, memory_writer=reviewed_memory_writer)
     owner.custodian = custodian
     _installed = owner
     return owner

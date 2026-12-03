@@ -480,12 +480,24 @@ async def assert_current_dependencies(
         "crawler",
         "attachments",
         "dragon",
+        "guarded_source_inputs",
     }:
         raise EngineProtocolError("prepared evidence dependencies are invalid")
+    from skeleton.ai.runtime.inference.canonical_owner_source_loader import decode_guarded_chat_source_inputs
+    try:
+        _request_context, source_memory = decode_guarded_chat_source_inputs(
+            dependencies.get("guarded_source_inputs")
+        )
+    except ValueError as exc:
+        raise EngineProtocolError("prepared request source inputs are invalid") from exc
     memory = dependencies.get("memory", [])
     crawler = dependencies.get("crawler", [])
     if not isinstance(memory, list) or len(memory) > 8 or not isinstance(crawler, list) or len(crawler) > 4:
         raise EngineProtocolError("prepared evidence dependency bounds differ")
+    if any({"namespace": namespace, "memory_id": memory_id, "version": version,
+            "payload_digest": payload_digest} not in memory
+           for namespace, memory_id, version, payload_digest in source_memory):
+        raise EngineProtocolError("prepared memory selectors lack their canonical dependency")
     for pin in memory:
         try:
             record = await canonical_memory_repository.get(
@@ -767,8 +779,13 @@ async def inherit_history_dependencies(
     result = {"memory": [], "crawler": [], "attachments": [], "dragon": []}
     identities = {"memory": {}, "crawler": {}, "attachments": {}, "dragon": {}}
     for group in [*checked_dependencies, dependencies]:
-        if not isinstance(group, dict) or set(group) - {"memory", "crawler", "attachments", "dragon"}:
+        if not isinstance(group, dict) or set(group) - {"memory", "crawler", "attachments", "dragon", "guarded_source_inputs"}:
             raise EngineProtocolError("history source dependencies are invalid")
+        # The binding is retained on its original USER row only. History adds
+        # causal validation pins, never another turn's optional candidates.
+        if "guarded_source_inputs" in group:
+            from skeleton.ai.runtime.inference.canonical_owner_source_loader import decode_guarded_chat_source_inputs
+            decode_guarded_chat_source_inputs(group["guarded_source_inputs"])
         for kind, maximum in (("memory", 8), ("crawler", 4), ("attachments", 4), ("dragon", 3)):
             pins = group.get(kind, [])
             if not isinstance(pins, list) or len(pins) > maximum:

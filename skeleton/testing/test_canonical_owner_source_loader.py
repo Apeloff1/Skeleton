@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 
 from skeleton.ai.runtime.inference.canonical_owner_source_loader import (
-    CanonicalOwnerSourceCollectionLoader,
+    CanonicalOwnerSourceCollectionLoader, decode_guarded_chat_source_inputs,
 )
 from skeleton.ai.runtime.inference.canonical_source_custody import (
     CanonicalSegmentSourceAuthority,
@@ -315,3 +315,73 @@ async def test_invalid_or_ambiguous_epoch_cannot_admit_mixed_sources():
         await bound.read_current(
             tenant_id=TENANT, actor_id=ACTOR, context_id=CONTEXT,
         )
+
+
+def source_inputs(*records, context=None):
+    return {"schema": "skeleton.guarded-chat-source-inputs.v1", "request_context": context,
+        "memory": [{"namespace": record.namespace, "memory_id": record.memory_id,
+            "version": record.version, "payload_digest": record.payload_digest} for record in records]}
+
+
+class SelectedMemory(Memory):
+    def __init__(self, *records):
+        super().__init__()
+        self.records = records
+        self.reads = []
+
+    async def get(self, memory_id, *, tenant_id, namespace):
+        self.reads.append((tenant_id, namespace, memory_id))
+        return next(record for record in self.records if record.memory_id == memory_id
+                    and record.namespace == namespace)
+
+    async def list_subject(self, **scope):
+        pytest.fail("explicit selection must not enumerate unrelated actor memories")
+
+
+@pytest.mark.asyncio
+async def test_explicit_selection_reloads_only_selected_records_across_canonical_namespaces():
+    selected = memory_record()
+    other_namespace = replace(memory_record("other selected"), namespace="project", memory_id=str(UUID(int=902)))
+    unrelated = replace(memory_record("not selected"), memory_id=str(UUID(int=903)))
+    memory = SelectedMemory(selected, other_namespace, unrelated)
+    owner = loader(memory=memory, memory_namespace="memory", shared_epoch=Epoch(),
+                   memory_selection=decode_guarded_chat_source_inputs(source_inputs(selected, other_namespace))[1])
+    current = await owner.read_current(tenant_id=TENANT, actor_id=ACTOR, context_id=CONTEXT)
+    assert {segment.content for segment in current.segments} == {"canonical payload", "owned memory", "other selected"}
+    assert memory.reads == [(TENANT, record.namespace, record.memory_id)
+                            for _ in range(2) for record in (selected, other_namespace)]
+    empty = loader(memory=memory, memory_namespace="memory", shared_epoch=Epoch(), memory_selection=())
+    assert len((await empty.read_current(tenant_id=TENANT, actor_id=ACTOR, context_id=CONTEXT)).segments) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["actor", "tenant", "version", "payload", "expired", "tombstoned", "missing"])
+async def test_explicit_selection_denies_current_scope_lifecycle_and_revision_drift(damage):
+    from datetime import timedelta
+    from skeleton.contracts.memory_record import MemoryState
+    original = memory_record()
+    changes = {"actor": {"subject_id": "foreign"}, "tenant": {"tenant_id": "foreign"},
+        "version": {"version": 2}, "expired": {"expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)},
+        "tombstoned": {"state": MemoryState.TOMBSTONED}}
+    candidate = memory_record("changed payload") if damage == "payload" else replace(original, **changes.get(damage, {}))
+    memory = SelectedMemory(*(() if damage == "missing" else (candidate,)))
+    owner = loader(memory=memory, memory_namespace="memory", shared_epoch=Epoch(),
+        memory_selection=decode_guarded_chat_source_inputs(source_inputs(original))[1])
+    with pytest.raises((SealedContextBoundaryError, SealedContextIntegrityError)):
+        await owner.read_current(tenant_id=TENANT, actor_id=ACTOR, context_id=CONTEXT)
+
+
+@pytest.mark.parametrize("damage", ["unknown", "extra", "context-type", "context-empty", "duplicate", "bool-version", "digest", "oversized"])
+def test_closed_source_inputs_deny_ambiguous_or_undeclared_selectors(damage):
+    value = source_inputs(memory_record())
+    if damage == "unknown": value["schema"] = "other"
+    elif damage == "extra": value["source_snapshot"] = []
+    elif damage == "context-type": value["request_context"] = {"text": "untrusted"}
+    elif damage == "context-empty": value["request_context"] = ""
+    elif damage == "duplicate": value["memory"] *= 2
+    elif damage == "bool-version": value["memory"][0]["version"] = True
+    elif damage == "digest": value["memory"][0]["payload_digest"] = "A" * 64
+    else: value["memory"] *= 9
+    with pytest.raises(SealedContextBoundaryError):
+        decode_guarded_chat_source_inputs(value)
+    assert decode_guarded_chat_source_inputs(None) == (None, ())

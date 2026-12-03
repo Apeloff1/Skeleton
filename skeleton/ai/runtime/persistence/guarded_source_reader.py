@@ -12,12 +12,15 @@ from dataclasses import fields, replace
 from datetime import datetime
 from typing import Any
 
-from skeleton.ai.runtime.inference.canonical_owner_source_loader import CanonicalOwnerSourceCollectionLoader
+from skeleton.ai.runtime.inference.canonical_owner_source_loader import (
+    CanonicalOwnerSourceCollectionLoader, decode_guarded_chat_source_inputs,
+)
 from skeleton.ai.runtime.inference.canonical_source_custody import CanonicalSegmentSourceAuthority
 from skeleton.context.sealed_sandwich import SealedContextBoundaryError, SealedContextIntegrityError
 from skeleton.contracts.conversation import ConversationMessage, ConversationThread
 from skeleton.contracts.conversation import ConversationAuthorType
-from skeleton.context.instruction_policy import InstructionPolicy
+from skeleton.context.instruction_policy import CHAT_EVIDENCE_POLICY, InstructionPolicy
+from skeleton.context.sources.artifact import artifact_segment
 from skeleton.persistence.memory_repository import MongoMemoryRepository
 from skeleton.persistence.mongo_source_epoch import MongoCanonicalSourceEpoch
 from skeleton.persistence.source_writer_custody import MongoSourceCustodyVerifier, SourceDeploymentBinding
@@ -146,25 +149,45 @@ class _BoundSignedSources:
             projection = await self.factory.verifier.read_current_context(**scope, epoch=epoch, turn_id=first[3])
             if projection["command"] != first[2]:
                 raise SealedContextIntegrityError("application and engine command differ")
+            request_context, memory_selection = decode_guarded_chat_source_inputs(projection["source_inputs"])
             view = _SignedProjection(projection)
             loader = CanonicalOwnerSourceCollectionLoader(
                 conversation=view, **scope, thread_id=view.thread.thread_id,
                 memory=self.factory.memory, memory_namespace=self.factory.memory_namespace,
                 shared_epoch=self.factory.epoch,
+                memory_selection=memory_selection,
             )
             current = await loader.read_current(**scope)
+            if request_context is not None:
+                turns = tuple(message for message in view.messages if message.message_id == first[3]
+                              and message.author_type is ConversationAuthorType.USER)
+                if len(turns) != 1:
+                    raise SealedContextBoundaryError("canonical context user turn missing")
+                context_segment = artifact_segment(
+                    artifact_id="chat-context:" + turns[0].message_id, content=request_context,
+                    tenant_id=tenant_id, purpose="model-inference", created_at=turns[0].created_at,
+                    data_class=view.thread.data_class, retention_class="ephemeral-chat-context",
+                    priority=600, relevance=0.8,
+                )
+                current = replace(current, segments=current.segments + (context_segment,))
+            active_policies = ()
             if self.factory.instruction_policies:
+                active_policies = tuple(policy for policy in self.factory.instruction_policies
+                    if policy.policy_id != CHAT_EVIDENCE_POLICY.policy_id or (
+                        policy == CHAT_EVIDENCE_POLICY and memory_selection))
                 policies = tuple(policy.to_segment(
                     tenant_id=tenant_id, purpose="model-inference",
                     created_at=view.thread.created_at, mandatory=True,
-                ) for policy in self.factory.instruction_policies)
-                # Independent operator policies add actual content and stable
-                # policy identities, never hashes copied from the handoff.
+                ) for policy in active_policies)
+                current = replace(current, segments=current.segments + policies)
+            if request_context is not None or active_policies:
+                # Actual retained context bytes and operator policy identities
+                # contribute to the version, never handoff-supplied hashes.
                 from hashlib import sha256
                 import json
-                version_material = json.dumps([current.version, [policy.identity for policy in self.factory.instruction_policies]], separators=(",", ":")).encode()
-                current = replace(current, segments=current.segments + policies,
-                                  version=int.from_bytes(sha256(version_material).digest()[:16], "big") or 1)
+                version_material = json.dumps([current.version, request_context,
+                    [policy.identity for policy in active_policies]], separators=(",", ":"), ensure_ascii=True).encode()
+                current = replace(current, version=int.from_bytes(sha256(version_material).digest()[:16], "big") or 1)
             # Fresh remote custody, rather than a second read of the detached
             # projection, closes edits/deletion during actual memory/source I/O.
             confirmed = await self.factory.verifier.read_current_context(**scope, epoch=epoch, turn_id=first[3], thread_id=view.thread.thread_id)

@@ -77,9 +77,15 @@ def test_projection_refuses_missing_extra_and_malformed_contract_fields(target, 
         _SignedProjection(payload)
 
 
-def chat_command(thread_id: str, message_id: str):
+def chat_command(thread_id: str, message_id: str, *, context=None):
     operation_id = str(uuid5(NAMESPACE_URL, 'skeleton-ai-chat:' + thread_id + ':' + message_id))
     execution_id = str(uuid5(NAMESPACE_URL, 'skeleton-ai-chat-execution:' + operation_id))
+    if context is not None:
+        from core.engine_client import command_from_context
+        return command_from_context(context=context, actor_id=ACTOR, capability='assistant.chat',
+            idempotency_key='canonical-reader-turn', instructions='Fixture independently pinned policy.',
+            prompt=canonical_records()[1].content, verification_profile='assistant_proposal',
+            context_seed_refs=('conversation:' + thread_id, 'conversation-message:' + message_id))
     operation, original = _bundle(execution_id=execution_id)
     operation = replace(operation, operation_id=operation_id, idempotency_key='canonical-reader-turn')
     handoff = replace(original.compiled_context, operation_id=operation_id,
@@ -106,10 +112,46 @@ async def signed_reader(real_sources, tmp_path, request):
     epoch._migration_authorizer = fixture_only_migration
     await epoch.provision_migration_epoch(tenant_id=TENANT, actor_id=ACTOR)
     thread, message = canonical_records()
-    command = chat_command(thread.thread_id, message.message_id)
+    config = getattr(request, 'param', 'started')
+    source_binding, policies, context = None, (), None
+    if type(config) is dict:
+        from skeleton.context.compiler import ContextCompiler
+        from skeleton.context.instruction_policy import CHAT_EVIDENCE_POLICY, InstructionPolicy
+        from skeleton.context.sources import artifact_segment, conversation_message_segment, memory_record_segment
+        from skeleton.contracts.context import ContextBudget
+        from core.chat_sessions import prepare_metadata
+        selected = await application.memory.commit(MemoryWriteProposal(
+            proposal_id=str(uuid4()), tenant_id=TENANT, namespace='project', subject_id=ACTOR,
+            kind=MemoryKind.SEMANTIC, idempotency_key='selected-reader-memory',
+            proposed_at=datetime.now(timezone.utc), content='Actual selected canonical evidence.'))
+        request_context = 'Persisted original context: 雪 and Ångström.'
+        message = replace(message, attachment_refs=('chat-request-sha256:' + 'd' * 64,
+            'chat-prepared-execution:v1', 'ephemeral-context-sha256:' + sha256(request_context.encode()).hexdigest()))
+        primary = InstructionPolicy(policy_id='fixture.reader', version='1',
+            instructions='Fixture independently pinned policy.')
+        policies = (primary, CHAT_EVIDENCE_POLICY)
+        segments = tuple(policy.to_segment(tenant_id=TENANT, purpose='model-inference',
+            created_at=message.created_at, mandatory=True) for policy in policies)
+        segments += (conversation_message_segment(thread, message, purpose='model-inference'),
+            memory_record_segment(selected, tenant_id=TENANT, purpose='model-inference'),
+            artifact_segment(artifact_id='chat-context:' + message.message_id, content=request_context,
+                tenant_id=TENANT, purpose='model-inference', created_at=message.created_at,
+                data_class=thread.data_class, retention_class='ephemeral-chat-context', priority=600, relevance=0.8))
+        operation_id = str(uuid5(NAMESPACE_URL, 'skeleton-ai-chat:' + thread.thread_id + ':' + message.message_id))
+        execution_id = str(uuid5(NAMESPACE_URL, 'skeleton-ai-chat-execution:' + operation_id))
+        context = ContextCompiler().compile(operation_id=operation_id, execution_id=execution_id,
+            turn_id=message.message_id, tenant_id=TENANT, purpose='model-inference',
+            budget=ContextBudget(16000, 1024, 0, 1024, 256, 4000, 4000, 4000),
+            segments=segments, compiled_at=message.created_at)
+        if config.get('bound', True):
+            source_binding = {'schema': 'skeleton.guarded-chat-source-inputs.v1',
+                'request_context': request_context, 'memory': [{'namespace': selected.namespace,
+                'memory_id': selected.memory_id, 'version': selected.version,
+                'payload_digest': selected.payload_digest}]}
+    command = chat_command(thread.thread_id, message.message_id, context=context)
     service = guarded_service(tmp_path)
     service.submit(command, verified_service_principal='codedock-backend', defer_start=True)
-    if getattr(request, 'param', 'started') == 'started':
+    if config != 'held':
         service.start_execution(command.execution_request.execution_id,
             verified_service_principal='codedock-backend', actor_id=ACTOR, tenant_id=TENANT,
             submission_digest=command.submission_digest)
@@ -118,17 +160,24 @@ async def signed_reader(real_sources, tmp_path, request):
     from core.conversations import _thread_doc, _message_doc
     raw_command = command.as_dict()
     encoded = json.dumps(raw_command, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+    private_metadata = {}
+    if type(config) is dict:
+        private_metadata['_chat_execution'] = prepare_metadata(command, request_digest='d' * 64,
+            dependencies={'memory': [{'namespace': selected.namespace, 'memory_id': selected.memory_id,
+                'version': selected.version, 'payload_digest': selected.payload_digest}],
+                **({'guarded_source_inputs': source_binding} if source_binding is not None else {})})
     async with epoch.writer(tenant_id=TENANT, actor_id=ACTOR):
         await application.conversation.threads.insert_one(_thread_doc(thread))
         await application.conversation.messages.insert_one({**_message_doc(message), '_commit_state': 'committed',
-            '_chat_engine_command': raw_command, '_chat_engine_command_digest': sha256(encoded).hexdigest()})
+            '_chat_engine_command': raw_command, '_chat_engine_command_digest': sha256(encoded).hexdigest(),
+            **private_metadata})
     key = Ed25519PrivateKey.generate()
     worker = make_custodian(key=key, context=application.read_current_context)
     await worker.start()
     verifier = MongoSourceCustodyVerifier(epoch._database, binding=binding,
         public_key=key.public_key(), authority_id=worker.authority_id)
     factory = SignedExecutionSourceFactory(service=service, binding=binding, verifier=verifier,
-        epoch=epoch, memory=application.memory, memory_namespace='assistant')
+        epoch=epoch, memory=application.memory, memory_namespace='assistant', instruction_policies=policies)
     try:
         yield factory, command, application, epoch, verifier, worker
     finally:
@@ -195,7 +244,7 @@ async def test_durable_execution_scope_denial_precedes_remote_source_read(signed
 
 
 @pytest.mark.asyncio
-async def test_actual_memory_commit_changes_source_snapshot_and_epoch_version(signed_reader):
+async def test_unselected_actual_memory_commit_preserves_candidates_and_changes_epoch_version(signed_reader):
     factory, command, application, epoch, _, _ = signed_reader
     first = await inspect(factory, command)
     proposal = MemoryWriteProposal(proposal_id=str(uuid4()), tenant_id=TENANT, namespace='assistant',
@@ -203,10 +252,82 @@ async def test_actual_memory_commit_changes_source_snapshot_and_epoch_version(si
         proposed_at=datetime.now(timezone.utc), content='Remember this independently governed fact.')
     memory = await application.memory.commit(proposal)
     second = await inspect(factory, command)
-    assert first.source_snapshot != second.source_snapshot and first.version != second.version
-    assert len(second.source_snapshot) == 2
-    assert any(digest == sha256(memory.content.encode()).hexdigest() for _, digest in second.source_snapshot)
+    assert first.source_snapshot == second.source_snapshot and first.version != second.version
+    assert len(second.source_snapshot) == 1
+    assert all(digest != sha256(memory.content.encode()).hexdigest() for _, digest in second.source_snapshot)
     assert await epoch.read_epoch(tenant_id=TENANT, actor_id=ACTOR, context_id=command.compiled_context.context_id) == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('signed_reader', [{'bound': True}], indirect=True)
+async def test_real_selected_namespace_memory_and_persisted_context_match_actual_compiler(signed_reader, monkeypatch):
+    factory, command, application, _, _, _ = signed_reader
+    async def never_scan(**scope):
+        pytest.fail('current selection must never enumerate subject memories')
+    monkeypatch.setattr(application.memory, 'list_subject_for_context', never_scan)
+    current = await inspect(factory, command)
+    assert current.source_snapshot == command.compiled_context.source_snapshot
+    assert len(current.source_snapshot) == 5  # Conversation, two policies, selected memory, retained context.
+    proposal = MemoryWriteProposal(proposal_id=str(uuid4()), tenant_id=TENANT, namespace='project',
+        subject_id=ACTOR, kind=MemoryKind.SEMANTIC, idempotency_key='unselected-same-namespace',
+        proposed_at=datetime.now(timezone.utc), content='An unrelated durable memory must stay outside this request.')
+    await application.memory.commit(proposal)
+    later = await inspect(factory, command)
+    assert later.source_snapshot == current.source_snapshot and later.version != current.version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('signed_reader', [{'bound': False}], indirect=True)
+async def test_missing_legacy_binding_never_reconstructs_optional_content_from_handoff(signed_reader):
+    from skeleton.ai.runtime.inference.engine_submission_snapshot import EngineSubmissionCompiledInputLoader
+    factory, command, _, _, _, _ = signed_reader
+    current = await inspect(factory, command)
+    assert len(current.source_snapshot) == 2  # Primary policy plus canonical conversation only.
+    bridge = EngineSubmissionCompiledInputLoader(service=factory.service,
+        execution_id=command.execution_request.execution_id, native_request_digest='a' * 64,
+        source_authority=factory.bind_execution(command.execution_request.execution_id))
+    with pytest.raises(SealedContextIntegrityError, match='custody'):
+        await bridge.read(tenant_id=TENANT, context_id=command.compiled_context.context_id, request_digest='a' * 64)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('signed_reader', [{'bound': True}], indirect=True)
+async def test_changed_signed_source_input_confirmation_denies_original_candidate_read(signed_reader, monkeypatch):
+    factory, command, _, _, verifier, _ = signed_reader
+    actual, calls = verifier.read_current_context, 0
+    async def changed(**scope):
+        nonlocal calls
+        projection = await actual(**scope)
+        calls += 1
+        if calls == 2:
+            projection = copy.deepcopy(projection)
+            projection['source_inputs']['request_context'] = 'different canonical plaintext fixture'
+        return projection
+    monkeypatch.setattr(verifier, 'read_current_context', changed)
+    with pytest.raises(SealedContextBoundaryError) as denied:
+        await inspect(factory, command)
+    assert isinstance(denied.value.__cause__, SealedContextIntegrityError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('signed_reader', [{'bound': True}], indirect=True)
+@pytest.mark.parametrize('damage', ['version', 'actor'])
+async def test_actual_selected_memory_revision_or_actor_change_denies_signed_source(signed_reader, damage):
+    factory, command, application, epoch, _, _ = signed_reader
+    metadata = await application.conversation.chat_execution(THREAD, MESSAGE, tenant_id=TENANT, owner_id=ACTOR)
+    pin = metadata['dependencies']['guarded_source_inputs']['memory'][0]
+    if damage == 'version':
+        await application.memory.commit(MemoryWriteProposal(proposal_id=str(uuid4()), tenant_id=TENANT,
+            namespace=pin['namespace'], subject_id=ACTOR, kind=MemoryKind.SEMANTIC,
+            idempotency_key='change-selected-reader-memory', proposed_at=datetime.now(timezone.utc),
+            target_memory_id=pin['memory_id'], expected_version=pin['version'], content='A revised authoritative fact.'))
+    else:
+        # Deliberate isolated-database corruption exercises the actual Mongo
+        # decoder and scope check; it is not an application mutation API.
+        async with epoch.writer(tenant_id=TENANT, actor_id=ACTOR):
+            await application.memory.records.update_one({'memory_id': pin['memory_id']}, {'$set': {'subject_id': 'foreign-actor'}})
+    with pytest.raises(SealedContextBoundaryError):
+        await inspect(factory, command)
 
 
 @pytest.mark.asyncio

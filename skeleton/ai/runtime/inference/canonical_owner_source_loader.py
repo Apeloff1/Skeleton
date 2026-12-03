@@ -3,7 +3,9 @@
 The bound conversation ID is supplied by trusted application dispatch, NOT
 the provider request. It is never inferred from a compiled handoff. This
 loader reads the existing MongoConversationAuthority's current active lineage
-and, when enabled, MongoMemoryRepository's active subject records. No archive,
+and MongoMemoryRepository's actual records. Protected dispatch binds an exact
+persisted memory selection; the general loader can also enumerate an explicitly
+configured subject inventory. No archive,
 provider transcript, supplied source_snapshot or model output is an authority.
 
 Mixed-owner mode REQUIRES an independent monotonic epoch fence maintained by
@@ -30,6 +32,46 @@ from .canonical_source_custody import CurrentSourceCollection
 
 _MAX_ITEMS = 2000
 _MAX_BYTES = 16 * 1024 * 1024
+
+
+def decode_guarded_chat_source_inputs(value: object) -> tuple[str | None, tuple[tuple[str, str, int, str], ...]]:
+    """Validate data retained on the canonical USER row, never a handoff.
+
+    Missing legacy data grants no optional inventory. The tuple result is
+    detached from the signed wire object before any awaited owner reads.
+    """
+    if value is None:
+        return None, ()
+    if (type(value) is not dict or set(value) != {"schema", "request_context", "memory"}
+            or value["schema"] != "skeleton.guarded-chat-source-inputs.v1"):
+        raise SealedContextBoundaryError("canonical request source input schema invalid")
+    context = value["request_context"]
+    if context is not None:
+        if type(context) is not str or not context or len(context) > 100_000:
+            raise SealedContextBoundaryError("canonical request context invalid")
+        try:
+            context.encode("utf-8", "strict")
+        except UnicodeError:
+            raise SealedContextBoundaryError("canonical request context Unicode invalid") from None
+    pins = value["memory"]
+    if type(pins) is not list or len(pins) > 8:
+        raise SealedContextBoundaryError("canonical memory selection exceeds bounds")
+    result, seen = [], set()
+    for pin in pins:
+        if type(pin) is not dict or set(pin) != {"namespace", "memory_id", "version", "payload_digest"}:
+            raise SealedContextBoundaryError("canonical memory selection schema invalid")
+        namespace, memory_id, version, digest = (pin[name] for name in
+            ("namespace", "memory_id", "version", "payload_digest"))
+        if (any(type(item) is not str or not item or item != item.strip() or len(item) > 256
+                for item in (namespace, memory_id))
+                or type(version) is not int or version < 1
+                or type(digest) is not str or len(digest) != 64
+                or any(char not in "0123456789abcdef" for char in digest)
+                or (namespace, memory_id) in seen):
+            raise SealedContextBoundaryError("canonical memory selection identity invalid")
+        seen.add((namespace, memory_id))
+        result.append((namespace, memory_id, version, digest))
+    return context, tuple(result)
 
 
 class SharedSourceEpoch(Protocol):
@@ -75,6 +117,7 @@ class CanonicalOwnerSourceCollectionLoader:
         context_id: str, thread_id: str, purpose: str = "model-inference",
         memory: Any | None = None, memory_namespace: str | None = None,
         shared_epoch: SharedSourceEpoch | None = None,
+        memory_selection: tuple[tuple[str, str, int, str], ...] | None = None,
     ) -> None:
         for value in (tenant_id, actor_id, context_id, thread_id, purpose):
             if (not isinstance(value, str) or not value or value != value.strip()
@@ -90,13 +133,31 @@ class CanonicalOwnerSourceCollectionLoader:
                 raise SealedContextBoundaryError(
                     "memory owner requires namespace and shared writer epoch"
                 )
+            if memory_selection is not None:
+                if type(memory_selection) is not tuple:
+                    raise SealedContextBoundaryError("canonical memory selectors must be immutable")
+                # Reuse the closed wire validator, including duplicate/bounds
+                # checks, without deriving a selector from compiled hashes.
+                try:
+                    checked = decode_guarded_chat_source_inputs({
+                        "schema": "skeleton.guarded-chat-source-inputs.v1", "request_context": None,
+                        "memory": [dict(zip(("namespace", "memory_id", "version", "payload_digest"), pin))
+                                   for pin in memory_selection if type(pin) is tuple and len(pin) == 4],
+                    })[1]
+                except (TypeError, ValueError):
+                    raise SealedContextBoundaryError("canonical memory selectors invalid") from None
+                if checked != memory_selection or not callable(getattr(memory, "get", None)):
+                    raise SealedContextBoundaryError("canonical selected memory owner required")
         elif memory_namespace is not None:
             raise SealedContextBoundaryError("memory namespace requires a canonical memory owner")
+        elif memory_selection is not None:
+            raise SealedContextBoundaryError("memory selection requires a canonical memory owner")
         if shared_epoch is not None and not callable(getattr(shared_epoch, "read_epoch", None)):
             raise SealedContextBoundaryError("canonical writer epoch reader required")
         self._conversation = conversation
         self._memory = memory
         self._memory_namespace = memory_namespace
+        self._memory_selection = memory_selection
         self._epoch = shared_epoch
         self._tenant_id = tenant_id
         self._actor_id = actor_id
@@ -140,7 +201,14 @@ class CanonicalOwnerSourceCollectionLoader:
         revisions: list[tuple[str, int]] = []
         if self._memory is not None:
             bounded_reader = getattr(self._memory, "list_subject_for_context", None)
-            if callable(bounded_reader):
+            if self._memory_selection is not None:
+                selected_records = []
+                for namespace, memory_id, _version, _digest in self._memory_selection:
+                    selected_records.append(await self._memory.get(
+                        memory_id, tenant_id=self._tenant_id, namespace=namespace,
+                    ))
+                records = tuple(selected_records)
+            elif callable(bounded_reader):
                 records = await bounded_reader(
                     tenant_id=self._tenant_id, namespace=self._memory_namespace,
                     subject_id=self._actor_id, limit=_MAX_ITEMS - len(segments),
@@ -152,12 +220,16 @@ class CanonicalOwnerSourceCollectionLoader:
                 )
             if not isinstance(records, tuple) or len(records) + len(segments) > _MAX_ITEMS:
                 raise SealedContextLimitError("canonical memory inventory incomplete or unbounded")
-            for record in records:
+            for index, record in enumerate(records):
                 if (record.tenant_id != self._tenant_id
-                        or record.namespace != self._memory_namespace
+                        or (self._memory_selection is None and record.namespace != self._memory_namespace)
                         or record.subject_id != self._actor_id
                         or type(record.version) is not int or record.version < 1):
                     raise SealedContextBoundaryError("canonical memory scope or revision invalid")
+                if self._memory_selection is not None and self._memory_selection[index] != (
+                    record.namespace, record.memory_id, record.version, record.payload_digest,
+                ):
+                    raise SealedContextIntegrityError("selected canonical memory revision changed")
                 revisions.append((record.memory_id, record.version))
                 segments.append(memory_record_segment(
                     record, tenant_id=self._tenant_id, purpose=self._purpose,
@@ -219,4 +291,4 @@ class CanonicalOwnerSourceCollectionLoader:
         )
 
 
-__all__ = ["CanonicalOwnerSourceCollectionLoader", "SharedSourceEpoch"]
+__all__ = ["CanonicalOwnerSourceCollectionLoader", "SharedSourceEpoch", "decode_guarded_chat_source_inputs"]
