@@ -7,6 +7,7 @@ migration authority must establish that before any source epoch is initialized.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -36,6 +37,7 @@ _HEX = re.compile(r"^[0-9a-f]{64}$")
 _DOMAIN = b"skeleton.source-writer-custody.v2\0"
 _MAX_BYTES = 16384
 _TTL = 10
+_MEMORY_BYTES = 1024 * 1024 - 16384
 
 
 class SourceCustodyError(MongoSourceEpochError):
@@ -55,6 +57,84 @@ def _canonical(value: object, *, limit: int = _MAX_BYTES) -> bytes:
 def _scope(tenant_id: object, actor_id: object, context_id: object) -> None:
     MongoCanonicalSourceEpoch._key(tenant_id, actor_id)
     MongoCanonicalSourceEpoch._key(tenant_id, context_id)
+
+
+def reviewed_memory_request(value: object) -> dict:
+    """Closed exact-byte write intent; never accepts caller proposal authority."""
+    fields = {"schema", "execution_id", "operation_id", "turn_id", "command_sha256",
+              "native_request_sha256", "output", "output_sha256", "intent", "intent_sha256",
+              "delivery_authorization"}
+    if (type(value) is not dict or set(value) != fields
+            or value.get("schema") != "skeleton.reviewed-memory-request.v2"
+            or any(type(value.get(key)) is not str or not value[key] or len(value[key]) > 512
+                   for key in ("execution_id", "operation_id", "turn_id"))
+            or any(not _digest_field(value.get(key)) for key in (
+                "command_sha256", "native_request_sha256", "output_sha256", "intent_sha256"))
+            or type(value.get("output")) is not str or not value["output"].strip()
+            or len(value["output"]) > 100000 or type(value.get("intent")) is not dict
+            or sha256(value["output"].encode("utf-8")).hexdigest() != value["output_sha256"]
+            or sha256(_canonical(value["intent"], limit=_MEMORY_BYTES)).hexdigest() != value["intent_sha256"]):
+        raise SourceCustodyError("exact reviewed memory request invalid")
+    DeliveryAuthorizationReceipt.from_wire(value["delivery_authorization"])
+    # Detach mutable caller data before the first await.
+    return json.loads(_canonical(value, limit=_MEMORY_BYTES))
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewedMemoryWritebackReceipt:
+    tenant_id: str
+    actor_id: str
+    context_id: str
+    execution_id: str
+    challenge_nonce: str
+    source_epoch_before: int
+    source_epoch_after: int
+    binding_sha256: str
+    request_sha256: str
+    output_sha256: str
+    intent_sha256: str
+    delivery_authorization_sha256: str
+    memory_id: str
+    memory_version: int
+
+    def to_wire(self) -> dict:
+        return {"schema": "skeleton.reviewed-memory-receipt.v2", **{
+            name: getattr(self, name) for name in self.__dataclass_fields__}}
+
+    @classmethod
+    def from_wire(cls, value: object):
+        if (type(value) is not dict or set(value) != {"schema", *cls.__dataclass_fields__}
+                or value.get("schema") != "skeleton.reviewed-memory-receipt.v2"):
+            raise SourceCustodyError("reviewed memory receipt schema invalid")
+        _scope(value["tenant_id"], value["actor_id"], value["context_id"])
+        if (any(not _digest_field(value[key]) for key in (
+                    "challenge_nonce", "binding_sha256", "request_sha256", "output_sha256",
+                    "intent_sha256", "delivery_authorization_sha256"))
+                or any(type(value[key]) is not str or not value[key] or len(value[key]) > 512
+                       for key in ("execution_id", "memory_id"))
+                or type(value["source_epoch_before"]) is not int
+                or not 2 <= value["source_epoch_before"] < (1 << 63) - 2
+                or value["source_epoch_before"] % 2
+                or type(value["source_epoch_after"]) is not int
+                or value["source_epoch_after"] != value["source_epoch_before"] + 2
+                or type(value["memory_version"]) is not int or value["memory_version"] < 1):
+            raise SourceCustodyError("reviewed memory receipt binding invalid")
+        return cls(**{key: value[key] for key in cls.__dataclass_fields__})
+
+
+def _validate_memory_receipt(value: object, *, request: dict, scope: dict,
+                             nonce: str, binding: SourceDeploymentBinding):
+    receipt = ReviewedMemoryWritebackReceipt.from_wire(value)
+    authorization = DeliveryAuthorizationReceipt.from_wire(request["delivery_authorization"])
+    if ((receipt.tenant_id, receipt.actor_id, receipt.context_id, receipt.execution_id,
+            receipt.challenge_nonce, receipt.source_epoch_before, receipt.binding_sha256,
+            receipt.output_sha256, receipt.intent_sha256, receipt.delivery_authorization_sha256,
+            receipt.request_sha256) != (scope["tenant_id"], scope["actor_id"], scope["context_id"],
+            request["execution_id"], nonce, scope["epoch"], binding.digest, request["output_sha256"],
+            request["intent_sha256"], authorization.authorization_sha256,
+            sha256(_canonical(request, limit=_MEMORY_BYTES)).hexdigest())):
+        raise SourceCustodyError("signed memory transition differs from reviewed intent")
+    return receipt
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,7 +293,8 @@ class MongoSourceWriterCustodian:
     def __init__(self, database: Any, *, binding: SourceDeploymentBinding,
                  private_key: Ed25519PrivateKey, authority_id: str,
                  epoch: MongoCanonicalSourceEpoch, inventory_reader: Callable[[], str],
-                 context_reader: Callable | None = None) -> None:
+                 context_reader: Callable | None = None,
+                 memory_writer: Callable | None = None) -> None:
         if (type(binding) is not SourceDeploymentBinding or not isinstance(private_key, Ed25519PrivateKey)
                 or type(authority_id) is not str or not _ID.fullmatch(authority_id)
                 or type(epoch) is not MongoCanonicalSourceEpoch or epoch.source_binding != binding
@@ -222,6 +303,9 @@ class MongoSourceWriterCustodian:
         self.database, self.binding, self.epoch = database, binding, epoch
         self._key, self.authority_id, self._inventory = private_key, authority_id, inventory_reader
         self._context_reader = context_reader
+        if memory_writer is not None and not callable(memory_writer):
+            raise SourceCustodyError("known reviewed memory writer required")
+        self._memory_writer = memory_writer
         self.sessions = _collection(database, "canonical_source_writer_sessions")
         self.challenges = _collection(database, "canonical_source_custody_challenges")
         self.responses = _collection(database, "canonical_source_custody_responses")
@@ -284,7 +368,7 @@ class MongoSourceWriterCustodian:
         async with asyncio.timeout(6):
             rows = await self.challenges.find({"authority_id": self.authority_id, "session_id": self.session_id,
                 "binding_sha256": self.binding.digest, "state": "queued", "expires_at": {"$gte": now},
-                "$expr": {"$lte": [{"$bsonSize": "$$ROOT"}, 8192]}}).sort("issued_at", 1).limit(8).to_list(length=8)
+                "$expr": {"$lte": [{"$bsonSize": "$$ROOT"}, 1024 * 1024]}}).sort("issued_at", 1).limit(8).to_list(length=8)
         count = 0
         async with asyncio.timeout(6):
             for row in rows:
@@ -301,6 +385,8 @@ class MongoSourceWriterCustodian:
             raise SourceCustodyError("source challenge expiry required")
         row = {key: value for key, value in row.items() if key != "purge_at"}
         fields = {"_id", "schema", "authority_id", "session_id", "binding_sha256", "nonce", "tenant_id", "actor_id", "context_id", "epoch", "issued_at", "expires_at", "state", "operation", "thread_id", "turn_id", "delivery_request"}
+        if row.get("operation") == "memory_commit":
+            fields.add("memory_request")
         if (type(row) is not dict or set(row) != fields or row["schema"] != "skeleton.source-custody-challenge.v2"
                 or row["authority_id"] != self.authority_id or row["session_id"] != self.session_id
                 or row["binding_sha256"] != self.binding.digest or row["state"] != "queued"
@@ -311,9 +397,9 @@ class MongoSourceWriterCustodian:
                 or row["expires_at"] - row["issued_at"] != _TTL):
             raise SourceCustodyError("source custody challenge invalid")
         _scope(row["tenant_id"], row["actor_id"], row["context_id"])
-        if row["operation"] not in ("attest", "context", "delivery_authorize"):
+        if row["operation"] not in ("attest", "context", "delivery_authorize", "memory_commit"):
             raise SourceCustodyError("unknown source custody operation")
-        if row["operation"] in ("attest", "delivery_authorize"):
+        if row["operation"] in ("attest", "delivery_authorize", "memory_commit"):
             if row["thread_id"] != "" or row["turn_id"] != "":
                 raise SourceCustodyError("source authorization does not read context")
         elif (not callable(self._context_reader) or type(row["thread_id"]) is not str
@@ -327,6 +413,10 @@ class MongoSourceWriterCustodian:
                 raise SourceCustodyError("exact bounded delivery request required")
         elif row["delivery_request"] is not None:
             raise SourceCustodyError("unexpected source delivery request")
+        if row["operation"] == "memory_commit":
+            if not callable(self._memory_writer):
+                raise SourceCustodyError("reviewed memory backend is unavailable")
+            reviewed_memory_request(row["memory_request"])
         self._inventory_digest()
         await verify_active_source_migration(self.database, self.binding)
         if await verify_authenticated_source_database(self.database, self.binding) != self._principal:
@@ -344,6 +434,7 @@ class MongoSourceWriterCustodian:
                 return
             context = None
             delivery_receipt = None
+            memory_receipt = None
             if row["operation"] == "delivery_authorize":
                 delivery_receipt = (await self.epoch.authorize_delivery(
                     tenant_id=row["tenant_id"], actor_id=row["actor_id"], expected_epoch=row["epoch"],
@@ -352,6 +443,13 @@ class MongoSourceWriterCustodian:
                 context = await self._context_reader(tenant_id=row["tenant_id"], actor_id=row["actor_id"],
                     context_id=row["context_id"], thread_id=row["thread_id"], turn_id=row["turn_id"])
                 _canonical(context, limit=1024 * 1024 - 8192)
+            if row["operation"] == "memory_commit":
+                memory_receipt = await self._memory_writer(tenant_id=row["tenant_id"], actor_id=row["actor_id"],
+                    context_id=row["context_id"], expected_epoch=current, challenge_nonce=row["nonce"],
+                    request=row["memory_request"])
+                transition = _validate_memory_receipt(memory_receipt, request=row["memory_request"],
+                    scope=row, nonce=row["nonce"], binding=self.binding)
+                current = transition.source_epoch_after
             if await self.epoch.read_epoch(tenant_id=row["tenant_id"], actor_id=row["actor_id"], context_id=row["context_id"]) != current:
                 raise SourceCustodyError("source epoch changed during custody response")
             from pymongo import ReturnDocument
@@ -364,6 +462,8 @@ class MongoSourceWriterCustodian:
                        "sequence": sequenced["sequence"], "context": context, "delivery_receipt": delivery_receipt,
                        "inventory_sha256": self._inventory_digest(), "principal_sha256": self._principal,
                        "release_sha256": self.binding.release_sha256, "protocol_version": self.binding.protocol_version}
+            if row["operation"] == "memory_commit":
+                payload["memory_receipt"] = memory_receipt
             signature = self._key.sign(_DOMAIN + _canonical(payload, limit=1024 * 1024)).hex()
             await self.responses.insert_one({"_id": row["_id"], "payload": payload, "signature": signature,
                 "purge_at": datetime.fromtimestamp(row["expires_at"] + 30, timezone.utc)})
@@ -396,6 +496,7 @@ class MongoSourceCustodyVerifier:
         self.responses = _collection(database, "canonical_source_custody_responses", linearizable=True)
         self._slot = asyncio.Lock()
         self._sequences: dict[str, int] = {}
+        self._reviewed_deliveries: OrderedDict[str, tuple] = OrderedDict()
 
     async def verify(self, *, tenant_id: str, actor_id: str, context_id: str, epoch: int) -> None:
         _scope(tenant_id, actor_id, context_id)
@@ -436,7 +537,8 @@ class MongoSourceCustodyVerifier:
 
     async def authorize_delivery(self, *, tenant_id: str, actor_id: str, context_id: str,
         epoch: int, request_sha256: str, output_sha256: str,
-        reviewer_generation_sha256: str) -> DeliveryAuthorizationReceipt:
+        reviewer_generation_sha256: str, execution_id: str | None = None,
+        native_request_sha256: str | None = None) -> DeliveryAuthorizationReceipt:
         """Ask the actual backend writer to authorize exact reviewed output once."""
         _scope(tenant_id, actor_id, context_id)
         request = {"request_sha256": request_sha256, "output_sha256": output_sha256,
@@ -444,6 +546,13 @@ class MongoSourceCustodyVerifier:
         if (type(epoch) is not int or epoch < 2 or epoch % 2
                 or any(not _digest_field(value) for value in request.values())):
             raise SourceCustodyError("source delivery request invalid")
+        if execution_id is not None or native_request_sha256 is not None:
+            identity = dict(execution_id=execution_id, tenant_id=tenant_id, actor_id=actor_id,
+                context_id=context_id, request_digest=native_request_sha256, source_binding_sha256=self.binding.digest)
+            if (type(execution_id) is not str or not execution_id or len(execution_id) > 512
+                    or not _digest_field(native_request_sha256)
+                    or request_sha256 != sha256(b"skeleton.execution-delivery-request.v2\0" + _canonical(identity)).hexdigest()):
+                raise SourceCustodyError("delivery execution identity invalid")
         if self._slot.locked():
             raise SourceCustodyError("source custody verifier capacity occupied")
         async with self._slot:
@@ -452,13 +561,42 @@ class MongoSourceCustodyVerifier:
                     result = await self._verify(tenant_id=tenant_id, actor_id=actor_id,
                         context_id=context_id, epoch=epoch, operation="delivery_authorize",
                         thread_id="", turn_id="", delivery_request=request)
-                return DeliveryAuthorizationReceipt.from_wire(result)
+                receipt = DeliveryAuthorizationReceipt.from_wire(result)
+                if execution_id is not None:
+                    self._reviewed_deliveries[execution_id] = (receipt, context_id, native_request_sha256)
+                    self._reviewed_deliveries.move_to_end(execution_id)
+                    while len(self._reviewed_deliveries) > 128:
+                        self._reviewed_deliveries.popitem(last=False)
+                return receipt
             except SourceCustodyError:
                 raise
             except Exception:
                 # In particular never retry the claimed challenge/CAS after
                 # a transport timeout or ambiguous backend publication.
                 raise SourceCustodyError("source delivery authorization unavailable") from None
+
+    async def commit_reviewed_memory(self, *, tenant_id: str, actor_id: str, context_id: str,
+                                     epoch: int, request: dict) -> ReviewedMemoryWritebackReceipt:
+        _scope(tenant_id, actor_id, context_id)
+        request = reviewed_memory_request(request)
+        authorization = DeliveryAuthorizationReceipt.from_wire(request["delivery_authorization"])
+        if ((authorization.tenant_id, authorization.actor_id, authorization.source_epoch,
+                authorization.binding_sha256, authorization.output_sha256)
+                != (tenant_id, actor_id, epoch, self.binding.digest, request["output_sha256"])):
+            raise SourceCustodyError("reviewed memory authorization scope invalid")
+        if self._slot.locked():
+            raise SourceCustodyError("source custody verifier capacity occupied")
+        async with self._slot:
+            try:
+                async with asyncio.timeout(6):
+                    result = await self._verify(tenant_id=tenant_id, actor_id=actor_id, context_id=context_id,
+                        epoch=epoch, operation="memory_commit", thread_id="", turn_id="",
+                        delivery_request=None, memory_request=request)
+                return ReviewedMemoryWritebackReceipt.from_wire(result)
+            except SourceCustodyError:
+                raise
+            except Exception:
+                raise SourceCustodyError("reviewed memory acknowledgement unavailable; no replay permitted") from None
 
     async def _verify(self, **scope: Any):
         principal = await verify_authenticated_source_database(self.database, self.binding)
@@ -485,7 +623,10 @@ class MongoSourceCustodyVerifier:
         if type(response) is not dict or set(response) != {"_id", "payload", "signature", "purge_at"}:
             raise SourceCustodyError("live source writer response unavailable")
         payload = response["payload"]
-        if (type(payload) is not dict or set(payload) != {"schema", "challenge", "inventory_sha256", "principal_sha256", "release_sha256", "protocol_version", "sequence", "context", "delivery_receipt"}
+        expected_fields = {"schema", "challenge", "inventory_sha256", "principal_sha256", "release_sha256", "protocol_version", "sequence", "context", "delivery_receipt"}
+        if scope["operation"] == "memory_commit":
+            expected_fields.add("memory_receipt")
+        if (type(payload) is not dict or set(payload) != expected_fields
                 or payload["schema"] != "skeleton.source-custody-response.v2"
                 or payload["challenge"] != challenge or int(time.time()) > challenge["expires_at"]
                 or payload["inventory_sha256"] != source_writer_inventory_digest()
@@ -503,16 +644,20 @@ class MongoSourceCustodyVerifier:
                     or receipt.source_epoch != scope["epoch"] or receipt.binding_sha256 != self.binding.digest
                     or any(getattr(receipt, key) != value for key, value in scope["delivery_request"].items())):
                 raise SourceCustodyError("signed delivery authorization binding invalid")
+        if scope["operation"] == "memory_commit":
+            _validate_memory_receipt(payload["memory_receipt"], request=scope["memory_request"],
+                scope=scope, nonce=nonce, binding=self.binding)
         if scope["operation"] == "context":
             context = payload["context"]
-            if (type(context) is not dict or set(context) != {"schema", "thread", "messages", "command", "snapshot"}
+            if (type(context) is not dict or set(context) != {"schema", "thread", "messages", "command", "snapshot", "source_inputs"}
                     or context["schema"] != "skeleton.signed-current-context.v2"
                     or type(context["thread"]) is not dict or context["thread"].get("tenant_id") != scope["tenant_id"]
                     or context["thread"].get("owner_id") != scope["actor_id"]
                     or (scope["thread_id"] and context["thread"].get("thread_id") != scope["thread_id"])
                     or type(context["messages"]) is not list or not 1 <= len(context["messages"]) <= 256
                     or not any(type(m) is dict and m.get("message_id") == scope["turn_id"] for m in context["messages"])
-                    or type(context["command"]) is not dict or type(context["snapshot"]) is not dict):
+                    or type(context["command"]) is not dict or type(context["snapshot"]) is not dict
+                    or context["source_inputs"] is not None and type(context["source_inputs"]) is not dict):
                 raise SourceCustodyError("signed source context projection invalid")
         try:
             self._key.verify(bytes.fromhex(response["signature"]), _DOMAIN + _canonical(payload, limit=1024 * 1024))
@@ -533,4 +678,85 @@ class MongoSourceCustodyVerifier:
         # A process has one current source session; do not retain unbounded old
         # session metadata across operator-authorized restarts.
         self._sequences = {session["session_id"]: payload["sequence"]}
+        if scope["operation"] == "memory_commit":
+            return payload["memory_receipt"]
         return payload["delivery_receipt"] if scope["operation"] == "delivery_authorize" else payload["context"]
+
+
+class DelegatedCanonicalMemoryWriter:
+    """Read-only engine consumer of the backend's exact reviewed write owner."""
+    def __init__(self, *, verifier: MongoSourceCustodyVerifier, service: Any,
+                 epoch: MongoCanonicalSourceEpoch):
+        start = getattr(service, "execution_start_allowed", None)
+        descriptor = getattr(type(service), "execution_start_allowed", None)
+        if (type(verifier) is not MongoSourceCustodyVerifier
+                or type(epoch) is not MongoCanonicalSourceEpoch
+                or verifier.database is not epoch._database or verifier.binding != epoch.source_binding
+                or getattr(service, "require_explicit_start", None) is not True
+                or not callable(descriptor) or getattr(start, "__self__", None) is not service
+                or getattr(start, "__func__", None) is not descriptor
+                or not callable(getattr(getattr(service, "submissions", None), "get_by_execution_id", None))
+                or not callable(getattr(getattr(service, "repository", None), "get", None))):
+            raise SourceCustodyError("known held execution memory delegate required")
+        self.verifier, self.service, self.epoch = verifier, service, epoch
+        self._start = descriptor
+        self._submissions, self._repository = service.submissions, service.repository
+        self._commit = type(verifier).commit_reviewed_memory
+
+    def _owned(self, request):
+        from skeleton.contracts.ai_execution import AIExecutionRequest
+        start = getattr(self.service, "execution_start_allowed", None)
+        if (type(request) is not AIExecutionRequest
+                or getattr(self.service, "require_explicit_start", None) is not True
+                or getattr(start, "__self__", None) is not self.service
+                or getattr(start, "__func__", None) is not self._start
+                or self.service.submissions is not self._submissions or self.service.repository is not self._repository
+                or getattr(self.verifier.commit_reviewed_memory, "__func__", None) is not self._commit):
+            raise SourceCustodyError("memory delegate execution authority changed")
+        stored = self._submissions.get_by_execution_id(request.execution_id)
+        execution = self._repository.get(request.execution_id)
+        if stored is None or execution is None:
+            raise SourceCustodyError("memory delegate durable execution missing")
+        command = stored.command
+        authority = command.delegated_authority
+        intent = command.execution_request.context_policy.get("memory_write_intent")
+        if (self._start(self.service, command) is not True
+                or command.execution_request.as_dict() != request.as_dict()
+                or execution.request.as_dict() != request.as_dict()
+                or execution.terminal or execution.cancellation_requested
+                or "engine:memory" not in authority.scopes or authority.expired()
+                or type(intent) is not dict or intent.get("subject_id") != command.operation.actor_id
+                or intent.get("content_from") != "verified_final_output"):
+            raise SourceCustodyError("memory delegate scope or lifecycle denied")
+        return command, (execution.version, getattr(execution, "checkpoint_version", None), command.command_digest)
+
+    async def finalize(self, request, candidate, payload):
+        from skeleton.intelligence.execution_runtime import ExecutionFinalizationBindings
+        command, before = await asyncio.to_thread(self._owned, request)
+        proof = self.verifier._reviewed_deliveries.pop(request.execution_id, None)
+        if proof is None:
+            raise SourceCustodyError("exact live reviewed output custody required")
+        authorization, context_id, native_digest = proof
+        tenant_id, actor_id = command.operation.tenant_id, command.operation.actor_id
+        if (type(candidate) is not str or not candidate.strip()
+                or (authorization.tenant_id, authorization.actor_id, context_id)
+                != (tenant_id, actor_id, command.compiled_context.context_id)
+                or authorization.output_sha256 != sha256(candidate.encode("utf-8")).hexdigest()):
+            raise SourceCustodyError("final memory bytes differ from reviewed output")
+        intent = dict(command.execution_request.context_policy["memory_write_intent"])
+        wire = reviewed_memory_request({"schema": "skeleton.reviewed-memory-request.v2",
+            "execution_id": request.execution_id, "operation_id": command.operation.operation_id,
+            "turn_id": command.compiled_context.turn_id, "command_sha256": command.command_digest,
+            "native_request_sha256": native_digest, "output": candidate,
+            "output_sha256": authorization.output_sha256, "intent": intent,
+            "intent_sha256": sha256(_canonical(intent, limit=_MEMORY_BYTES)).hexdigest(),
+            "delivery_authorization": authorization.to_wire()})
+        scope = dict(tenant_id=tenant_id, actor_id=actor_id, context_id=context_id)
+        if await self.epoch.read_epoch(**scope) != authorization.source_epoch:
+            raise SourceCustodyError("reviewed memory source epoch changed")
+        receipt = await self.verifier.commit_reviewed_memory(**scope,
+            epoch=authorization.source_epoch, request=wire)
+        _, after = await asyncio.to_thread(self._owned, request)
+        if (before != after or await self.epoch.read_epoch(**scope) != receipt.source_epoch_after):
+            raise SourceCustodyError("memory transition or execution changed before finalization")
+        return ExecutionFinalizationBindings(memory_refs=("memory:" + receipt.memory_id,))

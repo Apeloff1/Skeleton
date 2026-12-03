@@ -263,7 +263,15 @@ class ServerState:
         """Bind the production Mongo memory authority to governance/admission."""
 
         if self.canonical_memory_writer is not None:
+            trusted_stack = getattr(self, "_trusted_guarded_stack", None)
+            if trusted_stack is not None:
+                from skeleton.persistence.source_writer_custody import DelegatedCanonicalMemoryWriter
+                if (type(self.canonical_memory_writer) is not DelegatedCanonicalMemoryWriter
+                        or self.canonical_memory_writer is not trusted_stack.memory_writer):
+                    raise RuntimeError("protected canonical memory delegate changed")
             return self.canonical_memory_writer
+        if getattr(self, "_trusted_guarded_stack", None) is not None:
+            raise RuntimeError("protected memory must be bound with the held execution service")
         if self.engine_execution_admission_runtime is None:
             self.bind_engine_execution_service()
         admission_runtime = self.engine_execution_admission_runtime
@@ -367,6 +375,11 @@ class ServerState:
             raise RuntimeError(
                 "canonical memory authority is required by execution intent"
             )
+        from skeleton.persistence.source_writer_custody import DelegatedCanonicalMemoryWriter
+        if type(writer) is DelegatedCanonicalMemoryWriter:
+            return await writer.finalize(request, candidate, payload)
+        if getattr(self, "_trusted_guarded_stack", None) is not None:
+            raise RuntimeError("protected memory requires the exact backend delegate")
 
         tenant_id = str(context_policy.get("tenant_id") or "").strip()
         subject_id = str(raw_intent.get("subject_id") or "").strip()
@@ -552,8 +565,11 @@ class ServerState:
 
     def is_healthy(self) -> Dict[str, Any]:
         checks = {}
-        memory_configured = _canonical_memory_mongo_configured()
+        from skeleton.persistence.source_writer_custody import DelegatedCanonicalMemoryWriter
+        delegated_memory = type(self.canonical_memory_writer) is DelegatedCanonicalMemoryWriter
+        memory_configured = _canonical_memory_mongo_configured() or getattr(self, "_trusted_guarded_stack", None) is not None
         memory_bound = (
+            delegated_memory or
             self.canonical_memory_repository is not None
             and self.canonical_memory_writer is not None
             and self.canonical_memory_projection_coordinator is not None
@@ -561,6 +577,7 @@ class ServerState:
         checks["canonical_memory"] = {
             "configured": memory_configured,
             "bound": memory_bound,
+            "delegated": delegated_memory,
             "status": (
                 "ready"
                 if memory_bound
@@ -973,6 +990,12 @@ class ServerState:
             if trusted_stack is not None:
                 guarded_local_components = trusted_stack.bind_engine(service)
                 self._engine_local_guard_components = guarded_local_components
+                from skeleton.persistence.source_writer_custody import DelegatedCanonicalMemoryWriter
+                delegated_memory = trusted_stack.memory_writer
+                if (type(delegated_memory) is not DelegatedCanonicalMemoryWriter
+                        or delegated_memory.service is not service):
+                    raise RuntimeError("trusted stack canonical memory delegate mismatch")
+                self.canonical_memory_writer = delegated_memory
             # The actual durable service only exists here: assemble a task-scoped
             # canonical owner reader AFTER its construction and BEFORE model startup.
             # Explicit canonical source wiring requires an installed native guard.

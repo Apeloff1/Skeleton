@@ -477,13 +477,32 @@ class MongoCanonicalSourceEpoch:
             raise MongoSourceEpochError("canonical writer is poisoned")
 
     @asynccontextmanager
-    async def writer(self, *, tenant_id: str, actor_id: str):
+    async def writer(self, *, tenant_id: str, actor_id: str,
+                     expected_epoch: int | None = None,
+                     delivery_authorization: DeliveryAuthorizationReceipt | None = None):
         key = self._key(tenant_id, actor_id)
+        if expected_epoch is not None and (type(expected_epoch) is not int
+                or not 2 <= expected_epoch < (1 << 63) - 2 or expected_epoch % 2):
+            raise MongoSourceEpochError("exact stable writer epoch required")
+        admission = {}
+        if delivery_authorization is not None:
+            if (type(delivery_authorization) is not DeliveryAuthorizationReceipt
+                    or expected_epoch is None or self.source_binding is None):
+                raise MongoSourceEpochError("reviewed writer authorization invalid")
+            receipt = DeliveryAuthorizationReceipt.from_wire(delivery_authorization.to_wire())
+            if ((receipt.tenant_id, receipt.actor_id, receipt.source_epoch, receipt.binding_sha256)
+                    != (tenant_id, actor_id, expected_epoch, self.source_binding.digest)):
+                raise MongoSourceEpochError("reviewed writer authorization scope invalid")
+            # A public receipt digest is not authority. Match the acknowledged
+            # authorization in the same actor-row CAS that acquires the lease.
+            admission["delivery_authorizations." + receipt.request_sha256] = receipt.to_wire()
         task = asyncio.current_task()
         if task is None:
             raise MongoSourceEpochError("canonical source writer task required")
         active = self._active.get()
         if active is not None:
+            if expected_epoch is not None or delivery_authorization is not None:
+                raise MongoSourceEpochError("guarded writer admission cannot be nested")
             if (active.task is not task or active.tenant_id != tenant_id
                     or active.actor_id != actor_id):
                 raise MongoSourceEpochError("canonical writer scope cannot be inherited")
@@ -505,7 +524,8 @@ class MongoCanonicalSourceEpoch:
             acquired = await self._bounded_mutation(self._collection.find_one_and_update(
                 {"_id": key, "tenant_id": tenant_id, "actor_id": actor_id,
                  "phase": "stable", "writer_token": None,
-                 "epoch": {"$gte": 2, "$lt": (1 << 63) - 2}, **self._binding_filter()},
+                 "epoch": expected_epoch if expected_epoch is not None else {"$gte": 2, "$lt": (1 << 63) - 2},
+                 **self._binding_filter(), **admission},
                 {"$inc": {"epoch": 1},
                  "$set": {"phase": "writing", "writer_token": token}},
                 return_document=ReturnDocument.AFTER,

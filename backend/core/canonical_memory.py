@@ -57,6 +57,16 @@ async def ensure_canonical_memory_indexes() -> None:
     await canonical_memory_repository.ensure_indexes()
 
 
+def build_reviewed_memory_writeback(*, conversation, epoch, binding):
+    """Bind guarded delegation to these existing governed writer singletons."""
+    from core.source_writer_custody import ReviewedMemoryWriteback
+    if canonical_memory_writer is None:
+        raise CanonicalMemoryUnavailable("guarded memory requires authenticated engine governance")
+    return ReviewedMemoryWriteback(conversation=conversation,
+        repository=canonical_memory_repository, writer=canonical_memory_writer,
+        epoch=epoch, binding=binding)
+
+
 async def commit_canonical_memory(
     proposal: MemoryWriteProposal,
     *,
@@ -87,6 +97,7 @@ async def commit_canonical_memory(
 __all__ = [
     "CanonicalMemoryUnavailable",
     "build_canonical_memory_authority",
+    "build_reviewed_memory_writeback",
     "canonical_memory_repository",
     "canonical_memory_writer",
     "commit_canonical_memory",

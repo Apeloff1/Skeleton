@@ -771,6 +771,7 @@ class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
             context_id=record.metadata["context_id"], epoch=permit.epoch,
             request_sha256=request_hash, output_sha256=receipt.response_sha256,
             reviewer_generation_sha256=review_hash,
+            execution_id=record.metadata["execution_id"], native_request_sha256=request.digest,
         )
         self._active_execution()
         if (type(authorized) is not DeliveryAuthorizationReceipt
