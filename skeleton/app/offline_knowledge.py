@@ -510,6 +510,9 @@ class OfflineKnowledgeLibrary:
                         actual = indexed.fetchone()
                         if actual is None:
                             raise RuntimeContractError("reference source index is incomplete")
+                        if type(actual[0]) is int and actual[0] > n:
+                            # Ascending ordinals identify a missing passage.
+                            raise RuntimeContractError("reference source index is incomplete")
                         if (type(actual[0]) is not int or actual[0] != n
                                 or type(actual[1]) is not int or actual[1] != start
                                 or type(actual[2]) is not int or actual[2] != end
