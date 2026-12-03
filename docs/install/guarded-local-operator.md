@@ -135,10 +135,11 @@ token are private.
    private token file. Require an actual model-backed conversation completion,
    canonical persistence, replay verification and current full guarded readiness.
 
-The loopback browser/API defaults are frontend `3000`, backend `8001`, engine
-`8010`. Confirm they are available before execution. Mongo, reviewer and Chroma
-are not published on the host. The public frontend bundle must already contain
-these exact API origins.
+The loopback defaults are frontend `3000`, backend `8001` and engine `8010`.
+Confirm they are available before execution. Mongo, reviewer and Chroma are not
+published on the host. The production browser bundle uses the frontend's
+same-origin nginx ingress for application and engine APIs; the separate backend
+and engine loopback ports serve the existing operator and diagnostic clients.
 
 ## Holds, resumption and recovery
 
