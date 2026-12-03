@@ -97,17 +97,19 @@ async def compose(body: ComposeRequest, scope: dict = Depends(require_authentica
     prefix = cag.jeeves_system_prefix()
     retrieved: list[str] = []
     if body.use_rag and body.rag_limit > 0:
+        from services import rag_service
         try:
-            from services.rag_service import RAGService
             def retrieve():
-                rag = RAGService()
+                rag = rag_service.get_rag_service()
                 return rag.get_relevant_context(
                     scope["owner_id"], body.query, pipeline=body.pipeline, limit=body.rag_limit,
                     tenant_id=scope["tenant_id"])
             hits = await asyncio.to_thread(retrieve)
             retrieved = [h["content"] for h in hits]
         except Exception:
-            retrieved = []  # RAG optional; CAG prefix still applies
+            if rag_service._full_guarded_required:
+                raise HTTPException(status_code=503, detail="Semantic retrieval is unavailable") from None
+            retrieved = []
     prompt, meta = cag.compose_prompt(prefix, body.query, retrieved=retrieved)
     return {"prompt": prompt, "meta": meta, "retrieved_count": len(retrieved)}
 
