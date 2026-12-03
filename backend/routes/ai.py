@@ -1000,6 +1000,12 @@ def _chat_engine() -> EngineClient:
     return engine
 
 
+def _guarded_chat_sources_required() -> bool:
+    epoch = getattr(conversation_authority, "canonical_source_epoch", None)
+    return (getattr(conversation_authority, "_source_epoch_required", False) is True
+            or getattr(epoch, "source_binding", None) is not None)
+
+
 def _engine_chat_error(exc: EngineClientError) -> HTTPException:
     """Translate engine failure without leaking provider credentials or payloads."""
     if isinstance(exc, EngineNotFoundError):
@@ -1848,6 +1854,11 @@ async def ai_chat(
         raise HTTPException(status_code=403, detail=str(exc)) from None
 
     tenant_id, owner_id = _chat_identity(user)
+    if request.crawler_context is not None and _guarded_chat_sources_required():
+        raise HTTPException(status_code=422, detail={
+            "code": "chat_captured_context_unavailable",
+            "message": "Captured context is unavailable in this installation; attach an authorized excerpt.",
+        })
     retrying_incomplete_turn = False
     request_digest = _chat_request_digest(request)
     if len(set(request.attachment_refs)) != len(request.attachment_refs):
@@ -4170,7 +4181,7 @@ async def chat_readiness(user=Depends(require_role("viewer"))):
             "attachments": True,
             "explicit_model_selection": True,
             "explicit_memory_context": True,
-            "crawler_context": True,
+            "crawler_context": crawler["available"] and not _guarded_chat_sources_required(),
             "cooperative_review": True,
         },
         "actions": actions,
