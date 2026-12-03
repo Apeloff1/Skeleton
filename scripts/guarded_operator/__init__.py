@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import base64
 import json
 import math
 import os
@@ -65,6 +66,7 @@ def write_new(path, value):
 # interpolation. ACL inspection is independent of chmod/st_uid on Windows.
 _ACL_SCRIPT = r'''
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $p = $env:SKL_OPERATOR_ACL_PATH
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $item = Get-Item -Force -LiteralPath $p
@@ -100,8 +102,12 @@ def private_path(path, *, directory=False, create_acl=False):
         raise OperatorError("regular private operator custody required")
     if os.name == "nt":
         env = {**os.environ, "SKL_OPERATOR_ACL_PATH": str(path), "SKL_OPERATOR_ACL_CREATE": "1" if create_acl else "0"}
-        result = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
-            input=_ACL_SCRIPT.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=30)
+        # Windows PowerShell 5.1 can accept multiline stdin with exit zero
+        # without executing it. Encode only this fixed public script; paths and
+        # all private values remain outside argv in the existing environment.
+        encoded = base64.b64encode(_ACL_SCRIPT.encode("utf-16-le")).decode("ascii")
+        result = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=30)
         if result.returncode or result.stdout.strip() != b"private-current-user":
             raise OperatorError("current-user-only Windows ACL could not be independently established")
     elif info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != (0o700 if directory else 0o600):
