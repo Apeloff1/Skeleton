@@ -709,7 +709,7 @@ class MongoConversationAuthority(RequiredSourceEpochOwner):
 
     def verify_retirement_inventory(self) -> None:
         from skeleton.persistence.mongo_source_epoch import _require_unshadowed_writer
-        client = self.retirement_engine_client
+        client = getattr(self, "retirement_engine_client", None)
         if type(client) is not EngineClient:
             raise ConversationStorageUnavailable("owned retirement engine boundary unavailable")
         for name in ("cancel_and_observe_drain", "request_governance_deletion", "acknowledge_governance_deletion"):
