@@ -252,3 +252,109 @@ def test_initial_replica_config_propagation_retries_readonly_under_fixed_identit
     assert result.replica_set_id == IDENTITY
     assert now[0] == 1
     assert all('"initialize":false' in source for _, source in calls[1:])
+
+
+_AUTH_NODE_HARNESS = r'''
+const vm = require('node:vm');
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const messages = [];
+let status = 0;
+let optionCalls = 0;
+const admin = {
+  auth(username, password) { return input.auth !== false; },
+  runCommand(command) {
+    if (command.getCmdLineOpts === 1) { optionCalls++; return input.options; }
+    if (command.ping === 1) return {ok: input.ping_ok === undefined ? 1 : input.ping_ok};
+    throw new Error('unknown fake command');
+  }
+};
+function Mongo(uri) {
+  if (uri !== 'mongodb://127.0.0.1:27017/?directConnection=true&serverSelectionTimeoutMS=3000') throw new Error('foreign URI');
+  this.getDB = name => { if (name !== 'admin') throw new Error('foreign auth DB'); return admin; };
+}
+const sandbox = {Mongo, print: value => messages.push(value), quit: code => {throw {fixtureQuit: code};},
+  require: name => {
+    if (name !== 'fs') throw new Error('unknown fake module');
+    return {readFileSync: path => {
+      if (!['/run/mongo-secrets/username', '/run/mongo-secrets/password'].includes(path)) throw new Error('foreign secret path');
+      return 'explicit-fake-credential\n';
+    }};
+  }};
+try { vm.runInNewContext(input.source, sandbox, {timeout: 1000}); }
+catch (error) { status = error.fixtureQuit === undefined ? 99 : error.fixtureQuit; }
+process.stdout.write(JSON.stringify({status, messages, optionCalls}));
+'''
+
+
+def _execute_exact_auth_js(options, *, auth=True, ping_ok=1):
+    """Run the actual mongosh source in Node against explicit fake commands."""
+    import shutil
+    import subprocess
+    from scripts.guarded_operator.mongo import _AUTH_SOURCE
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to execute the exact Mongo JavaScript observer fixtures")
+    result = subprocess.run([node, "-e", _AUTH_NODE_HARNESS],
+        input=json.dumps({"source": _AUTH_SOURCE, "options": options, "auth": auth, "ping_ok": ping_ok}).encode(),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, check=True)
+    assert len(result.stdout) <= 4096
+    return json.loads(result.stdout)
+
+
+def _actual_cli_options(replication=None, security=None):
+    return {"ok": 1, "parsed": {"net": {"bindIp": "*"},
+        "replication": {"replSet": "guarded-local"} if replication is None else replication,
+        "security": {"authorization": "enabled", "keyFile": "/run/mongo-secrets/replica-key"} if security is None else security,
+        "storage": {"wiredTiger": {"engineConfig": {"cacheSizeGB": 0.25}}}}}
+
+
+@pytest.mark.parametrize("replication", [
+    {"replSet": "guarded-local"},
+    {"replSetName": "guarded-local"},
+    {"replSet": "guarded-local", "replSetName": "guarded-local"},
+])
+def test_exact_mongo_auth_js_accepts_observed_cli_and_consistent_config_names(replication):
+    observation = _execute_exact_auth_js(_actual_cli_options(replication))
+    assert observation == {"status": 0, "messages": ["SKL_GUARDED_MONGO_AUTH_V2"], "optionCalls": 1}
+
+
+@pytest.mark.parametrize("replication", [
+    {}, [], "guarded-local", {"replSet": "foreign"}, {"replSetName": "foreign"},
+    {"replSet": 1}, {"replSet": True}, {"replSetName": None}, {"replSet": ["guarded-local"]},
+    {"replSet": "guarded-local", "replSetName": "foreign"},
+    {"replSet": "guarded-local", "replSetName": 1},
+    {"replSetName": "guarded-local", "replSet": None},
+    {"replicaSet": "guarded-local"}, {"replSet": "guarded-local", "unexpected": "guarded-local"},
+])
+def test_exact_mongo_auth_js_denies_missing_conflicting_nonstring_or_unknown_names(replication):
+    observation = _execute_exact_auth_js(_actual_cli_options(replication))
+    assert observation["status"] == 1 and observation["messages"] == []
+
+
+@pytest.mark.parametrize("security", [
+    {}, [], "enabled", {"authorization": "disabled", "keyFile": "/run/mongo-secrets/replica-key"},
+    {"authorization": True, "keyFile": "/run/mongo-secrets/replica-key"},
+    {"authorization": "enabled"}, {"authorization": "enabled", "keyFile": "/foreign/replica-key"},
+    {"authorization": "enabled", "keyFile": None},
+])
+def test_exact_mongo_auth_js_requires_enabled_auth_and_exact_role_keyfile(security):
+    observation = _execute_exact_auth_js(_actual_cli_options(security=security))
+    assert observation["status"] == 1 and observation["messages"] == []
+
+
+@pytest.mark.parametrize("case", ["auth", "options", "missing-replication", "missing-security", "ping"])
+def test_exact_mongo_auth_js_never_certifies_unauthenticated_standalone_or_failed_probe(case):
+    options = _actual_cli_options()
+    auth, ping_ok = True, 1
+    if case == "auth":
+        auth = False
+    elif case == "options":
+        options["ok"] = 0
+    elif case == "missing-replication":
+        del options["parsed"]["replication"]
+    elif case == "missing-security":
+        del options["parsed"]["security"]
+    else:
+        ping_ok = 0
+    observation = _execute_exact_auth_js(options, auth=auth, ping_ok=ping_ok)
+    assert observation["status"] == 1 and observation["messages"] == []

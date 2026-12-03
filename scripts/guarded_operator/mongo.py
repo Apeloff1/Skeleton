@@ -56,8 +56,18 @@ try {
   if (!admin.auth(fs.readFileSync("/run/mongo-secrets/username", "utf8").trim(),
                   fs.readFileSync("/run/mongo-secrets/password", "utf8").trim())) throw {code: 18};
   const options = admin.runCommand({getCmdLineOpts: 1});
-  if (options.ok !== 1 || !options.parsed.replication ||
-      options.parsed.replication.replSetName !== "guarded-local") throw {code: 74004};
+  const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (options.ok !== 1 || !record(options.parsed) || !record(options.parsed.replication)) throw {code: 74004};
+  const replication = options.parsed.replication;
+  // Mongo reports --replSet as replSet and configuration-file form as
+  // replSetName. Both are admitted only when every supplied name agrees.
+  const names = Object.keys(replication);
+  if (names.length < 1 || names.length > 2 || names.some(name =>
+      !["replSet", "replSetName"].includes(name) ||
+      typeof replication[name] !== "string" || replication[name] !== "guarded-local")) throw {code: 74004};
+  const security = options.parsed.security;
+  if (!record(security) || security.authorization !== "enabled" ||
+      security.keyFile !== "/run/mongo-secrets/replica-key") throw {code: 74006};
   const ping = admin.runCommand({ping: 1});
   if (ping.ok !== 1) throw {code: 74005};
   print("SKL_GUARDED_MONGO_AUTH_V2");
