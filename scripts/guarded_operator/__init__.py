@@ -72,14 +72,23 @@ $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $item = Get-Item -Force -LiteralPath $p
 if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'linked custody denied' }
 if ($env:SKL_OPERATOR_ACL_CREATE -eq '1') {
-  $acl = Get-Acl -LiteralPath $p
+  # Fresh descriptors modify only Owner/Access; existing SACL/group remain
+  # untouched and no SeSecurityPrivilege or elevation is requested.
+  $acl = if ($item.PSIsContainer) {
+    New-Object System.Security.AccessControl.DirectorySecurity
+  } else {
+    New-Object System.Security.AccessControl.FileSecurity
+  }
   $acl.SetAccessRuleProtection($true, $false)
-  foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }
   $acl.SetOwner($sid)
   $inherit = if ($item.PSIsContainer) { 'ContainerInherit,ObjectInherit' } else { 'None' }
   $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', $inherit, 'None', 'Allow')
   $acl.AddAccessRule($rule)
-  Set-Acl -LiteralPath $p -AclObject $acl
+  if ($item.PSIsContainer) {
+    [IO.Directory]::SetAccessControl($p, $acl)
+  } else {
+    [IO.File]::SetAccessControl($p, $acl)
+  }
 }
 $observed = Get-Acl -LiteralPath $p
 if ($observed.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { throw 'foreign owner' }

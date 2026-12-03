@@ -24,10 +24,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $p = $env:SKL_OPERATOR_ACL_PATH
 $sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0')
-$acl = Get-Acl -LiteralPath $p
+$acl = [IO.File]::GetAccessControl($p, [System.Security.AccessControl.AccessControlSections]::Access)
 $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'Read', 'Allow')
 $acl.AddAccessRule($rule)
-Set-Acl -LiteralPath $p -AclObject $acl
+[IO.File]::SetAccessControl($p, $acl)
 $observed = Get-Acl -LiteralPath $p
 $foreign = @($observed.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' })
 if ($foreign.Count -ne 1) { throw 'foreign fixture rule was not independently observed' }
@@ -110,6 +110,15 @@ else:
         assert options["env"]["SKL_OPERATOR_ACL_CREATE"] == "0"
         assert str(fixture) not in " ".join(command) and "never-in-argv" not in " ".join(command)
         assert "$ProgressPreference = 'SilentlyContinue'" in operator._ACL_SCRIPT
+        assert "New-Object System.Security.AccessControl.FileSecurity" in operator._ACL_SCRIPT
+        assert "New-Object System.Security.AccessControl.DirectorySecurity" in operator._ACL_SCRIPT
+        assert "[IO.File]::SetAccessControl($p, $acl)" in operator._ACL_SCRIPT
+        assert "[IO.Directory]::SetAccessControl($p, $acl)" in operator._ACL_SCRIPT
+        assert "Set-Acl" not in operator._ACL_SCRIPT
+        assert "SetAudit" not in operator._ACL_SCRIPT and "SetGroup" not in operator._ACL_SCRIPT
+        assert "[System.Security.AccessControl.AccessControlSections]::Access" in _FOREIGN_FIXTURE_SCRIPT
+        assert "[IO.File]::SetAccessControl($p, $acl)" in _FOREIGN_FIXTURE_SCRIPT
+        assert "Set-Acl" not in _FOREIGN_FIXTURE_SCRIPT
         for invariant in ("GetOwner", "AreAccessRulesProtected", "GetAccessRules", "IdentityReference.Value -ne $sid.Value", "ReparsePoint"):
             assert invariant in operator._ACL_SCRIPT
 
