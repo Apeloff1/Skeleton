@@ -58,6 +58,35 @@ def test_actual_git_context_uses_committed_bytes_filters_private_data_and_preser
     assert receipt['files']==len(names) and len(receipt['sha256'])==64
 
 
+def test_committed_archive_normalizes_private_host_modes_and_omits_directory_metadata(committed_repository,tmp_path):
+    """Real Git bytes/modes, not a synthetic tar or Docker permission claim."""
+    repo=committed_repository
+    private=repo/'skeleton/private-host-parent'
+    private.mkdir(mode=0o700)
+    ordinary=private/'ordinary.py'
+    ordinary.write_text('PUBLIC_FIXTURE=1\n')
+    ordinary.chmod(0o600)
+    executable=private/'executable.py'
+    executable.write_text('#!/usr/bin/env python3\nPUBLIC_FIXTURE=2\n')
+    subprocess.run(['git','-C',str(repo),'add','skeleton/private-host-parent'],check=True)
+    # Git's executable bit is authoritative even on native Windows checkouts.
+    subprocess.run(['git','-C',str(repo),'update-index','--chmod=+x','skeleton/private-host-parent/executable.py'],check=True)
+    subprocess.run(['git','-C',str(repo),'-c','user.name=Build fixture','-c','user.email=fixture@example.invalid',
+                    'commit','-qm','public source mode fixture'],check=True)
+    executable.chmod(0o600)
+    identity=builder.source_identity(repo,'HEAD')
+    target=tmp_path/'normalized-context.tar'
+    builder.archive_context(repo,identity['commit'],target)
+    with tarfile.open(target) as archive:
+        entries=archive.getmembers()
+        assert entries and all(item.isfile() for item in entries)
+        assert all(item.mode in {0o644,0o755} and item.mode&0o444==0o444 for item in entries)
+        assert archive.getmember('skeleton/private-host-parent/ordinary.py').mode==0o644
+        assert archive.getmember('skeleton/private-host-parent/executable.py').mode==0o755
+        assert 'skeleton/private-host-parent' not in archive.getnames()
+        assert archive.extractfile('skeleton/private-host-parent/ordinary.py').read()==b'PUBLIC_FIXTURE=1\n'
+
+
 def test_frontend_context_strips_only_known_prefix_and_never_embeds_local_environment(committed_repository,tmp_path):
     identity=builder.source_identity(committed_repository,'HEAD')
     path=tmp_path/'frontend.tar'
@@ -158,7 +187,10 @@ def test_guarded_recipe_keeps_roles_and_backend_dependency_graph_separate():
     assert 'hosted-inference' not in docker
     for uid in (21027,21028,21029):assert f'USER {uid}:{uid}' in docker
     assert docker.count('"--supervise"')==3
-    assert 'chmod -R a+rX /app' in docker
+    assert 'chmod -R' not in docker
+    assert 'install -d -o engine -g engine -m 0700 /app/data /run/skeleton' in docker
+    assert 'install -d -o reviewer -g reviewer -m 0700 /run/skeleton' in docker
+    assert 'install -d -o backend -g backend -m 0700 /app/data /run/skeleton' in docker
     policy=(root/'Dockerfile.guarded.dockerignore').read_text()
     for excluded in ('**/.env','**/*.gguf','**/*.onnx','**/*.key','backend/data/'):
         assert excluded in policy

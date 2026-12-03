@@ -33,8 +33,8 @@ RUN --mount=type=secret,id=proxy_ca \
     && /opt/venv/bin/python -m pip install --no-cache-dir --no-compile -r /tmp/engine-requirements.txt
 
 FROM runtime-base AS backend-dependencies
-# Backend/passlib's bcrypt graph intentionally remains separate from the root
-# package's bcrypt graph. No engine inference packages are installed here.
+# Backend and root dependency graphs remain independently resolved even when
+# their bcrypt versions agree. No engine inference packages are installed here.
 COPY pyproject.toml /tmp/metadata/root-pyproject.toml
 COPY backend/pyproject.toml /tmp/metadata/backend-pyproject.toml
 COPY backend/requirements.txt /tmp/backend-requirements.txt
@@ -57,6 +57,10 @@ RUN --mount=type=secret,id=proxy_ca \
 FROM runtime-base AS public-source
 # Dockerfile-specific context policy excludes keys, .env files, model weights,
 # runtime databases and local node_modules before this transaction.
+# The supported build_guarded_images.py archive supplies only regular files,
+# normalized to 0644/0755, and no directory entries; BuildKit creates 0755
+# parents. COPY preserves these public-source modes. Keep executed role UID
+# probes mandatory; a direct host-context build is not qualified by this recipe.
 COPY . /source
 
 FROM runtime-base AS engine-runtime
@@ -67,9 +71,9 @@ COPY --from=public-source /source/machine /app/machine
 COPY --from=public-source /source/docs /app/docs
 COPY --from=public-source /source/scripts/check_jeeves_training_modules.py /app/scripts/check_jeeves_training_modules.py
 COPY --from=public-source /source/pyproject.toml /source/README.md /app/
-RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --no-deps --no-build-isolation . \
-    && chmod -R a+rX /app/skeleton /app/machine /app/docs /app/scripts \
-    && chmod a+r /app/pyproject.toml /app/README.md
+# Source permissions already come from the admitted archive. Recursive chmod
+# here causes overlay copy-up of tens of thousands of unchanged source inodes.
+RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --no-deps --no-build-isolation .
 
 FROM engine-runtime AS engine
 RUN groupadd --system --gid 21028 engine \
@@ -100,7 +104,6 @@ COPY --from=public-source /source/docs /app/docs
 COPY --from=public-source /source/scripts/check_jeeves_training_modules.py /app/scripts/check_jeeves_training_modules.py
 RUN groupadd --system --gid 21029 backend \
     && useradd --system --uid 21029 --gid backend --shell /usr/sbin/nologin backend \
-    && chmod -R a+rX /app \
     && install -d -o backend -g backend -m 0700 /app/data /run/skeleton
 USER 21029:21029
 EXPOSE 8001
