@@ -76,16 +76,16 @@ COPY --from=public-source /source/pyproject.toml /source/README.md /app/
 RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --no-deps --no-build-isolation .
 
 FROM engine-runtime AS engine
-RUN groupadd --system --gid 21028 engine \
-    && useradd --system --uid 21028 --gid engine --shell /usr/sbin/nologin engine \
+RUN /usr/sbin/groupadd --system --gid 21028 engine \
+    && /usr/sbin/useradd --system --uid 21028 --gid engine --shell /usr/sbin/nologin engine \
     && install -d -o engine -g engine -m 0700 /app/data /run/skeleton
 USER 21028:21028
 EXPOSE 8001
 CMD ["python", "-m", "skeleton.app.guarded_stack", "engine", "--supervise", "--manifest", "/run/skeleton/engine.json"]
 
 FROM engine-runtime AS reviewer
-RUN groupadd --system --gid 21027 reviewer \
-    && useradd --system --uid 21027 --gid reviewer --shell /usr/sbin/nologin reviewer \
+RUN /usr/sbin/groupadd --system --gid 21027 reviewer \
+    && /usr/sbin/useradd --system --uid 21027 --gid reviewer --shell /usr/sbin/nologin reviewer \
     && install -d -o reviewer -g reviewer -m 0700 /run/skeleton
 USER 21027:21027
 EXPOSE 8463
@@ -102,8 +102,8 @@ COPY --from=public-source /source/skeleton /app/skeleton
 COPY --from=public-source /source/machine /app/machine
 COPY --from=public-source /source/docs /app/docs
 COPY --from=public-source /source/scripts/check_jeeves_training_modules.py /app/scripts/check_jeeves_training_modules.py
-RUN groupadd --system --gid 21029 backend \
-    && useradd --system --uid 21029 --gid backend --shell /usr/sbin/nologin backend \
+RUN /usr/sbin/groupadd --system --gid 21029 backend \
+    && /usr/sbin/useradd --system --uid 21029 --gid backend --shell /usr/sbin/nologin backend \
     && install -d -o backend -g backend -m 0700 /app/data /run/skeleton
 USER 21029:21029
 EXPOSE 8001
