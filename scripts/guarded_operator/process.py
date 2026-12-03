@@ -133,11 +133,24 @@ class _WindowsJobAPI:
             raise ProcessCustodyError("proof child handle could not be retained")
         return handle
 
-    def exited(self, handle):
-        result = self.api.WaitForSingleObject(handle, 0)
+    def exited(self, handle, *, timeout_ms=0):
+        if type(timeout_ms) is not int or not 0 <= timeout_ms <= 5000:
+            raise ProcessCustodyError("bounded retained proof handle wait required")
+        result = self.api.WaitForSingleObject(handle, timeout_ms)
         if result not in {0, 258}:
             raise ProcessCustodyError("proof child physical exit could not be observed")
         return result == 0
+
+
+def _wait_retained_proof_handles(kernel, handles, *, timeout=5):
+    """Wait under one deadline on the already verified retained handles only."""
+    if type(timeout) not in (int, float) or not 0 < timeout <= 5:
+        raise ProcessCustodyError("bounded retained proof handle deadline required")
+    deadline = time.monotonic() + timeout
+    for handle in handles:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not kernel.exited(handle, timeout_ms=min(5000, int(remaining * 1000))):
+            raise ProcessCustodyError("retained proof child handles have not physically exited before bounded deadline")
 
 
 # The gate has a hard wait bound even if the parent dies before assigning the
@@ -349,8 +362,7 @@ def prove_windows_custody(directory):
                             observation = tree.observation()
                         else:
                             raise ProcessCustodyError("timeout proof unexpectedly returned success")
-                    if not all(tree.kernel.exited(handle) for handle in handles):
-                        raise ProcessCustodyError("retained proof child handles have not physically exited")
+                    _wait_retained_proof_handles(tree.kernel, handles)
                     if sibling.poll() is not None:
                         raise ProcessCustodyError("outside-job sibling did not survive process proof")
                     result["cases"][mode] = {**observation, "child_and_grandchild_membership_observed": True,

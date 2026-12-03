@@ -222,3 +222,41 @@ def test_actual_windows_child_grandchild_success_timeout_and_unrelated_sibling(t
         assert observation["outside_job_sibling_alive"] is True
     assert proof["docker_daemon_build_work_observed"] is False
     assert proof["installation_qualified"] is False
+
+
+def test_retained_proof_handles_wait_for_non_immediate_signals_under_one_deadline(monkeypatch):
+    now = [0.0]
+    calls = []
+    signalled_at = {10001: 0.125, 20002: 0.25}
+    def wait(handle, milliseconds):
+        calls.append((handle, milliseconds))
+        allowed = milliseconds / 1000
+        delay = max(0, signalled_at[handle] - now[0])
+        now[0] += min(delay, allowed)
+        return 0 if delay <= allowed else 258
+    kernel = custody._WindowsJobAPI.__new__(custody._WindowsJobAPI)
+    kernel.api = SimpleNamespace(WaitForSingleObject=wait)
+    monkeypatch.setattr(custody.time, "monotonic", lambda: now[0])
+    custody._wait_retained_proof_handles(kernel, [10001, 20002])
+    assert now[0] == 0.25
+    assert calls == [(10001, 5000), (20002, 4875)]
+
+
+def test_retained_proof_handle_wait_holds_at_joint_deadline_without_new_process_authority(monkeypatch):
+    now = [0.0]
+    calls = []
+    signalled_at = {10001: 4.5, 20002: 8.0}
+    def wait(handle, milliseconds):
+        calls.append((handle, milliseconds))
+        allowed = milliseconds / 1000
+        delay = max(0, signalled_at[handle] - now[0])
+        now[0] += min(delay, allowed)
+        return 0 if delay <= allowed else 258
+    kernel = custody._WindowsJobAPI.__new__(custody._WindowsJobAPI)
+    # No PID lookup, termination or active-job function is available here.
+    kernel.api = SimpleNamespace(WaitForSingleObject=wait)
+    monkeypatch.setattr(custody.time, "monotonic", lambda: now[0])
+    with pytest.raises(custody.ProcessCustodyError, match="bounded deadline"):
+        custody._wait_retained_proof_handles(kernel, [10001, 20002])
+    assert now[0] == 5
+    assert calls == [(10001, 5000), (20002, 500)]
