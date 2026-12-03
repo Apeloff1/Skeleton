@@ -241,7 +241,7 @@
       "source": "skeleton/persistence",
       "destination": "skeleton/ai/runtime/persistence",
       "kind": "tree",
-      "source_git_object_sha": "d02c8c6044ecaa0f589df8a13bb6539b6c2d733e",
+      "source_git_object_sha": "992fcacd64d1d4857ad4806f6eb29f7fecfd6aad",
       "role": "durable AI state and recovery",
       "work_package_refs": [
         "WP-W03",
@@ -309,7 +309,7 @@
       "source": "skeleton/context",
       "destination": "skeleton/ai/runtime/context",
       "kind": "tree",
-      "source_git_object_sha": "d0bfdf65325abccdac7c636ab38dbe7a9b4474e7",
+      "source_git_object_sha": "4a8161aea7e2c8829f049e9121257b5edac5dbb4",
       "role": "context compilation",
       "work_package_refs": [
         "WP-W10"
@@ -539,7 +539,7 @@
       "source": "skeleton/jeeves",
       "destination": "skeleton/ai/agents/jeeves",
       "kind": "tree",
-      "source_git_object_sha": "db2a6ed5502f5e155203787ea6b0e17f0906c4ed",
+      "source_git_object_sha": "d4afc5837f8ef9dc16bf8a2e5b6941058d442746",
       "role": "Jeeves reasoning planning semantics verification and agent runtime",
       "work_package_refs": [
         "WP-W11",
@@ -614,7 +614,7 @@
       "source": "skeleton/api",
       "destination": "skeleton/ai/runtime/api",
       "kind": "tree",
-      "source_git_object_sha": "c9c7e26faf7e99c1573f122b23d52cb924f3984b",
+      "source_git_object_sha": "b19eb331185b88dff5ad15a97d532dfe2df1a16c",
       "role": "engine API/auth/gateway runtime",
       "work_package_refs": [
         "WP-W00",
@@ -6667,7 +6667,7 @@
   },
   "next_move_assignments": [],
   "provider_boundary_note": "Credential-marker-bearing destination files are compatibility facades only; exact parity remains mandatory for all undeclared files.",
-  "validation_state": "183_mapping_plus_182_native_owner_staged_mirror_reconciled_pending_exact_head_ci_and_independent_cutover_verification",
+  "validation_state": "183_mapping_plus_185_native_owner_staged_mirror_reconciled_pending_exact_head_ci_and_independent_cutover_verification",
   "validation_blockers": [
     {
       "id": "BASE-FRONTEND-TSC-01",
@@ -7895,7 +7895,7 @@
       "BASE-FRONTEND-SSR-RAF-01"
     ],
     "invariant": "Preparation metadata and move tags authorize staging only; the reconciled mapping set requires fresh full parity/object evidence, green affected-domain gates, implementation signoff, and independent verification before source retirement/import inversion.",
-    "native_ai_owner_count": 182
+    "native_ai_owner_count": 185
   },
   "validation_request": {
     "requested_at_utc": "2026-09-22T15:47:00Z",

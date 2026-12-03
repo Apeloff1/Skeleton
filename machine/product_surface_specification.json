@@ -1901,8 +1901,8 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "api",
-      "source_sha256": "2e1ffa7fe40ba85b422f9ef145624839871510ff0cd1c70bfa837d5474d5e58b",
-      "interaction_count": 4,
+      "source_sha256": "c3580fd66661b87c5f6ff142915669ac1598c35b8af37168965152386146d03c",
+      "interaction_count": 7,
       "backend_surfaces": [
         "/api/knowledge/ai-weights",
         "/api/knowledge/balance-curves",
@@ -1920,7 +1920,7 @@
         "/api/languages-academy/all"
       ],
       "navigation_targets": [],
-      "accessibility_signal_count": 6,
+      "accessibility_signal_count": 12,
       "states": {
         "loading": "Show bounded progress while required state is unresolved; never imply completion.",
         "empty": "Explain that no authoritative records exist and provide the next valid action.",
@@ -2316,13 +2316,14 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "da6fc4a901ea4d4e4ecc19cc8423bdd18e5cd1ebe4fd1e17686ec7e4fd045aa6",
-      "interaction_count": 8,
+      "source_sha256": "c30c13f77acce7def7a73a1fbca715e0f1668fe7f4da249859b89794138598d2",
+      "interaction_count": 9,
       "backend_surfaces": [],
       "navigation_targets": [
-        "/menu"
+        "/menu",
+        "/surfaces"
       ],
-      "accessibility_signal_count": 9,
+      "accessibility_signal_count": 11,
       "states": {
         "loading": "Show bounded progress while required state is unresolved; never imply completion.",
         "empty": "Explain that no authoritative records exist and provide the next valid action.",
@@ -5473,7 +5474,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "0b57050a1e686a5e40ff72eca6c1250e14d8820aeaaa17746fec0be78bee5c33",
+      "source_sha256": "a517ee6fff6582b30e83277f20df5afed0682a11147751909440cb5ea85084ad",
       "interaction_count": 11,
       "backend_surfaces": [],
       "navigation_targets": [
@@ -6093,14 +6094,15 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "2469b2897a94b32157a747cf0d0e53536888f5928c07d44a28f612650065564f",
-      "interaction_count": 8,
+      "source_sha256": "955f614300fa013d0344723d6d8c10a3ade6169e1e8afbe4bce80af466b4212e",
+      "interaction_count": 11,
       "backend_surfaces": [],
       "navigation_targets": [
         "/hub",
-        "/journeys"
+        "/journeys",
+        "/surfaces"
       ],
-      "accessibility_signal_count": 22,
+      "accessibility_signal_count": 31,
       "states": {
         "loading": "Show bounded progress while required state is unresolved; never imply completion.",
         "empty": "Explain that no authoritative records exist and provide the next valid action.",
@@ -7344,8 +7346,8 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "api",
-      "source_sha256": "c080e1d3032b122af66fbcf6823e9d92c64db4ee5b65749eb45033ffebfeb875",
-      "interaction_count": 2,
+      "source_sha256": "06c7e8264ed3b94eb641c57ab38d9bb48694f9b489ff5ca34bf5a5314add019e",
+      "interaction_count": 3,
       "backend_surfaces": [
         "/api/security/audit-summary",
         "/api/telemetry/recent",
@@ -7353,7 +7355,7 @@
         "/api/telemetry/summary"
       ],
       "navigation_targets": [],
-      "accessibility_signal_count": 4,
+      "accessibility_signal_count": 8,
       "states": {
         "loading": "Show bounded progress while required state is unresolved; never imply completion.",
         "empty": "Explain that no authoritative records exist and provide the next valid action.",
