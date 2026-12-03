@@ -2246,6 +2246,16 @@ _runtime_lifecycle = RuntimeServiceLifecycle("backend")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state._guarded_lifespan_entered = True
+    trusted_bootstrap = getattr(app.state, "_trusted_guarded_bootstrap", None)
+    if trusted_bootstrap is not None:
+        # Only the known operator composition entrypoint can install this
+        # callback, before lifespan/HTTP/background admission begins.
+        from services.guarded_bootstrap import GuardedApplicationRuntime
+        guarded = await trusted_bootstrap(app)
+        if type(guarded) is not GuardedApplicationRuntime:
+            raise RuntimeError("trusted guarded application bootstrap returned an invalid owner")
+        app.state.guarded_application_runtime = guarded
     # Bind Dragon only to the application's existing trusted scheduler, consent
     # policy and research authority; absent configuration remains fail-closed.
     from core.dragon_runtime_bridge import mount_configured_dragon_runtime
@@ -3356,6 +3366,11 @@ async def lifespan(app: FastAPI):
             f"inflight={_runtime_lifecycle.inflight_work})"
         )
 
+    guarded = getattr(app.state, "guarded_application_runtime", None)
+    if guarded is not None:
+        # Source custody remains live until every application writer has
+        # physically drained, and closes before its existing Mongo client.
+        await guarded.close()
     try:
         client.close()
     except Exception as exc:
@@ -3371,6 +3386,25 @@ app = FastAPI(
     version=SYSTEM_VERSION,
     lifespan=lifespan
 )
+from services.guarded_bootstrap import GuardedApplicationAdmissionMiddleware
+app.add_middleware(GuardedApplicationAdmissionMiddleware, application=app)
+
+
+def create_app(*, trusted_bootstrap=None) -> FastAPI:
+    """Return the canonical app with an explicit trusted startup callback.
+
+    The known local operator parses its closed private role manifest first;
+    no environment variable, request field or import string selects Python.
+    Configuration is create-only and cannot be installed after any lifespan.
+    """
+    if trusted_bootstrap is not None:
+        import inspect
+        if (not inspect.iscoroutinefunction(trusted_bootstrap)
+                or getattr(app.state, "_guarded_lifespan_entered", False)
+                or getattr(app.state, "_trusted_guarded_bootstrap", None) is not None):
+            raise RuntimeError("trusted guarded bootstrap must be installed once before startup")
+        app.state._trusted_guarded_bootstrap = trusted_bootstrap
+    return app
 
 from skeleton.kernel.runtime_supervision import RuntimeAdmissionMiddleware
 app.add_middleware(
@@ -3570,6 +3604,11 @@ async def health_ready():
     """
     checks: dict = {}
     overall_ok = True
+    guarded = getattr(app.state, "guarded_application_runtime", None)
+    if guarded is not None:
+        checks["guarded_local"] = await guarded.observe_readiness()
+        if not checks["guarded_local"]["ok"]:
+            overall_ok = False
 
     # Probe independent dependencies concurrently so their individual 2s and
     # 1s budgets fit within the product's 2.5s aggregate deadline.
@@ -3636,6 +3675,19 @@ async def health_ready():
 # The aggregate application status uses the exact same backend readiness
 # decision; a responsive status route alone cannot attest durable storage.
 app.state.backend_readiness_probe = health_ready
+
+
+@api_router.get("/health/guarded")
+async def guarded_source_health():
+    """Diagnostic source admission, explicitly separate from full readiness."""
+    guarded = getattr(app.state, "guarded_application_runtime", None)
+    if guarded is None:
+        return PublicHealthUnavailable({"configured": False, "source_ready": False,
+            "ready": False, "phase": "not-configured", "full_stack_qualified": False})
+    body = {"configured": True, "source_ready": guarded.source_ready,
+            "ready": guarded.ready, "phase": guarded.phase, "profile": guarded.profile,
+            "full_stack_qualified": False}
+    return body if guarded.source_ready else PublicHealthUnavailable(body)
 
 
 @api_router.get("/health/startup")

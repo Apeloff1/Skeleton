@@ -87,7 +87,13 @@ class SignedReviewerTests(unittest.IsolatedAsyncioTestCase):
         return httpx.Response(200, json=fields)
 
     def make(self):
-        transport = httpx.MockTransport(self.respond)
+        def stream_response(request):
+            response = self.respond(request)
+            if response.is_stream_consumed:
+                return httpx.Response(response.status_code, headers=response.headers,
+                                      stream=httpx.ByteStream(response.content))
+            return response
+        transport = httpx.MockTransport(stream_response)
         original_sync = httpx.Client
         original_async = httpx.AsyncClient
         with patch(
@@ -165,7 +171,7 @@ class SignedReviewerTests(unittest.IsolatedAsyncioTestCase):
         original = client._async
         async def cannot_produce_signature(request):
             return httpx.Response(
-                200, content=b"not a signature",
+                200, stream=httpx.ByteStream(b"not a signature"),
                 headers={"Content-Encoding": "gzip"},
             )
         await original.aclose()

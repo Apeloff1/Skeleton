@@ -20,6 +20,8 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import wraps
+import inspect
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
 from pymongo import ReturnDocument
@@ -27,6 +29,7 @@ from pymongo import ReturnDocument
 from skeleton.context.sources import artifact_segment
 from skeleton.contracts.context import ContextSegment
 from core.loop_local_asyncio import LoopLocalAsyncPrimitive
+from skeleton.context.sources.artifact import conversation_attachment_segment
 
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 MAX_BASE64_CHARS = 4 * ((MAX_ATTACHMENT_BYTES + 2) // 3)
@@ -45,6 +48,98 @@ _ALL_MIMES = _TEXT_MIMES | _IMAGE_MIMES | {"application/pdf", "audio/wav"}
 _UPLOAD_SLOTS = LoopLocalAsyncPrimitive(lambda: asyncio.Semaphore(2))
 _INDEX_LOCK = LoopLocalAsyncPrimitive(asyncio.Lock)
 _INDEX_READY = False
+_SOURCE_OWNER = None
+_SOURCE_REQUIRED = False
+
+
+@dataclass(frozen=True, slots=True)
+class GuardedAttachmentCustody:
+    conversation: object
+    epoch: object
+    binding: object
+    collection: object
+    writers: tuple
+
+    async def verify_storage(self):
+        verify_guarded_attachment_custody(owner=self, conversation=self.conversation,
+            epoch=self.epoch, binding=self.binding)
+        try:
+            rows = await self.collection.list_indexes().to_list(length=65)
+        except Exception as exc:
+            from pymongo.errors import OperationFailure
+            if isinstance(exc, OperationFailure) and exc.code == 26:
+                return  # An absent fresh collection has no automatic mutator.
+            raise ChatAttachmentError("Attachment storage custody unavailable", 503) from None
+        if len(rows) > 64 or any("expireAfterSeconds" in row for row in rows):
+            raise ChatAttachmentError("Guarded attachment storage requires audited TTL retirement", 503)
+
+
+async def install_guarded_attachment_custody(*, conversation, epoch, binding):
+    """Bind the existing module owner once; never migrate or drop an index."""
+    global _SOURCE_OWNER, _SOURCE_REQUIRED
+    if _SOURCE_OWNER is not None:
+        raise ChatAttachmentError("Attachment source custody already installed", 503)
+    owner = GuardedAttachmentCustody(conversation, epoch, binding,
+        conversation.database["chat_attachments"], tuple((name, globals()[name]) for name in _SOURCE_WRITERS))
+    _SOURCE_OWNER = owner
+    _SOURCE_REQUIRED = True
+    try:
+        await owner.verify_storage()
+    except BaseException:
+        # Required conversation fencing still denies every module mutation.
+        # Failed installation never makes protected ownership legacy again.
+        raise
+    return owner
+
+
+def verify_guarded_attachment_custody(*, owner, conversation, epoch, binding):
+    from skeleton.persistence.mongo_source_epoch import MongoCanonicalSourceEpoch
+    from skeleton.persistence.source_writer_custody import SourceDeploymentBinding
+    if (type(owner) is not GuardedAttachmentCustody or _SOURCE_OWNER is not owner or _SOURCE_REQUIRED is not True
+            or owner.conversation is not conversation or owner.epoch is not epoch or owner.binding != binding
+            or type(epoch) is not MongoCanonicalSourceEpoch or type(binding) is not SourceDeploymentBinding
+            or conversation.canonical_source_epoch is not epoch or not conversation._source_epoch_required
+            or epoch.source_binding != binding or owner.collection.name != "chat_attachments"
+            or owner.collection.database.name != binding.conversation_database
+            or owner.collection.database.client is not epoch._database.client
+            or owner.collection.write_concern.document.get("w") != "majority"
+            or owner.collection.write_concern.document.get("j") is not True
+            or type(owner).verify_storage is not _VERIFY_STORAGE
+            or any(globals().get(name) is not method for name, method in owner.writers)):
+        raise ChatAttachmentError("Attachment source custody missing or replaced", 503)
+
+
+def _conversation_owner():
+    from core.conversations import conversation_authority
+    if _SOURCE_OWNER is not None:
+        owner = _SOURCE_OWNER
+        verify_guarded_attachment_custody(owner=owner, conversation=owner.conversation,
+            epoch=owner.epoch, binding=owner.binding)
+        return owner.conversation
+    if (_SOURCE_REQUIRED or getattr(conversation_authority, "canonical_source_epoch", None) is not None
+            or getattr(conversation_authority, "_source_epoch_required", False)):
+        raise ChatAttachmentError("Required attachment source custody unavailable", 503)
+    return conversation_authority
+
+
+def _fence_attachment_write(method):
+    signature = inspect.signature(method)
+    @wraps(method)
+    async def guarded(*args, **kwargs):
+        conversation = _conversation_owner()
+        epoch = getattr(conversation, "canonical_source_epoch", None)
+        if epoch is None:
+            return await method(*args, **kwargs)
+        values = signature.bind(*args, **kwargs).arguments
+        row = values.get("row", {})
+        tenant = values.get("tenant_id", row.get("tenant_id"))
+        actor = values.get("owner_id", row.get("owner_id"))
+        if type(tenant) is not str or not tenant or type(actor) is not str or not actor:
+            raise ChatAttachmentError("Attachment source mutation actor unavailable", 503)
+        async with epoch.writer(tenant_id=tenant, actor_id=actor):
+            return await method(*args, **kwargs)
+    guarded.__canonical_source_writer_fence__ = "attachment"
+    return guarded
 
 
 class ChatAttachmentError(RuntimeError):
@@ -331,6 +426,9 @@ async def extract_ephemeral_attachment(payload: bytes, media_type: str) -> dict:
 
 
 def _collection():
+    _conversation_owner()
+    if _SOURCE_OWNER is not None:
+        return _SOURCE_OWNER.collection
     from core.databases import core_db
 
     return core_db["chat_attachments"]
@@ -338,6 +436,8 @@ def _collection():
 
 async def ensure_attachment_indexes() -> None:
     global _INDEX_READY
+    if _SOURCE_OWNER is not None:
+        await _SOURCE_OWNER.verify_storage()
     if _INDEX_READY:
         return
     async with _INDEX_LOCK.get():
@@ -350,14 +450,17 @@ async def ensure_attachment_indexes() -> None:
         )
         # Quota rows have no top-level expires_at. Their bounded allocations
         # retain enough identity to reclaim accounting even after Mongo's TTL.
-        await collection.create_index("expires_at", expireAfterSeconds=0, name="chat_attachment_expiry")
+        if _SOURCE_OWNER is None:
+            await collection.create_index("expires_at", expireAfterSeconds=0, name="chat_attachment_expiry")
+        else:
+            await collection.create_index("expires_at", name="chat_attachment_expiry_guarded")
         _INDEX_READY = True
 
 
 async def _authorize(
     thread_id: str, tenant_id: str, owner_id: str, permission: str = "read", *, active: bool = True
 ):
-    from core.conversations import conversation_authority
+    conversation_authority = _conversation_owner()
     from core.tenant_storage_boundary import (
         StorageDataClass,
         StorageSurface,
@@ -415,6 +518,7 @@ async def _release_quota(attachment_id: str, tenant_id: str, owner_id: str) -> N
     await collection.update_one({"_id": quota_id, f"threads.{key}": 0}, {"$unset": {f"threads.{key}": ""}})
 
 
+@_fence_attachment_write
 async def _cleanup_owner(tenant_id: str, owner_id: str) -> None:
     collection = _collection()
     document = await collection.find_one({"_id": _quota_id(tenant_id, owner_id), "kind": "quota"})
@@ -630,20 +734,7 @@ async def upload_attachment(
             _validate_row(existing, pending=True)
             if _utc(existing["lease_until"]) > _now():
                 raise ChatAttachmentError("This file upload is still being committed; retry shortly", 409)
-            worker = str(uuid4())
-            recovered = await collection.find_one_and_update(
-                {
-                    "_id": attachment_id,
-                    **_scope(thread_id, tenant_id, owner_id),
-                    "status": "pending",
-                    "$expr": {"$lte": ["$lease_until", "$$NOW"]},
-                },
-                {"$set": {"lease_owner": worker, "lease_until": _now() + timedelta(seconds=60)}},
-                return_document=ReturnDocument.AFTER,
-            )
-            if recovered is None:
-                raise ChatAttachmentError("Another worker is recovering this upload; retry shortly", 409)
-            return await _commit_attachment(recovered, worker)
+            return await _recover_attachment_pending(existing, str(uuid4()))
         _validate_row(existing)
         return _public(existing)
     await _cleanup_owner(tenant_id, owner_id)
@@ -685,7 +776,29 @@ async def upload_attachment(
         "lease_until": created + timedelta(seconds=60),
     }
     row["identity_digest"] = _digest(_identity(row))
-    await _reserve_quota(attachment_id, thread_id, tenant_id, owner_id, len(payload), expires)
+    return await _publish_attachment(row, row["lease_owner"])
+
+
+@_fence_attachment_write
+async def _recover_attachment_pending(row: dict, worker: str) -> dict:
+    recovered = await _collection().find_one_and_update(
+        {"_id": row["attachment_id"], **_scope(row["thread_id"], row["tenant_id"], row["owner_id"]),
+         "status": "pending", "$expr": {"$lte": ["$lease_until", "$$NOW"]}},
+        {"$set": {"lease_owner": worker, "lease_until": _now() + timedelta(seconds=60)}},
+        return_document=ReturnDocument.AFTER)
+    if recovered is None:
+        raise ChatAttachmentError("Another worker is recovering this upload; retry shortly", 409)
+    return await _commit_attachment(recovered, worker)
+
+
+@_fence_attachment_write
+async def _publish_attachment(row: dict, worker: str) -> dict:
+    attachment_id, tenant_id, owner_id, thread_id = (row[key] for key in
+        ("attachment_id", "tenant_id", "owner_id", "thread_id"))
+    await _authorize(thread_id, tenant_id, owner_id, "write")
+    _validate_row(row, pending=True)
+    collection = _collection()
+    await _reserve_quota(attachment_id, thread_id, tenant_id, owner_id, row["size_bytes"], row["expires_at"])
     try:
         await collection.insert_one(row)
     except BaseException:
@@ -698,12 +811,13 @@ async def upload_attachment(
         if durable is None:
             await _release_quota(attachment_id, tenant_id, owner_id)
         raise
-    return await _commit_attachment(row, row["lease_owner"])
+    return await _commit_attachment(row, worker)
 
 
+@_fence_attachment_write
 async def _commit_attachment(row: dict, worker: str) -> dict:
     """Recover pending admission using original immutable bytes and receipt IDs."""
-    from core.conversations import conversation_authority
+    conversation_authority = _conversation_owner()
 
     attachment_id, tenant_id, owner_id, thread_id = (
         row["attachment_id"],
@@ -862,24 +976,62 @@ async def get_attachment(reference: str, *, thread_id: str, tenant_id: str, owne
     return _public(row)
 
 
+@_fence_attachment_write
 async def delete_attachment(reference: str, *, thread_id: str, tenant_id: str, owner_id: str) -> dict:
     await _authorize(thread_id, tenant_id, owner_id, "delete", active=False)
     identifier = _attachment_id(reference)
+    conversation_authority = _conversation_owner()
+    protected = getattr(conversation_authority, "canonical_source_epoch", None) is not None
+    retirement = {}
+    if protected:
+        row = await _collection().find_one({"_id": identifier, **_scope(thread_id, tenant_id, owner_id)})
+        if row is None:
+            raise ChatAttachmentError("Attachment not found", 404)
+        source_ref = f"conversation-attachment://{thread_id}/{identifier}"
+        prior_plan = row.get("_deletion_plan")
+        if prior_plan is not None:
+            if (type(prior_plan) is not dict or set(prior_plan) != {"plan_id", "source_ref"}
+                    or prior_plan["source_ref"] != source_ref or type(prior_plan["plan_id"]) is not str
+                    or not 1 <= len(prior_plan["plan_id"]) <= 512):
+                raise ChatAttachmentError("Attachment original deletion identity changed", 503)
+            plan_id = prior_plan["plan_id"]
+        else:
+            planner = conversation_authority.governance_deletion_planner
+            if not callable(planner) or not callable(conversation_authority.governance_deletion_acker):
+                raise ChatAttachmentError("Governed attachment retirement unavailable", 503)
+            plan = await planner(tenant_id=tenant_id, record_ids=(identifier,), reason="attachment-owner-delete")
+            actions = plan.get("actions") if type(plan) is dict else None
+            if (type(plan) is not dict or plan.get("tenant_id") != tenant_id
+                    or type(plan.get("plan_id")) is not str or not 1 <= len(plan["plan_id"]) <= 512
+                    or type(actions) is not list or len(actions) != 1 or type(actions[0]) is not dict
+                    or actions[0].get("tenant_id") != tenant_id or actions[0].get("record_id") != identifier
+                    or actions[0].get("source_ref") != source_ref or actions[0].get("target") != "conversation"):
+                raise ChatAttachmentError("Exact attachment retirement plan unavailable", 503)
+            plan_id = plan["plan_id"]
+        retirement["_deletion_plan"] = {"plan_id": plan_id, "source_ref": source_ref}
     result = await _collection().update_one(
         {"_id": identifier, **_scope(thread_id, tenant_id, owner_id)},
         {
-            "$set": {"status": "deleted", "deleted_at": _now()},
+            "$set": {"status": "deleted", "deleted_at": _now(), **retirement},
             "$unset": {"payload": "", "extracted_text": "", "context_text": "", "preview": ""},
         },
     )
     if not result.matched_count:
         raise ChatAttachmentError("Attachment not found", 404)
     await _release_quota(identifier, tenant_id, owner_id)
-    from core.conversations import conversation_authority
-
-    await conversation_authority.execute_governed_deletion(
-        tenant_id=tenant_id, record_ids=(identifier,), reason="attachment-owner-delete"
-    )
+    if protected:
+        ack = await conversation_authority.governance_deletion_acker(
+            tenant_id=tenant_id, plan_id=plan_id, record_id=identifier, target="conversation")
+        if (type(ack) is not dict or ack.get("plan_id") != plan_id or ack.get("record_id") != identifier
+                or ack.get("target") != "conversation" or ack.get("state") != "deleted"):
+            raise ChatAttachmentError("Attachment retirement acknowledgement differs", 503)
+        stored = await _collection().update_one({"_id": identifier, **_scope(thread_id, tenant_id, owner_id),
+            "status": "deleted", "_deletion_plan": retirement["_deletion_plan"]}, {"$set": {"_deletion_ack": ack}})
+        if stored.matched_count != 1:
+            raise ChatAttachmentError("Attachment retirement acknowledgement uncertain", 503)
+    else:
+        await conversation_authority.execute_governed_deletion(
+            tenant_id=tenant_id, record_ids=(identifier,), reason="attachment-owner-delete")
     return {"attachment_ref": ATTACHMENT_PREFIX + identifier, "deleted": True}
 
 
@@ -893,17 +1045,24 @@ async def retire_attachment_record(attachment_id: str, *, tenant_id: str) -> boo
     )
     if row is None:
         return False
+    return await _retire_attachment_record_owned(identifier, tenant_id=tenant_id, owner_id=row["owner_id"])
+
+
+@_fence_attachment_write
+async def _retire_attachment_record_owned(identifier: str, *, tenant_id: str, owner_id: str) -> bool:
+    collection = _collection()
     await collection.update_one(
-        {"_id": identifier, "kind": "attachment", "tenant_id": tenant_id},
+        {"_id": identifier, "kind": "attachment", "tenant_id": tenant_id, "owner_id": owner_id},
         {
             "$set": {"status": "deleted", "deleted_at": _now()},
             "$unset": {"payload": "", "extracted_text": "", "context_text": "", "preview": ""},
         },
     )
-    await _release_quota(identifier, tenant_id, row["owner_id"])
+    await _release_quota(identifier, tenant_id, owner_id)
     return True
 
 
+@_fence_attachment_write
 async def retire_conversation_attachments(thread_id: str, *, tenant_id: str, owner_id: str) -> int:
     """Called after the conversation owner's deleting/version fence."""
     collection = _collection()
@@ -913,15 +1072,8 @@ async def retire_conversation_attachments(thread_id: str, *, tenant_id: str, own
     ).to_list(length=MAX_OWNER_FILES + 1)
     if len(rows) > MAX_OWNER_FILES:
         raise ChatAttachmentError("Conversation attachment inventory exceeds its bound", 503)
-    await collection.update_many(
-        _scope(thread_id, tenant_id, owner_id),
-        {
-            "$set": {"status": "deleted", "deleted_at": _now()},
-            "$unset": {"payload": "", "extracted_text": "", "context_text": "", "preview": ""},
-        },
-    )
     for row in rows:
-        await _release_quota(row["attachment_id"], tenant_id, owner_id)
+        await _retire_attachment_record_owned(row["attachment_id"], tenant_id=tenant_id, owner_id=owner_id)
     return len(rows)
 
 
@@ -933,7 +1085,8 @@ class AttachmentContextResolution:
 
 
 async def resolve_attachment_context(
-    *, thread_id: str, tenant_id: str, owner_id: str, attachment_refs: Sequence[str], created_at: datetime
+    *, thread_id: str, tenant_id: str, owner_id: str, attachment_refs: Sequence[str], created_at: datetime,
+    valid_through: datetime | None = None,
 ) -> AttachmentContextResolution:
     if (
         isinstance(attachment_refs, (str, bytes))
@@ -956,6 +1109,12 @@ async def resolve_attachment_context(
         if row is None:
             raise ChatAttachmentError("Attachment not found", 404)
         _validate_row(row)
+        if valid_through is not None:
+            try:
+                conversation_attachment_segment(row, tenant_id=tenant_id, actor_id=owner_id,
+                    thread_id=thread_id, created_at=created_at, valid_through=valid_through)
+            except ValueError:
+                raise ChatAttachmentError("Attachment lifetime or original source proof unavailable", 409) from None
         total += len(row["context_text"].encode())
         if total > MAX_CONTEXT_BYTES:
             raise ChatAttachmentError("Attachment context exceeds 128 KB; send fewer files", 413)
@@ -998,3 +1157,8 @@ async def resolve_attachment_context(
         ):
             raise ChatAttachmentError("Attachment was removed or expired before context admission", 410)
     return AttachmentContextResolution(tuple(segments), tuple(dict.fromkeys(identities)), tuple(attachments))
+
+
+_SOURCE_WRITERS = ("upload_attachment", "_publish_attachment", "_recover_attachment_pending", "_commit_attachment", "_cleanup_owner", "delete_attachment",
+    "retire_attachment_record", "_retire_attachment_record_owned", "retire_conversation_attachments")
+_VERIFY_STORAGE = GuardedAttachmentCustody.verify_storage

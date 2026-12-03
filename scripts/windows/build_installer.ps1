@@ -84,11 +84,14 @@ if (-not $SourceManifest.required_paths) {
 $RuntimePaths = @(
     ".dockerignore",
     "Dockerfile.dockerignore",
+    "Dockerfile.guarded",
+    "Dockerfile.guarded.dockerignore",
     ".env.example",
     "Dockerfile",
     "README.md",
     "docker-compose.yml",
     "docker-compose.hot.yml",
+    "docker-compose.guarded.yml",
     "pyproject.toml",
     "requirements.txt",
     "backend",
@@ -113,6 +116,8 @@ $RuntimePaths = @(
     "docs/AI_APP_CONSTRUCTION_MANUAL.md",
     # Lifecycle refusals must point to recovery guidance in the installed payload.
     "docs/APP_ASSEMBLY.md",
+    # Installed guarded-role commands must retain their exact public guide.
+    "docs/install",
     "docs/ai/FIRST_INSTALL_AI_AND_CRAWLER.md",
     "docs/ai/LOCAL_CODING_PROFILE.md",
     "machine/manifest.json",

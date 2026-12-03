@@ -20,6 +20,8 @@ services:
   # Skeleton API (hexagonal v16 rewrite)
   # ==========================================================================
   skeleton:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: .
       dockerfile: Dockerfile
@@ -90,7 +92,7 @@ services:
       mongo:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v1/health/live', timeout=5).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v1/health/ready', timeout=5).read()"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -108,6 +110,8 @@ services:
   # both backend/ and skeleton/ into the image — the guarded shims in
   # services/{cag,mag}.py then resolve to the canonical skeleton modules.
   backend:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -183,6 +187,8 @@ services:
   # Frontend Service (Expo)
   # ==========================================================================
   frontend:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: ./frontend
       args:
@@ -191,6 +197,11 @@ services:
       target: ${FRONTEND_BUILD_TARGET:-development}
     container_name: tutolage-frontend
     restart: unless-stopped
+    # Both Expo and nginx listen on unprivileged ports; neither needs capabilities.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:${FRONTEND_CONTAINER_PORT:-3000}"
     environment:

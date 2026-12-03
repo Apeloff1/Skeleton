@@ -56,6 +56,36 @@ async def _probe_mongo(timeout_s: float) -> dict[str, object]:
         }
 
 
+async def _probe_backend(readiness_probe, timeout_s: float) -> dict[str, object]:
+    """Observe the existing backend readiness owner without reflecting details."""
+    started = time.monotonic()
+    result = {
+        "name": "backend", "ok": False, "status": None,
+        "latency_ms": 0, "detail": "backend probe unavailable",
+    }
+    if not callable(readiness_probe):
+        return result
+    try:
+        response = await asyncio.wait_for(readiness_probe(), timeout=timeout_s)
+        status = response.status_code if isinstance(response, JSONResponse) else 200
+        payload = response
+        if isinstance(response, JSONResponse):
+            if len(response.body) > 65536:
+                return result
+            payload = json.loads(response.body)
+        healthy = (
+            200 <= status < 300 and isinstance(payload, dict)
+            and payload.get("status") == "ready"
+        )
+        result.update(ok=healthy, status=status, detail="healthy" if healthy else "backend not ready")
+    except (TimeoutError, asyncio.TimeoutError):
+        result["detail"] = "timeout"
+    except Exception:
+        result["detail"] = "backend probe unavailable"
+    result["latency_ms"] = int((time.monotonic() - started) * 1000)
+    return result
+
+
 async def _probe_engine(timeout_s: float) -> dict[str, object]:
     manifest = load_manifest()
     engine = manifest.service("skeleton")
@@ -152,9 +182,39 @@ async def _probe_engine(timeout_s: float) -> dict[str, object]:
             return finding(False, "identity mismatch")
         if decoded.get("alive") is not True:
             return finding(False, "engine liveness not confirmed")
-        # Project known identity fields only; never reflect arbitrary remote data.
+        # Liveness binds identity; readiness separately binds recovered service
+        # admission. Neither observation certifies optional model capability.
         identity = expected
-        return finding(True, "healthy")
+        remaining = timeout_s - (time.monotonic() - started)
+        if remaining <= 0:
+            return finding(False, "timeout")
+        ready_url = _engine_internal_base() + engine.ingress_prefix + "/health/ready"
+        ready_body = bytearray()
+        async with asyncio.timeout(remaining):
+            async with httpx.AsyncClient(timeout=remaining, follow_redirects=False) as client:
+                async with client.stream(
+                    "GET", ready_url,
+                    headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+                ) as response:
+                    status = response.status_code
+                    if not 200 <= status < 300:
+                        return finding(False, f"HTTP {status}")
+                    if response.headers.get("content-encoding", "identity").strip().lower() not in {"", "identity"}:
+                        return finding(False, "unsupported readiness response encoding")
+                    async for chunk in response.aiter_bytes(chunk_size=4096):
+                        if len(ready_body) + len(chunk) > 8192:
+                            return finding(False, "oversized readiness response")
+                        ready_body.extend(chunk)
+        readiness = json.loads(
+            ready_body.decode("utf-8"), parse_float=finite_number,
+            parse_constant=reject_constant, object_pairs_hook=unique_object,
+        )
+        healthy = (
+            isinstance(readiness, dict)
+            and readiness.get("ready", readiness.get("status") == "up") is True
+            and ("status" not in readiness or readiness["status"] == "up")
+        )
+        return finding(healthy, "healthy" if healthy else "engine not ready")
     except (TimeoutError, httpx.TimeoutException):
         return finding(False, "timeout")
     except (httpx.HTTPError, httpx.InvalidURL, OSError):
@@ -170,25 +230,16 @@ def app_bootstrap() -> dict[str, object]:
     return public_bootstrap_payload()
 
 
-async def _collect_runtime_status(timeout_ms: int) -> dict[str, object]:
+async def _collect_runtime_status(timeout_ms: int, *, readiness_probe=None) -> dict[str, object]:
     timeout_ms = max(250, min(int(timeout_ms), 10_000))
     bootstrap = public_bootstrap_payload()
     timeout_s = timeout_ms / 1000.0
-    engine, mongo = await asyncio.gather(
+    backend, engine, mongo = await asyncio.gather(
+        _probe_backend(readiness_probe, timeout_s),
         _probe_engine(timeout_s),
         _probe_mongo(timeout_s),
     )
-    services = [
-        {
-            "name": "backend",
-            "ok": True,
-            "status": 200,
-            "latency_ms": 0,
-            "detail": "healthy",
-        },
-        engine,
-        mongo,
-    ]
+    services = [backend, engine, mongo]
     product_readiness: dict[str, object]
     try:
         # The single retained observation owns this worker even when all HTTP
@@ -219,7 +270,7 @@ async def _collect_runtime_status(timeout_ms: int) -> dict[str, object]:
         }
 
     return {
-        "ok": all(bool(item["ok"]) for item in services),
+        "ok": all(item["ok"] is True for item in services) and product_readiness["available"] is True,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "application": bootstrap["application"],
         "contract": bootstrap["contract"],
@@ -240,10 +291,10 @@ def _unobserved_status(detail: str) -> dict[str, object]:
         "services": [
             {
                 "name": name,
-                "ok": name == "backend",
-                "status": 200 if name == "backend" else None,
+                "ok": False,
+                "status": None,
                 "latency_ms": 0,
-                "detail": "healthy" if name == "backend" else detail,
+                "detail": detail,
             }
             for name in ("backend", "skeleton", "mongo")
         ],
@@ -267,7 +318,8 @@ async def _runtime_status(timeout_ms: int, *, state=None) -> dict[str, object]:
     if state is None:
         return await _collect_runtime_status(timeout_ms)
     observation = getattr(state, "_public_runtime_observation", None)
-    key = _engine_internal_base()
+    readiness_probe = getattr(state, "backend_readiness_probe", None)
+    key = (_engine_internal_base(), id(readiness_probe))
     if observation is not None:
         task = observation["task"]
         if (
@@ -283,7 +335,7 @@ async def _runtime_status(timeout_ms: int, *, state=None) -> dict[str, object]:
         if not task.done() and observation["key"] != key:
             return _unobserved_status("observation pending for changed configuration")
     if observation is None or observation["task"].done():
-        task = asyncio.create_task(_collect_runtime_status(timeout_ms))
+        task = asyncio.create_task(_collect_runtime_status(timeout_ms, readiness_probe=readiness_probe))
         observation = {"task": task, "completed_at": None, "key": key}
         state._public_runtime_observation = observation
 

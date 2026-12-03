@@ -149,6 +149,14 @@ class SQLiteAsyncConversationAuthority:
             thread_id, message_id, tenant_id=tenant_id, owner_id=owner_id,
         )
 
+    async def user_engine_command(self, thread_id, message_id, *, tenant_id, owner_id):
+        metadata = await self.chat_execution(thread_id, message_id, tenant_id=tenant_id, owner_id=owner_id)
+        return None if metadata is None else metadata["command"]
+
+    async def chat_dispatch_state(self, thread_id, message_id, *, tenant_id, owner_id, record_digest):
+        return self.repository.chat_dispatch(thread_id, message_id, tenant_id=tenant_id,
+            owner_id=owner_id, record_digest=record_digest, action="read")
+
     async def chat_dispatch(
         self, thread_id, message_id, *, tenant_id, owner_id, record_digest, action="read"
     ):

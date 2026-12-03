@@ -587,7 +587,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
       if (!current()) return;
       const selected = controller.getSnapshot();
       if (selected.activeThread?.thread_id !== manage.thread.thread_id) throw new Error('This conversation could not be opened. Refresh and try again.');
-      if (selected.pending && action !== 'export') throw new Error('Finish or stop the reply before changing this conversation.');
+      if (selected.pending && action !== 'export' && action !== 'delete') throw new Error('Finish or stop the reply before changing this conversation.');
       if (action === 'rename') await controller.rename(renameTitle.trim());
       else if (action === 'archive') await controller.archive(manage.thread.state !== 'archived');
       else if (action === 'export') {
@@ -821,7 +821,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
           <Button icon="download-outline" label={mutationBusy ? 'Preparing…' : Platform.OS === 'web' ? 'Download' : 'Save or share'} primary
             disabled={mutationBusy} onPress={() => { void manageAction('export'); }} /></View>
       </> : <>
-        <Text style={s.dialogBody}>“{manage.thread.title}” and its messages will be deleted. This cannot be undone.</Text>
+        <Text style={s.dialogBody}>“{manage.thread.title}” and its messages will be deleted. Any pending reply must stop before deletion is confirmed. Saved memories and files keep their separate retention. This cannot be undone.</Text>
         <View style={s.dialogActions}><Button label="Keep conversation" disabled={mutationBusy} onPress={() => setManage(null)} />
           <Button icon="trash-outline" label={mutationBusy ? 'Deleting…' : 'Delete'} danger disabled={mutationBusy} onPress={() => { void manageAction('delete'); }} /></View>
       </>}

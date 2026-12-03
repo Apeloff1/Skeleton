@@ -1421,5 +1421,35 @@
     "effects": "read-only source audit; no storage admission, source mutation, transfer application, model call, provider, native engine execution, new collection or physical store",
     "failure": "deny unauthenticated or foreign ownership, malformed or out-of-bounds proposals, stale source interpretation and divergent independent replay; never replace strict protocol validation with a stub",
     "qualification": "source_reference_only true, native_engine_executed false, transport_actions_applied false and release_certified false; source connectivity is not a native Godot journey or competitive-quality qualification"
+  },
+  "guarded_local_stack_v2_2026_11_27": {
+    "contract": "machine/ai_app_construction.json#guarded_local_stack_v2_2026_11_27",
+    "status": "construction-in-progress",
+    "activation_authorized_by_declaration": false,
+    "local_only": true,
+    "existing_planes": [
+      "model-provider",
+      "prompt-context",
+      "memory",
+      "retrieval",
+      "data-persistence",
+      "security-safety",
+      "application-api",
+      "engine-api",
+      "operator-control",
+      "deployment-release"
+    ],
+    "physical_store": "mongo",
+    "shared_epoch_and_custody_collections": [
+      "canonical_source_epochs",
+      "canonical_source_writer_sessions",
+      "canonical_source_custody_challenges",
+      "canonical_source_custody_responses",
+      "canonical_source_migrations"
+    ],
+    "retained_source_namespaces": "explicit deployment bindings preserve current application and engine source databases",
+    "migration_and_new_actor": "Fresh isolated namespaces require proven new deployment custody. Upgrades preserve all source databases/data, inventory actual scopes, require backup/restore references and verifiable old-process/credential/session retirement, initialize absent epochs create-only and quarantine uncertain records. No caller quiescent boolean, heartbeat-only proof, automatic WRITING reset, merge or lease takeover. Explicit authenticated onboarding, not source reads, may create an initial epoch only for an admitted new identity after deployment migration, with no pre-existing canonical data and no existing/malformed/writing epoch; concurrency remains create-only.",
+    "reviewer_secrets": "existing operator secret filesystem owner; separate private reviewer role mounts",
+    "vector_authority": "derived only; real /data service; canonical source checked after retrieval"
   }
 }

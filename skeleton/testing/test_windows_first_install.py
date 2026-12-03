@@ -331,12 +331,22 @@ def test_cli_play_without_games_reports_remediation(monkeypatch: pytest.MonkeyPa
 # ------------------------------------------------------------------ integration: real API app
 
 
-def test_real_api_builds_and_returns_files_through_seal_gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("provider", [None, "none"])
+def test_real_api_builds_and_returns_files_through_seal_gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str | None) -> None:
     """The adapter drives the canonical app (seal gate, charter, queue, builder) end to end."""
     from fastapi.testclient import TestClient
 
     from skeleton.api.server import create_app
 
+    for name in (
+        "AI_PROVIDER", "AI_MODEL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "EMERGENT_LLM_KEY",
+        "AI_SECONDARY_API_KEY", "AI_SECONDARY_BASE_URL", "AI_SECONDARY_MODEL", "AI_VERIFICATION_MODEL",
+        "AI_LOCAL_MODEL_PATH", "AI_LOCAL_DEPLOYMENT_PATH", "AI_LOCAL_MODEL_CATALOG_PATH",
+        "AI_LOCAL_GUARD_REQUIRED", "AI_LOCAL_LEGACY_DEV_ACK", "AI_DEPLOYMENT_ENV", "JEEVES_LOCAL_ONLY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    if provider is not None:
+        monkeypatch.setenv("AI_PROVIDER", provider)
     monkeypatch.setenv("GF_SEAL_SECRET", SECRET)
     app = create_app()
     with TestClient(app) as http:

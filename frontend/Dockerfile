@@ -29,6 +29,9 @@ RUN --mount=type=secret,id=proxy_ca \
 FROM deps AS development
 COPY . .
 EXPOSE 3000 8081 19000 19001 19002
+COPY scripts/container-web-health.cjs /app/scripts/container-web-health.cjs
+HEALTHCHECK --interval=30s --timeout=8s --start-period=90s --retries=3 \
+    CMD ["node", "/app/scripts/container-web-health.cjs"]
 CMD ["npx", "expo", "start", "--web", "--port", "3000"]
 
 # Stage 3: Web Build

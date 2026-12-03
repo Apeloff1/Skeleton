@@ -42,6 +42,7 @@ def test_guarded_resident_exclusive_owner_and_no_unprepared_infer():
     session._model=SimpleNamespace(model_id="jeeves",model_digest="a"*64,execution_profile_digest="b"*64)
     session._server=SimpleNamespace(sha256="c"*64)
     session._pins=()
+    session._proc=SimpleNamespace(pid=12345)
     backend=ResidentGuardedGGUF(session)
     with pytest.raises(ProviderPolicyError,match="fresh"):
         ResidentGuardedGGUF(session)

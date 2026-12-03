@@ -552,7 +552,7 @@ class TestLongContextSpool(unittest.TestCase):
             "skeleton.ai.model_runtime.long_context_spool.os.read",
             side_effect=replace_name_after_read,
         ):
-            with self.assertRaisesRegex(LongContextSpoolError, "path changed during read"):
+            with self.assertRaisesRegex(LongContextSpoolError, "(?:path |sequence )changed during read"):
                 read_selected_sequence(source, limit=4096)
         self.assertTrue(replaced)
 

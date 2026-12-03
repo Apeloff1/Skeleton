@@ -917,9 +917,7 @@ func _valid_digest(value: Variant) -> bool:
 
 func _profile_path() -> String:
     if OS.get_environment("SKELETON_FORGE_NATIVE_PROOF") == "1":
-        var data_root: String = OS.get_environment("XDG_DATA_HOME").simplify_path()
-        var user_root: String = ProjectSettings.globalize_path("user://").simplify_path()
-        if OS.get_name() != "Linux" or data_root.is_empty() or not data_root.is_absolute_path() or not user_root.begins_with(data_root.trim_suffix("/") + "/"):
+        if not _native_userdata_isolated():
             return ""
     if not _valid_digest(design_sha256):
         return ""
@@ -1067,9 +1065,7 @@ func _initialize() -> void:
 func _run() -> void:
     # Check the actual engine path before instantiating a game that reads its
     # records. A caller cannot qualify against a real player's data directory.
-    var data_root: String = OS.get_environment("XDG_DATA_HOME").simplify_path()
-    var user_root: String = ProjectSettings.globalize_path("user://").simplify_path()
-    if OS.get_name() != "Linux" or data_root.is_empty() or not data_root.is_absolute_path() or not user_root.begins_with(data_root.trim_suffix("/") + "/"):
+    if not _native_userdata_isolated():
         _fail("private native acceptance data directory required")
         return
     for arg: String in OS.get_cmdline_user_args():
@@ -1344,6 +1340,33 @@ func _fail(reason: String) -> void:
 '''
 
 
+_NATIVE_USERDATA_GD = r'''
+func _native_userdata_isolated() -> bool:
+    var platform_name: String = OS.get_name()
+    var user_root: String = ProjectSettings.globalize_path("user://").replace("\\", "/").simplify_path()
+    var data_root: String = ""
+    if platform_name == "Linux":
+        data_root = OS.get_environment("XDG_DATA_HOME").simplify_path()
+    elif platform_name == "Windows":
+        var proof_root: String = OS.get_environment("SKELETON_FORGE_NATIVE_USERDATA_ROOT").replace("\\", "/").simplify_path()
+        data_root = OS.get_environment("APPDATA").replace("\\", "/").simplify_path()
+        var local_root: String = OS.get_environment("LOCALAPPDATA").replace("\\", "/").simplify_path()
+        if proof_root.is_empty() or not proof_root.is_absolute_path():
+            return false
+        proof_root = proof_root.trim_suffix("/").to_lower()
+        if data_root.to_lower() != proof_root + "/roaming" or local_root.to_lower() != proof_root + "/local":
+            return false
+        data_root = data_root.to_lower()
+        user_root = user_root.to_lower()
+    else:
+        return false
+    return not data_root.is_empty() and data_root.is_absolute_path() and user_root.begins_with(data_root.trim_suffix("/") + "/")
+'''
+
+PLAYABLE_GD += _NATIVE_USERDATA_GD
+SMOKE_GD += _NATIVE_USERDATA_GD
+
+
 def runtime_manifest(spec: Mapping[str, Any]) -> dict[str, Any]:
     """Describe generated source and controls without asserting executed acceptance."""
     gameplay = gameplay_for_spec(spec)
@@ -1423,7 +1446,7 @@ def attach_playable(files: Mapping[str, str], spec: Mapping[str, Any]) -> dict[s
         "- Esc/P pauses; R restarts. Your vitality, objectives and result remain visible.\n"
         "- F6 saves progression records; F9 loads them. Wins, losses and best results are separate for each complete accepted design. Records do not restore your live position, enemies or current level. Completed results also save automatically.\n\n"
         "The CoreLoop startup line proves content-table consistency. It does not prove a human played the game.\n"
-        "The Forge builder executes the maintained input replay in an isolated temporary player-data directory. Direct replay requires a private temporary XDG_DATA_HOME on Linux: `godot --headless --fixed-fps 60 --path . --script res://scripts/runtime/interactive_smoke.gd`. Unsupported data isolation cannot qualify the replay.\n"
+        "The Forge builder executes the maintained input replay in an isolated temporary player-data directory. Linux uses a private temporary XDG_DATA_HOME. Windows uses a fresh SKELETON_FORGE_NATIVE_USERDATA_ROOT with APPDATA set to its Roaming child and LOCALAPPDATA to its Local child; the replay checks the actual user:// path. Use the full Godot engine executable for bounded proof, not a console wrapper. Unsupported or missing data isolation cannot qualify the replay.\n"
         "That replay drives ordinary input/physics, checks a real win, pause, restart and a file-backed save/change/load round trip. Corrupt, foreign and oversized records must leave the current profile unchanged before FORGE_INTERACTIVE_OK is emitted.\n"
         "Rendering, export templates, controller hardware and production release require their own qualification. No external art, audio, model call or network is required by this game.\n"
     )
