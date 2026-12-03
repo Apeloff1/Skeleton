@@ -1,0 +1,167 @@
+# Guarded local operator
+
+`python scripts/provision_guarded_local.py` creates one fresh `full-guarded-local`
+installation through the existing Compose, model deployment, reviewer, source
+migration and application owners. Run it from the exact committed checkout that
+produced the four role images. Host Python 3.11 and the native Docker CLI are
+sufficient on Windows 11 x64 or Linux amd64. Docker must expose its Linux engine;
+no Ubuntu distribution or WSL Linux Docker CLI is assumed.
+
+The default `--phase inspect` reads inputs and observations. Explicit
+`--phase all` performs the installation and a real authenticated chat exercise.
+The command never adopts an ordinary-profile deployment, existing source
+namespace, old writer generation, arbitrary image tag or foreign volume. The
+native Windows Studio application and its Windows Godot binary do not qualify
+the separate Linux container application.
+
+## Inputs
+
+Build all four roles with `scripts/build_guarded_images.py` from the chosen
+commit. Supply its public `guarded-images.env` and `image-build-receipt.json`.
+The operator compares the committed source/tree, actual immutable Linux image
+IDs, configured role identities and executed, physically retired import probes.
+Every helper, canonical provisioning script and Compose file used must match that
+same commit. Uncommitted fixes require a new committed build.
+
+The dedicated readonly download cache must contain the three existing pinned
+Qwen3/Qwen2.5/llama.cpp downloads and
+`Godot_v4.6-stable_linux.x86_64.zip`. The Godot archive must match the Linux SHA512
+pin in `scripts/windows/SkeletonFirstInstall.psm1`. It is explicitly selected
+operator tooling; its observed extracted SHA256 does not manufacture global
+artifact-plane admission. No GGUF or runtime download occurs implicitly.
+
+Supply a dedicated semantic cache with the model and tokenizer in
+`machine/ai_local_embedding_provisioning.json`. Alternatively add
+`--download-embeddings` with `--phase prepare` or `all` to acquire those two
+exact catalog artifacts. Existing files must verify; partial files are retained
+and denied. This flag cannot mutate anything in `inspect` mode.
+
+The real startup account is a private JSON file containing exactly `email` and
+`password`. Use a normalized lowercase email and a password of 8–72 UTF-8 bytes.
+Registration uses the application's existing `default` tenant and performs its
+canonical authenticated actor onboarding before returning a token. Existing
+registration creates a viewer. Obtain any required editor/admin authorization
+through the existing explicit role owner before game-build acceptance; the
+installer does not synthesize a privileged role. Do not use a qualification
+fixture identity. Credentials never belong in command arguments,
+public environment files, source archives or logs.
+
+Keep the account file under an independently restricted directory. On Windows,
+use `scripts.guarded_operator.private_path(directory, directory=True,
+create_acl=True)` immediately after creating its directory and before writing
+credentials. It sets and independently checks a protected current-user-only ACL.
+Use the same helper on the account file with `create_acl=True`. On POSIX use an
+owned 0700 directory and a regular, unlinked 0600 file. A private terminal can
+collect the password through Python `getpass`; avoid shell history and editor
+backup files containing credentials.
+
+A Windows invocation, with paths as examples:
+
+```powershell
+python scripts/provision_guarded_local.py `
+  --source-ref HEAD `
+  --images-env C:\Users\Raymo\Skeleton-guarded-images\guarded-images.env `
+  --build-receipt C:\Users\Raymo\Skeleton-guarded-images\image-build-receipt.json `
+  --operator-root C:\Users\Raymo\Skeleton-guarded-operator `
+  --cache-root "$env:LOCALAPPDATA\Skeleton\downloads\pinned-local-ai-20261202" `
+  --embedding-cache-root "$env:LOCALAPPDATA\Skeleton\downloads\pinned-semantic" `
+  --account-file C:\Users\Raymo\Skeleton-private\startup-account.json `
+  --phase inspect
+```
+
+Repeat the same invocation with `--phase all` to execute. Add
+`--download-embeddings` when explicitly acquiring the semantic cache. POSIX uses
+the same arguments with POSIX absolute paths. The operator root must be new
+under an existing parent on first execution; subsequent invocations must use the
+same root, nonce, source, image IDs, caches and chosen account. The image env is
+public; the operator env, Compose override, phase observations and acceptance
+token are private.
+
+## Executed phases
+
+1. Create nonce/source/role-labelled external Linux volumes. Independently
+   inspect existing exact-labelled volumes, service images, users, mounts and
+   networks before resuming. Every Compose call passes **both** the public image
+   env and private operator env plus the private override. The override declares
+   external native/semantic aliases instead of Windows bind-path interpolation.
+2. Observe the admitted Mongo image's actual `mongodb` UID. Create fresh Mongo
+   root credentials and replica key, private role/data directories and a canonical
+   source binding. Chroma data uses its declared UID 10001. No consumer receives
+   a Docker socket or operator volume.
+3. In a bounded known Linux job, verify and provision the readonly model cache
+   with the existing acquisition owner. Normalize its generic CLI deployments
+   into typed RAW `jeeves`/`jeeves-reviewer` deployments with empty extra arguments,
+   context 4096 and reviewed KV limits. Admit actual fixed-environment native
+   sessions, record their pins and physically close them. Execute the real pinned
+   semantic model and Linux Godot core/version probe. Reobserve native sessions
+   under the actual engine/reviewer UIDs and execute embeddings as engine UID.
+   Model directories become 0700 owned by engine 21028/reviewer 21027; the public
+   Godot directory and binary are 0555. Backend 21029 cannot traverse the models.
+4. Start only authenticated Mongo members. Observe their final replica-aware
+   processes, initialize exactly `guarded-local` with `mongo-0/1/2:27017`, persist
+   the actual `replicaSetId`, and independently observe one PRIMARY and two
+   SECONDARY members. Invoke canonical `publish_fresh_migration` before source
+   namespaces, then `create_scoped_source_principals`; authenticate the scoped
+   principals and verify migration-write denial and custody `purge_at` TTL indexes.
+5. Generate a fresh operator CA, distinct reviewer/source Ed25519 signers and
+   separate mTLS server/client keys. Reviewer DNS is `local-reviewer`, listener
+   `0.0.0.0:8463`; engine/backend listen on `0.0.0.0:8001`. Compute the actual
+   client certificate fingerprint and canonical review-policy hash. Only the
+   operator volume retains the CA private key. Role manifests/files are 0600 in
+   separate 0700 UID-owned directories. The engine explicitly includes the exact
+   canonical chat evidence instruction policy. Parse engine/backend manifests
+   under their actual UIDs before service startup.
+6. Start reviewer, Chroma and source-ready backend. Authenticate/register and
+   explicitly onboard the chosen actual account through existing HTTP routes.
+   Start engine within the source-first retrieval window; require actual backend
+   and engine readiness, then start frontend. No automatic writer replacement or
+   restart is used to make this ordering succeed.
+7. Run the committed `scripts/ai_chat_installed_smoke.py --exercise` using its
+   private token file. Require an actual model-backed conversation completion,
+   canonical persistence, replay verification and current full guarded readiness.
+
+The loopback browser/API defaults are frontend `3000`, backend `8001`, engine
+`8010`. Confirm they are available before execution. Mongo, reviewer and Chroma
+are not published on the host. The public frontend bundle must already contain
+these exact API origins.
+
+## Holds, resumption and recovery
+
+Completed phases are private observations, never readiness authority. Every
+invocation revalidates committed inputs and resource custody; successful final
+execution also reobserves current backend/engine health. `prepare`, `mongo`,
+`roles`, `activate` and `verify` stop after the named cumulative phase.
+
+The installation keeps create-only phase-start/completion files. A role,
+identity or artifact job interrupted before completion leaves an explicit hold:
+never delete its marker or overwrite keys, artifacts, volumes or credentials to
+force a retry. Audit the actual private contents and physical process state.
+Exact completed Mongo migration/principal creation can resume under the observed
+replica identity; uncertain `.prepared` principal credentials remain held. An
+initialized replica whose identity was not persisted is held for audit.
+
+Native admission probes can repeat after their exact labelled physical children
+are retired. Each one-off job has a random exact container identity plus the
+installation nonce; timeout/cancellation retires and independently verifies
+absence of that job. Consumer state is retained. No `down -v`, foreign cleanup,
+automatic stale-session retirement, namespace wipe or credential reassignment is
+part of this installer.
+
+An unclean backend writer death can retain source custody. Inspect its canonical
+writer/migration recovery evidence and use the existing audited operator process;
+clock expiry or process absence does not authorize session takeover. A
+`retrieval-held` phase likewise requires inspection and an explicit reviewed
+recovery. The installer does not restart an active generation automatically.
+
+Certificates expire after 29 days. Renewing trust requires explicit operator
+certificate/policy re-admission and the corresponding safe consumer drain; this
+command will not overwrite an existing trust generation. Preserve the operator
+volume and private receipts in the existing backup/recovery process. Do not
+restore old mutable databases over a newer active source generation.
+
+A completed installer exercise does **not** certify trained review quality,
+enterprise readiness or complete product acceptance. Finish the real browser
+journey, review and memory/source mutation checks, physical stop/restart and
+retrieval recovery, and original game build/play acceptance before reporting the
+installed application fully qualified. The command reports those remaining gates
+explicitly and keeps `full_stack_qualified` false.

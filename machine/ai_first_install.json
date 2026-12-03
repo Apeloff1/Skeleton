@@ -28,7 +28,17 @@
     "skeleton/app/studio_readiness.py",
     "scripts/install_game_desktop_toolchains.py",
     "scripts/windows/SkeletonFirstInstall.psm1",
-    "packaging/windows/native-constraints.txt"
+    "packaging/windows/native-constraints.txt",
+    "scripts/provision_guarded_local.py",
+    "scripts/guarded_operator/__init__.py",
+    "scripts/guarded_operator/artifacts.py",
+    "scripts/guarded_operator/roles.py",
+    "scripts/guarded_operator/mongo.py",
+    "scripts/guarded_operator/compose.py",
+    "docs/install/guarded-local-operator.md",
+    "scripts/provision_local_ai.py",
+    "scripts/ai_chat_installed_smoke.py",
+    "machine/ai_local_embedding_provisioning.json"
   ],
   "services": [
     "mongo",
@@ -43,7 +53,8 @@
     "preflight": "python -m skeleton app check --runtime",
     "diagnostics": "python -m skeleton app doctor --live --json",
     "launch": "python -m skeleton app up",
-    "stop": "python -m skeleton app down"
+    "stop": "python -m skeleton app down",
+    "guarded_local_operator": "python scripts/provision_guarded_local.py --help"
   },
   "invariants": [
     "Reuse the existing application assembly, Docker Compose supervisor, provider boundary and canonical data stores; create no service or model executor.",
@@ -116,7 +127,10 @@
   },
   "native_windows_godot_userdata": {
     "owner": "skeleton/forge/playtest.py",
-    "consumers": ["skeleton/forge/quality_gate.py", "skeleton/app/windows_first_install.py"],
+    "consumers": [
+      "skeleton/forge/quality_gate.py",
+      "skeleton/app/windows_first_install.py"
+    ],
     "policy": "The existing native Godot playtest owner may admit Windows only with a fresh private per-run qualification directory and per-child APPDATA plus LOCALAPPDATA rooted there. Never alter the parent process environment or reuse ordinary user Godot state. Retain the private context until physical child exit and bounded drainage; cancellation, timeout or unknown termination cannot release it early.",
     "binary": "Use the pinned full Godot_v4.6-stable_win64.exe engine for bounded proof; the small _console.exe wrapper is not the proof process and cannot substitute for physical engine exit. Ordinary explicit GUI play retains its existing owner.",
     "acceptance": "Actual pinned Windows Godot must write user:// data into the isolated per-child Roaming/Godot/app_userdata tree and exit successfully before the platform is qualified. Real core-loop/input/save proof remains required. A mocked platform name, configured environment, fixture or health response cannot establish native game readiness."
@@ -165,5 +179,13 @@
     "native_setup": "Existing pinned operator installers only; no browser shell, automatic firmware/content download or readiness inferred from configuration.",
     "dragon_bootstrap": "SKL_DRAGON_RUNTIME_BOOTSTRAP=1 initializes empty existing practice/knowledge schemas on backend_data; never approves raw crawled knowledge or starts automatic training.",
     "documentation": "docs/ai/STUDIO_INSTALLATION_AND_NATIVE_READINESS.md"
+  },
+  "guarded_local_operator": {
+    "contract": "machine/ai_app_construction.json#guarded_local_stack_v2_2026_11_27.bootstrap.operator_installation_2026_12_03",
+    "runbook": "docs/install/guarded-local-operator.md",
+    "profile": "full-guarded-local",
+    "default": "Read-only inspect; explicit prepare/all performs create-only phased operator work through canonical owners.",
+    "scope": "Fresh independently labelled private installation only; no consumer operator authority, foreign adoption, writer retirement or destructive recovery.",
+    "evidence": "Exact image/source receipts, actual Linux UID native/semantic execution, authenticated replica/migration/principals/onboarding and real product chat; full stack qualification remains false pending browser/restart/source/memory/game acceptance."
   }
 }

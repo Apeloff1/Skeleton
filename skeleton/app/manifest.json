@@ -269,7 +269,16 @@
     "machine/ai_local_model_provisioning.json",
     "machine/enterprise_ai_superiority.json",
     "machine/enterprise_ai_implementation_notes_index.json",
-    "scripts/chroma_backup.py"
+    "scripts/chroma_backup.py",
+    "scripts/provision_guarded_local.py",
+    "scripts/guarded_operator/__init__.py",
+    "scripts/guarded_operator/artifacts.py",
+    "scripts/guarded_operator/roles.py",
+    "scripts/guarded_operator/mongo.py",
+    "scripts/guarded_operator/compose.py",
+    "docs/install/guarded-local-operator.md",
+    "scripts/provision_local_ai.py",
+    "scripts/ai_chat_installed_smoke.py"
   ],
   "architecture": {
     "contract": "machine/architecture.json",
@@ -345,6 +354,13 @@
       "verify live cross-process writer custody, actual reviewer and native tokenizer session",
       "activate guarded registry and run recovery under the same identities",
       "publish capability-scoped ready only after actual acceptance"
-    ]
+    ],
+    "operator_installation": {
+      "contract": "machine/ai_app_construction.json#guarded_local_stack_v2_2026_11_27.bootstrap.operator_installation_2026_12_03",
+      "entrypoint": "python scripts/provision_guarded_local.py",
+      "runbook": "docs/install/guarded-local-operator.md",
+      "host": "Python 3.11 stdlib with native Docker CLI; Linux amd64 engine; Windows current-user private ACL or POSIX owner-only custody",
+      "qualification": "Actual native/semantic admission, authenticated source migration/onboarding and product chat exercise; remaining acceptance gates are explicit, never inferred."
+    }
   }
 }
