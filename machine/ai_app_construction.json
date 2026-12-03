@@ -10784,6 +10784,7 @@
       "delivery_authority": "The exact execution-scoped activation gate hashes actual execution/actor/context/native-request/source-binding custody and both immutable signed-review phase receipts, then obtains a live backend-signed majority delivery-authorization CAS receipt through its same MongoSourceCustodyVerifier. CanonicalGuardedLocalService withholds output until receipt validation and a final active-custody check; the local adapter requires that receipt in v2. This linearizes authorization against acknowledged revocation; it cannot retract network bytes previously authorized."
     },
     "native_local": {
+      "canonical_final_text": "The existing cognitive terminal-output contract requires nonempty outer-whitespace-normalized text. Apply only that existing exact str.strip normalization at the canonical guarded native delivery owner before creating signed postflight evidence or delivery authorization. Retain raw generation provenance separately; review, delivery CAS, returned provider text, terminal output and delegated persisted memory must bind the same normalized UTF-8 bytes. Never normalize, repair or replace text after postflight review, infer a changed output from a hash lookup, or relax exact-byte writeback validation. Actual trained output with outer whitespace must pass the whole protected memory-persistence journey before this path qualifies.",
       "framing_admission": "For declared ChatML profiles, independently tokenize conversation content without trusted framing under both actual native parse_special modes. If a literal content sequence would become a native control token, protected preparation denies it before generation; a byte Merkle echo alone is not proof of role framing. Generic tokenizer roundtrips remain available for identity tests, no content is silently rewritten and ordinary Unicode is preserved. Reviewer evidence JSON may encode angle brackets as Unicode escapes only when decoded JSON values are byte-equivalent to the signed evidence.",
       "process_environment": "Trusted guarded CPU roles provide a deterministic finite native process environment before execution-profile admission: PATH=/usr/local/bin:/usr/bin:/bin and explicit reviewed absence/values for ambient accelerator and OpenMP controls. Effective environment remains hashed and checked; restart or laptop PATH changes cannot silently alter admitted artifact identity. New stable profile pins require explicit operator acquisition/qualification, never copying current backend identity as approval.",
       "exact_backends": [
@@ -10850,6 +10851,18 @@
       "graph": "Canonical root project.dependencies plus local-inference, independently pinned and resolved for Python 3.11 Windows x64. The backend passlib dependency graph is not a native constraint source. The required public constraint file is included in the exact source archive; absence denies bootstrap before virtual-environment mutation. Installing real NumPy/Pillow dependencies does not acquire a model or authorize guarded execution."
     },
     "bootstrap": {
+      "first_run_auth_surface": "The existing guarded frontend may start after the backend and engine services have started so that authentication/setup UI is available during source-first admission. Rendering that UI does not admit product/model requests or certify readiness: backend and engine full health, canonical source custody, trained review and retrieval gates remain unchanged. No frontend or installer may equate service_started, source-ready or a successful static page with full application readiness.",
+      "guarded_godot_toolchain": {
+        "owners": [
+          "scripts/guarded_operator/artifacts.py",
+          "Dockerfile.guarded",
+          "docker-compose.guarded.yml",
+          "skeleton/forge/playtest.py"
+        ],
+        "artifact": "Reuse the existing Windows/Linux first-install Godot 4.6-stable Linux x86_64 archive identity and pinned SHA-512, verify the exact main-engine member and record its observed SHA-256/size. Publish the executable create-only on the existing admitted Linux native-assets volume at godot/Godot_v4.6-stable_linux.x86_64. No Windows binary, console wrapper, unsigned substitute, new executor or private model/key volume is introduced.",
+        "consumer": "Mount the existing admitted artifact root read-only in only the existing compiler-owning engine/backend roles and bind canonical SKELETON_GODOT_BIN to /app/local-ai/godot/Godot_v4.6-stable_linux.x86_64. Role-private model paths retain exact Linux UID/mode separation; a public tool does not expose private credentials. Use existing isolated temporary XDG user-data and bounded physical child execution; explicit operator artifact selection remains distinguished from artifact-plane global admission.",
+        "acceptance": "Actual Linux container import, core-loop and interactive save/restart proof under the target role UID and read-only/cgroup configuration are required. Native Windows success, a mounted path, an executable bit or version output cannot certify container game execution."
+      },
       "operator_installation_2026_12_03": {
         "owner": "Existing first-install/deployment tooling orchestrating canonical guarded role, migration, artifact and source owners; never a consumer runtime or source authority.",
         "public_paths": [
