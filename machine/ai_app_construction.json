@@ -10880,6 +10880,33 @@
           "ambiguous mutation, missing command, sidecar failure, oversized inventory and lost acknowledgement never report complete",
           "restart, stale-source and stale-vector replay cannot restore withdrawn canonical eligibility"
         ]
+      },
+      "guarded_attachment_reconstruction": {
+        "owners": [
+          "backend/core/chat_attachments.py",
+          "backend/core/chat_sessions.py",
+          "backend/core/guarded_sources.py",
+          "backend/routes/ai.py",
+          "skeleton/context/sources/artifact.py",
+          "skeleton/ai/runtime/inference/canonical_owner_source_loader.py",
+          "skeleton/persistence/guarded_source_reader.py",
+          "skeleton/persistence/source_writer_custody.py",
+          "skeleton/app/guarded_migration.py"
+        ],
+        "source": "Use only existing CORE_DB chat_attachments original Mongo records on the explicitly attested conversation database. Add that exact collection to the closed deployment source inventory and read-only source principal grants. Existing deployments require explicit audited nonempty migration; never silently change binding or adopt old namespaces.",
+        "inputs": "Add closed guarded_source_inputs v2 while preserving explicit v1 conversation/context/memory compatibility. Persist at most four exact current attachment selectors containing attachment_id and identity_digest, including budget-omitted original candidates, under the actual majority-fenced prepared user-message metadata. Do not promote historical selectors or copy signed projection plaintext as authority.",
+        "reconstruction": "Point-read exact original attachment records and independently verify tenant/actor/thread ownership, active lifecycle, payload SHA256, extracted/context byte hashes, extractor version, media metadata, rights and governance before rebuilding the existing canonical artifact segment. No filesystem path, extraction rerun, upload echo or digest-only handoff substitutes for the original record. Preserve existing 5MiB original, 48KiB extraction and 128KiB context bounds.",
+        "custody": "Bind original upload/publication, delete/retire and cleanup source mutations to the exact existing actor source epoch and known writer inventory. Extraction may precede the lease but no authoritative record publication may escape it. Protected scopes cannot use unfenced mutation by replacing/clearing their epoch. Disable automatic Mongo TTL content mutation for this collection through explicit existing migration custody before activation; guarded cleanup uses bounded exact-record existing lifecycle owners and never a tenant-wide unleased sweep. Derived quota counters do not grant source authority.",
+        "lifetime": "Selected optional material and selected canonical memories must remain valid strictly beyond the durable operation deadline; expired or too-short-lived candidates deny. Enforce existing deadline-based release rules and source epoch ordering against acknowledged explicit withdrawal. Unknown lifecycle or absent deadline cannot become implicit approval.",
+        "scope": "This declaration enables only original Mongo attachments under admitted custody. Crawler passages and direct Dragon SQLite checkpoints remain explicitly unavailable in guarded context until their original consent, revision, owner association and fenced mutation/reconstruction contracts are implemented. Canonical memories in an explicitly selected dragon namespace retain the already admitted canonical-memory path.",
+        "acceptance": [
+          "actual original record to ContextCompiler and independent source loader exact candidate reconstruction",
+          "selected and budget-omitted inventory, unchanged v1 plain conversation compatibility",
+          "cross-actor/tenant/thread, changed original/extraction/rights/version/digest and unavailable media deny",
+          "upload/delete/cleanup epoch fencing, protected TTL migration and read-only principal write denial",
+          "expiry before operation deadline and mutation during awaited review deny; acknowledged withdrawal orders before future release",
+          "nonempty migration and replay preserve original identities without silent rebinding"
+        ]
       }
     },
     "installer_readiness": "The existing installer may require AI readiness explicitly with --require-ai/require_ai=True and --start. Base service success alone does not satisfy this mode: a bounded canonical provider observation must identify the exact configured provider, configured readiness and required local guard. Observation is not actual model-judgment or target-laptop qualification, which needs authenticated exercised product requests.",
