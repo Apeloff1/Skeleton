@@ -352,13 +352,22 @@ export async function requestConversationDeletion(
   thread: ConversationThread,
   input: ConversationRequestOptions = {},
 ): Promise<ConversationThread> {
-  const path = '/api/v1/conversations/' + encodeURIComponent(thread.thread_id)
-    + '?expected_thread_version=' + encodeURIComponent(String(thread.version));
+  validateConversationThread(thread);
+  if ([thread.tenant_id, thread.owner_id].some(value => typeof value !== 'string' || !value || value.trim() !== value || value.length > 512)) {
+    invalidConversation('The conversation owner could not be confirmed before deletion. Reopen it before retrying Delete.');
+  }
+  const expected = { threadId: thread.thread_id, tenantId: thread.tenant_id, ownerId: thread.owner_id, version: thread.version };
+  const path = '/api/v1/conversations/' + encodeURIComponent(expected.threadId)
+    + '?expected_thread_version=' + encodeURIComponent(String(expected.version));
   const data = await requireData(
-    api.delete<{ thread: ConversationThread }>(path, requestOptions(input)),
-    'Could not request conversation deletion.',
+    api.delete<{ thread: ConversationThread; deletion_state: string; complete: boolean }>(path, requestOptions(input)),
+    'Conversation deletion is not confirmed. Keep this conversation and retry Delete when it is ready.',
   );
-  return data.thread;
+  const deleted = validateConversationThread(data.thread, expected.threadId);
+  if (data.complete !== true || data.deletion_state !== 'deleted' || deleted.state !== 'deleted'
+    || deleted.tenant_id !== expected.tenantId || deleted.owner_id !== expected.ownerId
+    || deleted.version < expected.version) invalidConversation('The server did not confirm complete deletion of this conversation. Keep it for recovery and retry Delete.');
+  return deleted;
 }
 
 
