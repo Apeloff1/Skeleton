@@ -10980,10 +10980,11 @@
         "build_files": [
           "Dockerfile.guarded",
           "Dockerfile.guarded.dockerignore",
-          "scripts/build_guarded_images.py"
+          "scripts/build_guarded_images.py",
+          "scripts/guarded_operator/process.py"
         ],
         "base_image": "python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34",
-        "platforms": "Pinned upstream Linux amd64/arm64 glibc base; Windows Docker Desktop must use its Linux VM. Backend bcrypt4 and engine bcrypt5 dependency graphs remain separate. Native and semantic artifacts, private role files, secrets and source databases never enter image contexts.",
+        "platforms": "Pinned upstream Linux amd64/arm64 glibc base; Windows Docker Desktop must use its Linux VM. Backend and engine dependency graphs remain independently resolved and both admit their current declared bcrypt5 owner. Native and semantic artifacts, private role files, secrets and source databases never enter image contexts.",
         "roles": {
           "engine": {
             "uid": 21028,
@@ -11003,7 +11004,8 @@
           }
         },
         "provenance": "Known builder archives the reviewed Git commit into a fresh bounded public-only context, builds known targets only, observes actual Docker image IDs and import/UID checks, and emits immutable local image references. A local image ID is distinguished from a registry manifest digest; no push or release approval is inferred.",
-        "failure": "Missing Linux Docker daemon, unsupported platform, insufficient workspace reserve, unpinned or missing declared source, failed build/import/UID proof or cancellation prevents successful build receipt. An image being built/probed does not initialize replicas, change source epochs, acquire models, create private role credentials or establish guarded/laptop/model readiness."
+        "failure": "Missing Linux Docker daemon, unsupported platform, insufficient workspace reserve, unpinned or missing declared source, failed build/import/UID proof or cancellation prevents successful build receipt. An image being built/probed does not initialize replicas, change source epochs, acquire models, create private role credentials or establish guarded/laptop/model readiness.",
+        "physical_build_custody": "On Windows, the known builder uses a stdlib Windows Job Object with kill-on-close. A gated fixed Python wrapper cannot spawn the exact Docker command until assignment of its retained process handle and job membership is independently observed. Docker/buildx descendants inherit that same private job. Timeout/cancellation retires the job and observes active process count zero; PID enumeration or killing a parent CLI alone is not drainage. Failed job admission denies the build. Retain daemon build history and independently observe cancelled build work before restart; no foreign process or daemon restart is authorized. POSIX retains its existing bounded owned process path."
       }
     },
     "acceptance": [
