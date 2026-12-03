@@ -27,7 +27,7 @@ from .mongo_source_epoch import (
 PROTOCOL_VERSION = "source-writer-v2"
 SOURCE_SCHEMA = "skeleton.canonical-source-binding.v2"
 COLLECTIONS = {
-    "conversation": ("conversation_threads", "conversation_messages", "conversation_memento_frames"),
+    "conversation": ("conversation_threads", "conversation_messages", "conversation_memento_frames", "chat_attachments"),
     "memory": ("canonical_memory_records", "canonical_memory_idempotency", "canonical_memory_revisions", "canonical_memory_projection_outbox"),
     "epoch": ("canonical_source_epochs", "canonical_source_writer_sessions", "canonical_source_custody_challenges", "canonical_source_custody_responses", "canonical_source_migrations"),
 }
@@ -212,8 +212,15 @@ def source_writer_inventory() -> dict[str, Any]:
             "conversation": list(_CONVERSATION_WRITER_METHODS),
             "memory": ["commit", "tombstone", *_MEMORY_INTERNAL_MUTATION_METHODS],
             "memento": ["publish", "retire_thread"],
-            "derived_only": ["mark_projection_published"],
-            "held": ["delete_thread_with_governance", "execute_due_retention", "execute_governed_deletion"],
+            "attachments": ["upload_attachment", "_publish_attachment", "_recover_attachment_pending",
+                            "_commit_attachment", "_cleanup_owner", "delete_attachment",
+                            "retire_attachment_record", "_retire_attachment_record_owned", "retire_conversation_attachments"],
+            "memory_retirement": {"schema": "skeleton.canonical-memory-withdrawal-writer.v1",
+                "owner": "backend/core/canonical_memory.py",
+                "methods": ["withdraw", "_withdraw_owned", "_publish_receipt", "verify_inventory"],
+                "modes": ["withdraw", "expiry"]},
+            "derived_only": ["mark_projection_published", "_reserve_quota", "_release_quota"],
+            "held": ["execute_due_retention", "execute_governed_deletion"],
             "driver_retry_policy": {"retry_writes": False, "retry_reads": False},
             "collections": {key: list(names) for key, names in COLLECTIONS.items()}}
 

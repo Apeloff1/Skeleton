@@ -642,7 +642,17 @@ def fence_conversation_write(method):
         tenant_id, actor_id = kwargs.get("tenant_id"), kwargs.get("owner_id")
         if type(tenant_id) is not str or type(actor_id) is not str:
             raise MongoSourceEpochError("canonical conversation write actor missing")
-        async with epoch.writer(tenant_id=tenant_id, actor_id=actor_id):
+        active = epoch._active.get()
+        nested = (active is not None and active.task is asyncio.current_task()
+                  and active.tenant_id == tenant_id and active.actor_id == actor_id)
+        expected = None
+        if not nested and method.__name__ not in {"create_thread", "_begin_owned_retirement", "_retire_owned_thread"}:
+            # A late finalizer must fail before WRITING after a thread is
+            # retired. Bind this read-only preflight to the same actor epoch;
+            # a concurrent retirement then fails the acquisition CAS safely.
+            expected = await epoch.read_epoch(tenant_id=tenant_id, actor_id=actor_id, context_id=actor_id)
+            await self._source_write_preflight(method.__name__, args, kwargs)
+        async with epoch.writer(tenant_id=tenant_id, actor_id=actor_id, expected_epoch=expected):
             return await method(self, *args, **kwargs)
 
     guarded.__canonical_source_writer_fence__ = "conversation"
@@ -802,6 +812,7 @@ _CONVERSATION_WRITER_METHODS = (
     "edit_user_message", "bind_user_request_refs",
     "bind_user_engine_command", "bind_regeneration_request",
     "transition_regeneration_dispatch", "set_state",
+    "_begin_owned_retirement", "_retire_owned_thread",
 )
 _MEMORY_WRITER_METHODS = {
     "commit": "memory_commit",
@@ -861,6 +872,8 @@ def verify_canonical_source_writer_inventory(*, conversation: Any, memory: Any, 
         if getattr(type(conversation), name, None) is not expected:
             raise MongoSourceEpochError("canonical dispatch read facade override: " + name)
         _require_unshadowed_writer(conversation, expected, name)
+    expected = getattr(MongoConversationAuthority, "_source_write_preflight", None)
+    _require_unshadowed_writer(conversation, expected, "_source_write_preflight")
     for name, fence in _MEMORY_WRITER_METHODS.items():
         method = getattr(MongoMemoryRepository, name, None)
         if getattr(method, "__canonical_source_writer_fence__", None) != fence:

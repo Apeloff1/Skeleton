@@ -18,6 +18,8 @@ import re
 import time
 from typing import Any, Dict, List, Literal, Optional
 import uuid
+from functools import wraps
+import inspect
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -50,7 +52,7 @@ from core.model_catalog import (
 )
 from core.chat_turn_lifecycle import ChatTurnLifecycle
 from core.chat_turns import chat_turn_authority
-from core.conversations import ConversationStorageUnavailable, conversation_authority
+from core.conversations import MongoConversationAuthority, ConversationStorageUnavailable, conversation_authority
 from core.engine_client import (
     EngineAuthorizationError,
     EngineClient,
@@ -105,6 +107,27 @@ from skeleton.persistence.conversation_repository import (
 
 logger = logging.getLogger("CodeDock.AI")
 router = APIRouter(prefix="/ai", tags=["AI Assistant v16"])
+
+
+def _live_conversation_result(handler):
+    """Recheck awaited projections immediately before product exposure."""
+    signature = inspect.signature(handler)
+    @wraps(handler)
+    async def guarded(*args, **kwargs):
+        bound = signature.bind_partial(*args, **kwargs).arguments
+        result = await handler(*args, **kwargs)
+        if type(result) is dict and getattr(conversation_authority, "canonical_source_epoch", None) is not None:
+            projected = result.get("thread")
+            thread_id = projected.get("thread_id") if type(projected) is dict else bound.get("thread_id")
+            if type(thread_id) is str and type(bound.get("user")) is dict:
+                tenant_id, owner_id = _chat_identity(bound["user"])
+                try:
+                    current = await conversation_authority.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+                    MongoConversationAuthority.require_readable_thread(current)
+                except Exception as exc:
+                    raise _chat_error(exc) from exc
+        return result
+    return guarded
 chat_turn_lifecycle = ChatTurnLifecycle(chat_turn_authority)
 AI_MODES = {
     "explain": {
@@ -1795,6 +1818,7 @@ def _chat_context_attachment_refs(
 
 
 @router.post("/chat", dependencies=[Depends(dragon_foreground)])
+@_live_conversation_result
 async def ai_chat(
     request: AIChatRequest,
     user=Depends(require_role("viewer")),
@@ -2758,6 +2782,7 @@ async def ai_chat(
 
 
 @router.get("/chat/turns/{thread_id}")
+@_live_conversation_result
 async def get_ai_chat_turn(
     thread_id: str,
     idempotency_key: str = Query(..., min_length=1, max_length=1024),
@@ -3421,6 +3446,7 @@ async def get_ai_chat_turn(
 
 
 @router.get("/chat/turns/{thread_id}/events")
+@_live_conversation_result
 async def get_ai_chat_turn_events(
     thread_id: str,
     idempotency_key: str = Query(..., min_length=1, max_length=1024),
@@ -4145,6 +4171,68 @@ async def chat_readiness(user=Depends(require_role("viewer"))):
     }
 
 
+class MemoryWithdrawalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    namespace: str = Field(min_length=1, max_length=256)
+    expected_version: int = Field(strict=True, ge=1)
+    expected_epoch: int = Field(strict=True, ge=2)
+    mode: Literal["withdraw", "expiry"] = "withdraw"
+
+    @model_validator(mode="after")
+    def exact_guards(self):
+        if self.namespace != self.namespace.strip() or self.expected_epoch % 2:
+            raise ValueError("normalized namespace and stable even source epoch required")
+        return self
+
+
+@router.get("/memory/{memory_id}/retirement")
+async def memory_retirement_guard(memory_id: str, namespace: str = Query(min_length=1, max_length=256),
+                                  user=Depends(require_role("viewer"))):
+    """Expose exact optimistic guards without returning retained memory text."""
+    from core.canonical_memory import canonical_memory_repository
+    from skeleton.persistence.memory_repository import MemoryNotFound
+    from skeleton.persistence.mongo_source_epoch import MongoSourceEpochError
+    tenant_id, actor_id = _chat_identity(user)
+    repository = canonical_memory_repository
+    epoch = repository.canonical_source_epoch
+    if epoch is None or not getattr(repository, "_source_epoch_required", False):
+        raise HTTPException(503, detail={"code": "memory_retirement_unavailable", "message": "Memory withdrawal is unavailable."})
+    if namespace != namespace.strip():
+        raise HTTPException(422, detail="Normalized namespace required")
+    try:
+        before = await epoch.read_epoch(tenant_id=tenant_id, actor_id=actor_id, context_id=actor_id)
+        record = await repository.get(memory_id, tenant_id=tenant_id, namespace=namespace, include_tombstoned=True)
+        if record.subject_id != actor_id:
+            raise MemoryNotFound("memory unavailable")
+        if await epoch.read_epoch(tenant_id=tenant_id, actor_id=actor_id, context_id=actor_id) != before:
+            raise HTTPException(409, detail="Memory changed while its retirement guards were read.")
+    except MemoryNotFound:
+        raise HTTPException(404, detail="Memory not found") from None
+    except MongoSourceEpochError:
+        raise HTTPException(503, detail={"code": "memory_retirement_held", "message": "Memory source custody is held."}) from None
+    return {"schema": "skeleton.canonical-memory-retirement-guard.v1", "memory_id": record.memory_id,
+            "namespace": record.namespace, "version": record.version, "source_epoch": before,
+            "state": record.state.value, "expires_at": None if record.expires_at is None else record.expires_at.isoformat()}
+
+
+@router.post("/memory/{memory_id}/withdraw")
+async def withdraw_memory(memory_id: str, body: MemoryWithdrawalRequest, user=Depends(require_role("viewer"))):
+    from core.canonical_memory import CanonicalMemoryWithdrawalError, withdraw_canonical_memory
+    from skeleton.persistence.memory_repository import MemoryConflict, MemoryNotFound
+    from skeleton.persistence.mongo_source_epoch import MongoSourceEpochError
+    tenant_id, actor_id = _chat_identity(user)
+    try:
+        return await withdraw_canonical_memory(tenant_id=tenant_id, actor_id=actor_id, memory_id=memory_id,
+            namespace=body.namespace, expected_version=body.expected_version,
+            expected_epoch=body.expected_epoch, mode=body.mode)
+    except MemoryNotFound:
+        raise HTTPException(404, detail="Memory not found") from None
+    except (MemoryConflict, MongoSourceEpochError):
+        raise HTTPException(409, detail={"code": "memory_retirement_conflict", "message": "Memory or source custody changed. Inspect this record before retrying."}) from None
+    except CanonicalMemoryWithdrawalError:
+        raise HTTPException(503, detail={"code": "memory_retirement_held", "message": "Memory withdrawal is held. No completion was confirmed."}) from None
+
+
 async def _unadmitted_terminal(thread, user_message, metadata, *, tenant_id, owner_id, failure_code):
     operation_id, execution_id = _chat_turn_ids(thread.thread_id, user_message.message_id)
     turn = await chat_turn_lifecycle.get_if_present(operation_id, tenant_id=tenant_id, owner_id=owner_id)
@@ -4201,6 +4289,7 @@ async def _unadmitted_terminal(thread, user_message, metadata, *, tenant_id, own
 
 
 @router.post("/chat/turns/{thread_id}/resume")
+@_live_conversation_result
 async def resume_ai_chat_turn(
     thread_id: str, request: AIChatResumeRequest, user=Depends(require_role("viewer"))
 ):
@@ -4400,6 +4489,10 @@ async def stream_ai_chat_turn(
         progress_digest = None
         started = time.monotonic()
         last_heartbeat = started
+        async def current_content_scope():
+            current = await conversation_authority.get_thread(thread_id,
+                tenant_id=stream_scope[0], owner_id=stream_scope[1])
+            MongoConversationAuthority.require_readable_thread(current)
         try:
             while time.monotonic() - started < 120:
                 # StreamingResponse owns the single ASGI disconnect listener.
@@ -4414,6 +4507,7 @@ async def stream_ai_chat_turn(
                     ).hexdigest()
                     if current_progress_digest != progress_digest:
                         progress_digest = current_progress_digest
+                        await current_content_scope()
                         yield frame(
                             "chat.progress",
                             {
@@ -4428,8 +4522,10 @@ async def stream_ai_chat_turn(
                 )
                 for event in page["events"]:
                     sequence, event_digest = event["sequence"], event["event_digest"]
+                    await current_content_scope()
                     yield frame("chat.event", event, str(sequence) + ":" + event_digest)
                 if status.get("terminal") and not page["has_more"]:
+                    await current_content_scope()
                     yield frame(
                         "chat.final", {**status, "thread_id": thread_id, "idempotency_key": idempotency_key}
                     )

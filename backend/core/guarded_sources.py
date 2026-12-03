@@ -30,18 +30,29 @@ def _durable(database):
 
 
 class GuardedApplicationSources:
-    def __init__(self, *, binding, epoch, conversation, memory, custodian):
+    def __init__(self, *, binding, epoch, conversation, memory, custodian,
+                 attachment_owner=None, memory_retirement_owner=None):
         self.binding, self.epoch, self.conversation, self.memory, self.custodian = binding, epoch, conversation, memory, custodian
+        self.attachment_owner = attachment_owner
+        self.memory_retirement_owner = memory_retirement_owner
 
     def verify_inventory(self) -> str:
         self.binding.assert_owners(conversation=self.conversation, memory=self.memory, epoch=self.epoch)
         verify_canonical_source_writer_inventory(conversation=self.conversation, memory=self.memory, epoch=self.epoch)
         if not self.conversation._source_epoch_required or not self.memory._source_epoch_required:
             raise SourceCustodyError("application source epoch is not required")
+        from core.chat_attachments import verify_guarded_attachment_custody
+        verify_guarded_attachment_custody(owner=self.attachment_owner, conversation=self.conversation,
+            epoch=self.epoch, binding=self.binding)
+        if self.memory_retirement_owner is not None:
+            self.memory_retirement_owner.verify_inventory()
+            self.conversation.verify_retirement_inventory()
         return source_writer_inventory_digest()
 
     async def start(self) -> None:
         self.verify_inventory()
+        if self.attachment_owner is not None:
+            await self.attachment_owner.verify_storage()
         await self.custodian.start()
 
     async def close(self) -> None:
@@ -51,6 +62,7 @@ class GuardedApplicationSources:
     async def read_current_context(self, *, tenant_id: str, actor_id: str,
                                    context_id: str, thread_id: str, turn_id: str) -> dict:
         self.verify_inventory()
+        await self.attachment_owner.verify_storage()
         if not thread_id:
             document = await self.conversation.messages.find_one({"_id": turn_id, "author_type": "user"}, {"thread_id": 1})
             if type(document) is not dict or type(document.get("thread_id")) is not str:
@@ -162,7 +174,12 @@ async def install_guarded_sources(*, binding: SourceDeploymentBinding, epoch_dat
         setattr(memory, attr, memory_db[name])
     conversation.require_source_epoch(epoch)
     memory.require_source_epoch(epoch)
-    owner = GuardedApplicationSources(binding=binding, epoch=epoch, conversation=conversation, memory=memory, custodian=None)
+    from core.chat_attachments import install_guarded_attachment_custody
+    attachment_owner = await install_guarded_attachment_custody(conversation=conversation, epoch=epoch, binding=binding)
+    from core.canonical_memory import bind_canonical_memory_withdrawal_owner
+    memory_retirement_owner = bind_canonical_memory_withdrawal_owner()
+    owner = GuardedApplicationSources(binding=binding, epoch=epoch, conversation=conversation, memory=memory, custodian=None,
+        attachment_owner=attachment_owner, memory_retirement_owner=memory_retirement_owner)
     owner.verify_inventory()
     from core.canonical_memory import build_reviewed_memory_writeback
     reviewed_memory_writer = build_reviewed_memory_writeback(
