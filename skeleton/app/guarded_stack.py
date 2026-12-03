@@ -232,18 +232,28 @@ def _validate_backend(config):
 
 
 def _instruction_policies(policy):
-    from skeleton.context.instruction_policy import InstructionPolicy
+    from skeleton.context.instruction_policy import CHAT_EVIDENCE_POLICY, InstructionPolicy
     inventory=policy["instruction_policies"]
     expected={item.name for item in fields(InstructionPolicy)}
-    if (type(inventory) is not list or len(inventory)!=1
+    if (type(inventory) is not list or len(inventory) not in (1, 2)
             or any(type(item) is not dict or set(item)!=expected for item in inventory)):
         raise GuardedStackError("closed supported instruction policy inventory required")
-    result=tuple(InstructionPolicy(**item) for item in inventory)
+    try:
+        result=tuple(InstructionPolicy(**item) for item in inventory)
+    except (TypeError, ValueError):
+        raise GuardedStackError("closed supported instruction policy inventory required") from None
     primary=result[0]
     if (primary.policy_id!="backend.ai.chat.jeeves" or primary.version!=str(policy["version"])
             or type(primary.schema_version) is not int
+            or inventory[0]["source_type"]!="product-policy" or inventory[0]["data_class"]!="internal"
             or hashlib.sha256(primary.instructions.encode("utf-8")).hexdigest()!=policy["sha256"]):
         raise GuardedStackError("primary instruction bytes differ from independent policy pin")
+    if len(result)==2:
+        evidence=result[1]
+        if (type(evidence.schema_version) is not int or evidence!=CHAT_EVIDENCE_POLICY
+                or inventory[1]["data_class"]!=CHAT_EVIDENCE_POLICY.data_class):
+            raise GuardedStackError("only the fixed canonical chat evidence policy is supported")
+        return (primary,CHAT_EVIDENCE_POLICY)
     return result
 
 
@@ -336,7 +346,7 @@ class TrustedGuardedStack:
     def __init__(self,config: GuardedEngineConfig):
         if type(config) is not GuardedEngineConfig:raise GuardedStackError("frozen engine role required")
         self.config=config;self._config=config.to_dict();self._client=None;self._session=None
-        self._reviewer=None;self._adapter=None;self.gate=None;self.embedding_provider=None
+        self._reviewer=None;self._adapter=None;self._memory_writer=None;self.gate=None;self.embedding_provider=None
         self._initialized=False;self._closed=False;self._binding=None;self._epoch=None;self._memory=None;self._verifier=None
         self._close_task = None
 
@@ -344,6 +354,12 @@ class TrustedGuardedStack:
     def adapter(self):
         if self._closed or self._adapter is None:raise GuardedStackError("engine source binding has not completed")
         return self._adapter
+
+    @property
+    def memory_writer(self):
+        if self._closed or self._adapter is None or self._memory_writer is None:
+            raise GuardedStackError("engine delegated memory binding has not completed")
+        return self._memory_writer
 
     async def initialize(self):
         if self._initialized or self._closed:raise GuardedStackError("guarded stack initialization is single-use")
@@ -425,6 +441,7 @@ class TrustedGuardedStack:
         if type(service) is not EngineExecutionService or service.require_explicit_start is not True:
             raise GuardedStackError("exact durable held-start engine authority required")
         from skeleton.persistence.guarded_source_reader import SignedExecutionSourceFactory
+        from skeleton.persistence.source_writer_custody import DelegatedCanonicalMemoryWriter
         from skeleton.ai.runtime.inference.engine_submission_snapshot import ScopedEngineCompiledSnapshotReader
         from skeleton.ai.runtime.inference.resident_guarded_gguf import resident_guard_components,compose_guarded_resident_adapter
         source=SignedExecutionSourceFactory(service=service,binding=self._binding,verifier=self._verifier,
@@ -435,7 +452,9 @@ class TrustedGuardedStack:
         self.gate.set_scope_resolver(reader.resolve_execution_scope)
         components=replace(resident_guard_components(self._backend,snapshots=reader,reviewer=self._reviewer),
             require_bound_review=True,review_authority=self.gate.review_authority,review_timeout_seconds=30.0)
+        writer=DelegatedCanonicalMemoryWriter(verifier=self._verifier,service=service,epoch=self._epoch)
         self._adapter=compose_guarded_resident_adapter(self._backend,components=components,activation_gate=self.gate)
+        self._memory_writer=writer
         return components
 
     def observation(self):
