@@ -143,6 +143,16 @@ def build_command(role, identity, iid_path, platform):
 
 
 def run_build(command, context, log, *, timeout):
+    if os.name == "nt":
+        if __package__:
+            from .guarded_operator.process import ProcessCustodyError, run_windows_build
+        else:
+            from guarded_operator.process import ProcessCustodyError, run_windows_build
+        try:
+            return run_windows_build(command, context, log, timeout=timeout,
+                environment={**os.environ, "DOCKER_BUILDKIT": "1"})
+        except ProcessCustodyError as failure:
+            raise ImageBuildError(str(failure)) from None
     with context.open("rb") as source, log.open("xb") as output:
         process = subprocess.Popen(command, stdin=source, stdout=output, stderr=subprocess.STDOUT,
                                    env={**os.environ, "DOCKER_BUILDKIT": "1"})
@@ -266,7 +276,7 @@ def build(repository, reference, roles, output_directory, *, min_free_gib=8, tim
                     contexts[kind] = (path, archive_context(repository, identity["commit"], path, frontend=kind == "frontend"))
                 path, context_receipt = contexts[kind]
                 iid = Path(temp) / (role + ".iid")
-                run_build(build_command(role, identity, iid, receipt["platform"]), path,
+                process_custody = run_build(build_command(role, identity, iid, receipt["platform"]), path,
                           output_directory / (role + ".log"), timeout=timeout)
                 image = iid.read_text().strip()
                 if not _IMAGE.fullmatch(image):
@@ -283,7 +293,8 @@ def build(repository, reference, roles, output_directory, *, min_free_gib=8, tim
                     raise ImageBuildError("built image role import or OS identity proof failed")
                 receipt["images"][role] = {"local_image_id": image, "registry_manifest_digest": None,
                     "configured_user": inspected[0].get("Config", {}).get("User"),
-                    "runtime_uid": UIDS[role], "context": context_receipt, "probe": probe}
+                    "runtime_uid": UIDS[role], "context": context_receipt, "probe": probe,
+                    "build_process_custody": process_custody}
         receipt["phase"] = "built-and-import-probed"
         _write_new(output_directory / "guarded-images.env", "".join(
             IMAGE_VARIABLES[role] + "=" + receipt["images"][role]["local_image_id"] + "\n" for role in roles))
