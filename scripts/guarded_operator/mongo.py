@@ -387,7 +387,7 @@ with MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000, sock
     for kind in ("backend", "engine"):
         user, role = credentials[kind + "_user"], credentials[kind + "_role"]
         users = client.admin.command("usersInfo", user)["users"]
-        roles = client.admin.command("rolesInfo", role)["roles"]
+        roles = client.admin.command("rolesInfo", role, showPrivileges=True)["roles"]
         if (len(users) != 1 or users[0].get("roles") != [{"role": role, "db": "admin"}]
                 or len(roles) != 1 or ordered(roles[0].get("privileges", [])) != ordered(specifications[kind]["privileges"])
                 or ordered(roles[0].get("roles", [])) != ordered(specifications[kind]["roles"])):

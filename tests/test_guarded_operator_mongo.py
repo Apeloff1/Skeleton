@@ -128,6 +128,7 @@ def test_migration_job_orders_canonical_publication_principals_and_ttl_and_holds
 
     tmp_path.chmod(0o700)
     events, stored, indexes = [], {}, {}
+    role_observations = []
     binding = SourceDeploymentBinding.from_wire(_binding())
     credentials = {kind + suffix: ("mongodb://" + kind if suffix == "_uri" else kind)
                    for kind in ("backend", "engine") for suffix in ("_uri", "_user", "_role")}
@@ -173,14 +174,20 @@ def test_migration_job_orders_canonical_publication_principals_and_ttl_and_holds
         def __getitem__(self, name):
             return Database()
 
-        def command(self, name, target=None):
+        def command(self, name, target=None, **options):
             if name == "replSetGetConfig":
                 return {"config": {"_id": "guarded-local", "settings": {"replicaSetId": IDENTITY},
                                    "members": [{"host": host} for host in MEMBERS]}}
             if name == "usersInfo":
                 return {"users": [{"roles": [{"role": target, "db": "admin"}]}]}
             if name == "rolesInfo":
-                return {"roles": [specs[target]]}
+                role_observations.append(options)
+                # Actual Mongo rolesInfo omits privileges by default. Merely
+                # authenticating root or naming a role does not observe them.
+                observed = {"role": target, "db": "admin", "roles": specs[target]["roles"]}
+                if options.get("showPrivileges") is True:
+                    observed["privileges"] = specs[target]["privileges"]
+                return {"roles": [observed]}
             if name == "connectionStatus":
                 return {"authInfo": {"authenticatedUsers": [{"user": self.uri.split("//")[1], "db": "admin"}]}}
             raise AssertionError(name)
@@ -226,6 +233,7 @@ def test_migration_job_orders_canonical_publication_principals_and_ttl_and_holds
     source = source.replace('Path("/run/mongo-secrets")', "Path(" + repr(str(secret_dir)) + ")")
     exec(compile(source, "operator-job", "exec"), {})
     assert events == ["publish", "attachment-ttl", "principals", "ttl:canonical_source_custody_challenges", "ttl:canonical_source_custody_responses"]
+    assert role_observations == [{"showPrivileges": True}, {"showPrivileges": True}]
     assert (tmp_path / "source-principals.json").stat().st_mode & 0o777 == 0o600
     assert "never-print-this-password" not in capsys.readouterr().out
     events.clear()
