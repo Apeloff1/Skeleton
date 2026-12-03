@@ -363,6 +363,81 @@ def publish_fresh_migration(operator_client: Any, binding: SourceDeploymentBindi
     return record
 
 
+def retire_empty_attachment_ttl(operator_client: Any, binding: SourceDeploymentBinding,
+                                 *, migration_authorization_sha256: str) -> dict[str, Any]:
+    """Explicit operator repair for an empty, already audited fresh namespace.
+
+    Nonempty upgrades require their own backup and retired-writer evidence;
+    this narrow operation never fabricates that authority or rewrites data.
+    Runtime installation only denies TTL and never calls this mutator.
+    """
+    if (type(binding) is not SourceDeploymentBinding
+            or type(migration_authorization_sha256) is not str
+            or not _HEX.fullmatch(migration_authorization_sha256)):
+        raise GuardedMigrationError("explicit attachment migration authority required")
+    record = _collection(operator_client[binding.epoch_database], "canonical_source_migrations").find_one(
+        {"_id": binding.digest})
+    if (not _matches_binding(record, binding) or record.get("kind") != "deployment"
+            or record.get("phase") != "active" or record.get("authorization_sha256") != migration_authorization_sha256
+            or record.get("retirement_evidence", {}).get("mode") != "new-isolated-local-replica-set"
+            or record["retirement_evidence"].get("prior_source_databases_present") is not False):
+        raise GuardedMigrationError("audited fresh attachment migration required")
+    collection = _collection(operator_client[binding.conversation_database], "chat_attachments")
+    migrations = _collection(operator_client[binding.epoch_database], "canonical_source_migrations")
+    receipt_id = sha256((binding.digest + "\0chat_attachments\0ttl-retirement").encode()).hexdigest()
+    prior = migrations.find_one({"_id": receipt_id})
+    from pymongo.errors import OperationFailure
+    try:
+        before = list(collection.list_indexes())
+    except OperationFailure as exc:
+        if exc.code != 26:
+            raise GuardedMigrationError("attachment index inventory unavailable") from None
+        before = []
+    if len(before) > 64:
+        raise GuardedMigrationError("attachment index inventory exceeds bounds")
+    if prior is not None:
+        receipt = {key: value for key, value in prior.items() if key != "_id"}
+        material = {key: value for key, value in receipt.items() if key != "retirement_sha256"}
+        if (set(receipt) != {"schema", "binding_sha256", "migration_authorization_sha256", "collection",
+                "source_count", "retired_indexes", "automatic_ttl", "retirement_sha256"}
+                or receipt["schema"] != "skeleton.guarded-attachment-ttl-retirement.v1"
+                or receipt["binding_sha256"] != binding.digest
+                or receipt["migration_authorization_sha256"] != migration_authorization_sha256
+                or receipt["collection"] != "chat_attachments" or receipt["source_count"] != 0
+                or receipt["automatic_ttl"] is not False or type(receipt["retired_indexes"]) is not list
+                or receipt["retirement_sha256"] != sha256(_canonical(material)).hexdigest()
+                or any("expireAfterSeconds" in index for index in before)):
+            raise GuardedMigrationError("original attachment TTL retirement differs")
+        # Exact original migration replay may observe subsequently admitted
+        # data. It grants no new binding or index mutation authority.
+        return receipt
+    if collection.find_one({}, {"_id": 1}) is not None:
+        raise GuardedMigrationError("nonempty attachment source requires audited upgrade preservation")
+    retired = []
+    for index in before:
+        if "expireAfterSeconds" not in index:
+            continue
+        if list(index.get("key", {}).items()) != [("expires_at", 1)]:
+            raise GuardedMigrationError("unknown attachment TTL requires audited upgrade")
+        collection.drop_index(index["name"])
+        retired.append(index["name"])
+    try:
+        after = list(collection.list_indexes())
+    except OperationFailure as exc:
+        if exc.code != 26:
+            raise GuardedMigrationError("attachment TTL retirement observation unavailable") from None
+        after = []
+    if any("expireAfterSeconds" in index for index in after) or collection.find_one({}, {"_id": 1}) is not None:
+        raise GuardedMigrationError("attachment storage changed during TTL retirement")
+    receipt = {"schema": "skeleton.guarded-attachment-ttl-retirement.v1", "binding_sha256": binding.digest,
+        "migration_authorization_sha256": migration_authorization_sha256,
+        "collection": "chat_attachments", "source_count": 0, "retired_indexes": retired,
+        "automatic_ttl": False}
+    receipt["retirement_sha256"] = sha256(_canonical(receipt)).hexdigest()
+    migrations.insert_one({"_id": receipt_id, **receipt})
+    return receipt
+
+
 def local_process_identity(pid: int) -> dict[str, Any]:
     """Capture a known deployment process before its owning supervisor drains it."""
     if type(pid) is not int or pid <= 1:

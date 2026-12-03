@@ -196,15 +196,24 @@ def test_migration_job_orders_canonical_publication_principals_and_ttl_and_holds
         return record
 
     def principals(client, binding, *, seed_hosts, private_manifest):
-        assert events == ["publish"]
+        assert events == ["publish", "attachment-ttl"]
         events.append("principals")
         stored["principals"] = True
         canonical._write_private_new(private_manifest, {"schema": "skeleton.guarded-source-principals.v2",
             "phase": "active", "binding": binding.to_wire(), "credentials": credentials})
         return credentials
 
+    def attachment_ttl(client, binding, *, migration_authorization_sha256):
+        assert migration_authorization_sha256 == stored['migration']['authorization_sha256']
+        if not stored.get('attachment_ttl'):
+            assert events == ['publish']
+            events.append('attachment-ttl')
+            stored['attachment_ttl'] = True
+        return {'automatic_ttl': False}
+
     monkeypatch.setattr(canonical, "publish_fresh_migration", publish)
     monkeypatch.setattr(canonical, "create_scoped_source_principals", principals)
+    monkeypatch.setattr(canonical, "retire_empty_attachment_ttl", attachment_ttl)
     import pymongo
     monkeypatch.setattr(pymongo, "MongoClient", Client)
     secret_dir = tmp_path / "mongo-secret-test"
@@ -216,7 +225,7 @@ def test_migration_job_orders_canonical_publication_principals_and_ttl_and_holds
     source = source.replace('Path("/run/operator")', "Path(" + repr(str(tmp_path)) + ")")
     source = source.replace('Path("/run/mongo-secrets")', "Path(" + repr(str(secret_dir)) + ")")
     exec(compile(source, "operator-job", "exec"), {})
-    assert events == ["publish", "principals", "ttl:canonical_source_custody_challenges", "ttl:canonical_source_custody_responses"]
+    assert events == ["publish", "attachment-ttl", "principals", "ttl:canonical_source_custody_challenges", "ttl:canonical_source_custody_responses"]
     assert (tmp_path / "source-principals.json").stat().st_mode & 0o777 == 0o600
     assert "never-print-this-password" not in capsys.readouterr().out
     events.clear()

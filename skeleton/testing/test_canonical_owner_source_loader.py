@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from types import SimpleNamespace
 from uuid import UUID
@@ -345,7 +345,8 @@ async def test_explicit_selection_reloads_only_selected_records_across_canonical
     unrelated = replace(memory_record("not selected"), memory_id=str(UUID(int=903)))
     memory = SelectedMemory(selected, other_namespace, unrelated)
     owner = loader(memory=memory, memory_namespace="memory", shared_epoch=Epoch(),
-                   memory_selection=decode_guarded_chat_source_inputs(source_inputs(selected, other_namespace))[1])
+                   memory_selection=decode_guarded_chat_source_inputs(source_inputs(selected, other_namespace))[1],
+                   valid_through=datetime.now(timezone.utc) + timedelta(minutes=2))
     current = await owner.read_current(tenant_id=TENANT, actor_id=ACTOR, context_id=CONTEXT)
     assert {segment.content for segment in current.segments} == {"canonical payload", "owned memory", "other selected"}
     assert memory.reads == [(TENANT, record.namespace, record.memory_id)
@@ -366,7 +367,8 @@ async def test_explicit_selection_denies_current_scope_lifecycle_and_revision_dr
     candidate = memory_record("changed payload") if damage == "payload" else replace(original, **changes.get(damage, {}))
     memory = SelectedMemory(*(() if damage == "missing" else (candidate,)))
     owner = loader(memory=memory, memory_namespace="memory", shared_epoch=Epoch(),
-        memory_selection=decode_guarded_chat_source_inputs(source_inputs(original))[1])
+        memory_selection=decode_guarded_chat_source_inputs(source_inputs(original))[1],
+        valid_through=datetime.now(timezone.utc) + timedelta(minutes=2))
     with pytest.raises((SealedContextBoundaryError, SealedContextIntegrityError)):
         await owner.read_current(tenant_id=TENANT, actor_id=ACTOR, context_id=CONTEXT)
 
@@ -384,4 +386,33 @@ def test_closed_source_inputs_deny_ambiguous_or_undeclared_selectors(damage):
     else: value["memory"] *= 9
     with pytest.raises(SealedContextBoundaryError):
         decode_guarded_chat_source_inputs(value)
-    assert decode_guarded_chat_source_inputs(None) == (None, ())
+    assert decode_guarded_chat_source_inputs(None) == (None, (), ())
+
+
+@pytest.mark.asyncio
+async def test_selected_memory_must_survive_entire_durable_execution_window():
+    record = replace(memory_record(), expires_at=datetime.now(timezone.utc) + timedelta(seconds=30))
+    memory = SelectedMemory(record)
+    selectors = decode_guarded_chat_source_inputs(source_inputs(record))[1]
+    with pytest.raises(SealedContextBoundaryError, match="deadline"):
+        loader(memory=memory, memory_namespace="memory", shared_epoch=Epoch(), memory_selection=selectors)
+    bound = loader(memory=memory, memory_namespace="memory", shared_epoch=Epoch(), memory_selection=selectors,
+        valid_through=datetime.now(timezone.utc) + timedelta(minutes=2))
+    with pytest.raises(SealedContextBoundaryError, match="deadline"):
+        await bound.read_current(tenant_id=TENANT, actor_id=ACTOR, context_id=CONTEXT)
+
+
+@pytest.mark.parametrize('damage', ['duplicate', 'unknown-field', 'missing-attachments', 'foreign-schema', 'digest'])
+def test_v2_attachment_selection_is_closed_and_v1_is_preserved(damage):
+    value = source_inputs()
+    value.update(schema='skeleton.guarded-chat-source-inputs.v2', attachments=[{
+        'attachment_id': str(UUID(int=911)), 'identity_digest': 'a' * 64}])
+    assert decode_guarded_chat_source_inputs(value)[2] == ((str(UUID(int=911)), 'a' * 64),)
+    assert decode_guarded_chat_source_inputs(source_inputs()) == (None, (), ())
+    if damage == 'duplicate': value['attachments'] *= 2
+    elif damage == 'unknown-field': value['attachments'][0]['path'] = '/untrusted'
+    elif damage == 'missing-attachments': value.pop('attachments')
+    elif damage == 'foreign-schema': value['schema'] = 'skeleton.guarded-chat-source-inputs.v3'
+    else: value['attachments'][0]['identity_digest'] = 'A' * 64
+    with pytest.raises(SealedContextBoundaryError):
+        decode_guarded_chat_source_inputs(value)

@@ -1622,15 +1622,18 @@ async def _prepare_new_chat_execution(
         tenant_id=tenant_id,
         owner_id=owner_id,
         created_at=instant,
+        valid_through=instant + timedelta(seconds=client.config.execution_timeout_s),
     )
     # These are this turn's actual compiler candidates, including candidates
     # omitted by the token budget. Causal history dependencies are merged later
     # and must never become this turn's optional source selection.
     source_inputs = {
-        "schema": "skeleton.guarded-chat-source-inputs.v1",
+        "schema": "skeleton.guarded-chat-source-inputs.v2" if request.attachment_refs else "skeleton.guarded-chat-source-inputs.v1",
         "request_context": request.context or None,
         "memory": [dict(pin) for pin in dependencies.get("memory", [])],
     }
+    if request.attachment_refs:
+        source_inputs["attachments"] = []
     attachment_pins = []
     attachment_segments = []
     for attachment_ref in request.attachment_refs:
@@ -1641,6 +1644,7 @@ async def _prepare_new_chat_execution(
                 owner_id=owner_id,
                 attachment_refs=(attachment_ref,),
                 created_at=message.created_at,
+                valid_through=instant + timedelta(seconds=client.config.execution_timeout_s),
             )
         except ChatAttachmentError as exc:
             raise HTTPException(
@@ -1648,6 +1652,8 @@ async def _prepare_new_chat_execution(
                 detail={"code": "attachment_context_unavailable", "message": str(exc)},
             ) from exc
         attachment_segments.extend(admitted.segments)
+        source_inputs["attachments"].extend({"attachment_id": row["attachment_id"],
+            "identity_digest": row["identity_digest"]} for row in admitted.attachments)
         attachment_pins.append(
             {
                 "thread_id": thread.thread_id,

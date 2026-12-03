@@ -291,7 +291,8 @@ from urllib.parse import quote
 from pymongo import MongoClient
 from pymongo.errors import OperationFailure
 from skeleton.app.guarded_migration import (publish_fresh_migration, create_scoped_source_principals,
-    migration_record_digest, source_role_specifications, _read_private_json, _write_private_new)
+    migration_record_digest, source_role_specifications, retire_empty_attachment_ttl,
+    _read_private_json, _write_private_new)
 from skeleton.persistence.source_writer_custody import SourceDeploymentBinding
 
 value = json.loads(__OPERATOR_INPUT__)
@@ -348,6 +349,11 @@ with MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000, sock
                 or existing.get("retirement_evidence", {}).get("replica_set_id") != expected_custody["replica_set_id"]):
             raise RuntimeError("migration authority differs; audited recovery required")
         record = existing
+    # Only the known operator migration owns automatic index retirement.
+    # This precedes all source principals and application writer admission;
+    # nonempty unbound namespaces hold rather than becoming fresh installs.
+    attachment_ttl = retire_empty_attachment_ttl(client, binding,
+        migration_authorization_sha256=record["authorization_sha256"])
     if manifest.exists():
         principals = _read_private_json(manifest)
         if (principals.get("schema") != "skeleton.guarded-source-principals.v2"

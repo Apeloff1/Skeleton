@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -114,6 +114,7 @@ async def signed_reader(real_sources, tmp_path, request):
     thread, message = canonical_records()
     config = getattr(request, 'param', 'started')
     source_binding, policies, context = None, (), None
+    thread_seeded, attachment_dependencies = False, []
     if type(config) is dict:
         from skeleton.context.compiler import ContextCompiler
         from skeleton.context.instruction_policy import CHAT_EVIDENCE_POLICY, InstructionPolicy
@@ -137,17 +138,37 @@ async def signed_reader(real_sources, tmp_path, request):
             artifact_segment(artifact_id='chat-context:' + message.message_id, content=request_context,
                 tenant_id=TENANT, purpose='model-inference', created_at=message.created_at,
                 data_class=thread.data_class, retention_class='ephemeral-chat-context', priority=600, relevance=0.8))
+        if config.get('attachment'):
+            from skeleton.testing.test_guarded_attachment_record import attachment_row
+            from core.chat_attachments import resolve_attachment_context
+            from core.conversations import _thread_doc
+            original_attachment = attachment_row(tenant_id=TENANT, owner_id=ACTOR, thread_id=THREAD)
+            async with epoch.writer(tenant_id=TENANT, actor_id=ACTOR):
+                await application.conversation.threads.insert_one(_thread_doc(thread))
+                await application.attachment_owner.collection.insert_one(original_attachment)
+            thread_seeded = True
+            attachment_ref = 'chat-attachment://' + original_attachment['attachment_id']
+            message = replace(message, attachment_refs=(*message.attachment_refs, attachment_ref))
+            original_resolution = await resolve_attachment_context(thread_id=THREAD, tenant_id=TENANT,
+                owner_id=ACTOR, attachment_refs=(attachment_ref,), created_at=message.created_at,
+                valid_through=datetime.now(timezone.utc) + timedelta(minutes=5))
+            segments += original_resolution.segments
+            attachment_dependencies.append({'thread_id': THREAD, 'attachment_ref': attachment_ref,
+                'source_snapshot': [[segment.segment_id, segment.content_digest] for segment in original_resolution.segments]})
         operation_id = str(uuid5(NAMESPACE_URL, 'skeleton-ai-chat:' + thread.thread_id + ':' + message.message_id))
         execution_id = str(uuid5(NAMESPACE_URL, 'skeleton-ai-chat-execution:' + operation_id))
         context = ContextCompiler().compile(operation_id=operation_id, execution_id=execution_id,
             turn_id=message.message_id, tenant_id=TENANT, purpose='model-inference',
-            budget=ContextBudget(16000, 1024, 0, 1024, 256, 4000, 4000, 4000),
+            budget=ContextBudget(16000, 1024, 0, 1024, 256, 4000, 1 if config.get('omitted') else 4000, 4000),
             segments=segments, compiled_at=message.created_at)
         if config.get('bound', True):
             source_binding = {'schema': 'skeleton.guarded-chat-source-inputs.v1',
                 'request_context': request_context, 'memory': [{'namespace': selected.namespace,
                 'memory_id': selected.memory_id, 'version': selected.version,
                 'payload_digest': selected.payload_digest}]}
+            if config.get('attachment'):
+                source_binding.update(schema='skeleton.guarded-chat-source-inputs.v2', attachments=[{
+                    'attachment_id': original_attachment['attachment_id'], 'identity_digest': original_attachment['identity_digest']}])
     command = chat_command(thread.thread_id, message.message_id, context=context)
     service = guarded_service(tmp_path)
     service.submit(command, verified_service_principal='codedock-backend', defer_start=True)
@@ -166,8 +187,12 @@ async def signed_reader(real_sources, tmp_path, request):
             dependencies={'memory': [{'namespace': selected.namespace, 'memory_id': selected.memory_id,
                 'version': selected.version, 'payload_digest': selected.payload_digest}],
                 **({'guarded_source_inputs': source_binding} if source_binding is not None else {})})
+        if attachment_dependencies:
+            private_metadata['_chat_execution'] = prepare_metadata(command, request_digest='d' * 64,
+                dependencies={**private_metadata['_chat_execution']['dependencies'], 'attachments': attachment_dependencies})
     async with epoch.writer(tenant_id=TENANT, actor_id=ACTOR):
-        await application.conversation.threads.insert_one(_thread_doc(thread))
+        if not thread_seeded:
+            await application.conversation.threads.insert_one(_thread_doc(thread))
         await application.conversation.messages.insert_one({**_message_doc(message), '_commit_state': 'committed',
             '_chat_engine_command': raw_command, '_chat_engine_command_digest': sha256(encoded).hexdigest(),
             **private_metadata})
@@ -326,6 +351,38 @@ async def test_actual_selected_memory_revision_or_actor_change_denies_signed_sou
         # decoder and scope check; it is not an application mutation API.
         async with epoch.writer(tenant_id=TENANT, actor_id=ACTOR):
             await application.memory.records.update_one({'memory_id': pin['memory_id']}, {'$set': {'subject_id': 'foreign-actor'}})
+    with pytest.raises(SealedContextBoundaryError):
+        await inspect(factory, command)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('signed_reader', [{'bound': True, 'attachment': True},
+    {'bound': True, 'attachment': True, 'omitted': True}], indirect=True)
+async def test_original_mongo_attachment_reconstructs_entire_actual_compiler_inventory(signed_reader):
+    factory, command, application, _, _, _ = signed_reader
+    current = await inspect(factory, command)
+    assert current.source_snapshot == command.compiled_context.source_snapshot
+    assert len(current.source_snapshot) == 6
+    metadata = await application.conversation.chat_execution(THREAD, MESSAGE, tenant_id=TENANT, owner_id=ACTOR)
+    binding = metadata['dependencies']['guarded_source_inputs']
+    assert binding['schema'] == 'skeleton.guarded-chat-source-inputs.v2' and len(binding['attachments']) == 1
+    assert not any('payload' in pin or 'context_text' in pin for pin in binding['attachments'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('signed_reader', [{'bound': True, 'attachment': True}], indirect=True)
+@pytest.mark.parametrize('damage', ['payload', 'rights', 'deleted', 'actor', 'expiry'])
+async def test_changed_or_withdrawn_original_attachment_never_uses_prepared_handoff_bytes(signed_reader, damage):
+    from datetime import timedelta
+    factory, command, application, epoch, _, _ = signed_reader
+    metadata = await application.conversation.chat_execution(THREAD, MESSAGE, tenant_id=TENANT, owner_id=ACTOR)
+    pin = metadata['dependencies']['guarded_source_inputs']['attachments'][0]
+    update = {'payload': b'changed original'} if damage == 'payload' else (
+        {'rights': ['training']} if damage == 'rights' else {'status': 'deleted'} if damage == 'deleted'
+        else {'owner_id': 'foreign-actor'} if damage == 'actor' else
+        {'expires_at': datetime.now(timezone.utc) + timedelta(seconds=1)})
+    async with epoch.writer(tenant_id=TENANT, actor_id=ACTOR):
+        await application.attachment_owner.collection.update_one({'_id': pin['attachment_id']}, {'$set': update})
     with pytest.raises(SealedContextBoundaryError):
         await inspect(factory, command)
 

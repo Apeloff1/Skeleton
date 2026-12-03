@@ -58,7 +58,7 @@ def test_binding_roundtrip_fixed_collections_and_data_databases_remain_distinct(
 
 
 @pytest_asyncio.fixture
-async def real_sources():
+async def real_sources(monkeypatch):
     config_path = Path('/workspace/verticals-runtime/guarded-v2/mongo.json')
     if not config_path.is_file():
         pytest.skip('Private real replica-set qualification configuration is absent')
@@ -87,7 +87,13 @@ async def real_sources():
     from core.guarded_sources import GuardedApplicationSources
     conversation = MongoConversationAuthority(client[names[0]], canonical_source_epoch=epoch)
     memory = MongoMemoryRepository(client[names[1]], canonical_source_epoch=epoch)
-    owner = GuardedApplicationSources(binding=value, epoch=epoch, conversation=conversation, memory=memory, custodian=None)
+    from core import chat_attachments
+    monkeypatch.setattr(chat_attachments, "_SOURCE_OWNER", None)
+    monkeypatch.setattr(chat_attachments, "_SOURCE_REQUIRED", False)
+    attachment_owner = await chat_attachments.install_guarded_attachment_custody(
+        conversation=conversation, epoch=epoch, binding=value)
+    owner = GuardedApplicationSources(binding=value, epoch=epoch, conversation=conversation, memory=memory,
+        custodian=None, attachment_owner=attachment_owner)
     custodians = []
     def custodian(*, key=None, inventory=None, context=None):
         result = MongoSourceWriterCustodian(epoch._database, binding=value,

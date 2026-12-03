@@ -19,11 +19,14 @@ silently represented by the conversation/memory inventory.
 from __future__ import annotations
 
 from hashlib import sha256
+from datetime import datetime, timezone
 import json
 from typing import Any, Protocol
+from uuid import UUID
 
 from skeleton.context.sources.conversation import conversation_message_segment
 from skeleton.context.sources.memory import memory_record_segment
+from skeleton.context.sources.artifact import conversation_attachment_segment
 from skeleton.contracts.conversation import ConversationThreadState
 from skeleton.context.sealed_sandwich import (
     SealedContextBoundaryError, SealedContextIntegrityError, SealedContextLimitError,
@@ -34,16 +37,17 @@ _MAX_ITEMS = 2000
 _MAX_BYTES = 16 * 1024 * 1024
 
 
-def decode_guarded_chat_source_inputs(value: object) -> tuple[str | None, tuple[tuple[str, str, int, str], ...]]:
+def decode_guarded_chat_source_inputs(value: object) -> tuple[str | None, tuple[tuple[str, str, int, str], ...], tuple[tuple[str, str], ...]]:
     """Validate data retained on the canonical USER row, never a handoff.
 
     Missing legacy data grants no optional inventory. The tuple result is
     detached from the signed wire object before any awaited owner reads.
     """
     if value is None:
-        return None, ()
-    if (type(value) is not dict or set(value) != {"schema", "request_context", "memory"}
-            or value["schema"] != "skeleton.guarded-chat-source-inputs.v1"):
+        return None, (), ()
+    v2 = type(value) is dict and value.get("schema") == "skeleton.guarded-chat-source-inputs.v2"
+    if (type(value) is not dict or set(value) != {"schema", "request_context", "memory"} | ({"attachments"} if v2 else set())
+            or value["schema"] not in {"skeleton.guarded-chat-source-inputs.v1", "skeleton.guarded-chat-source-inputs.v2"}):
         raise SealedContextBoundaryError("canonical request source input schema invalid")
     context = value["request_context"]
     if context is not None:
@@ -71,7 +75,24 @@ def decode_guarded_chat_source_inputs(value: object) -> tuple[str | None, tuple[
             raise SealedContextBoundaryError("canonical memory selection identity invalid")
         seen.add((namespace, memory_id))
         result.append((namespace, memory_id, version, digest))
-    return context, tuple(result)
+    attachments, seen = [], set()
+    candidates = value.get("attachments", [])
+    if type(candidates) is not list or len(candidates) > 4:
+        raise SealedContextBoundaryError("canonical attachment selection exceeds bounds")
+    for pin in candidates:
+        if type(pin) is not dict or set(pin) != {"attachment_id", "identity_digest"}:
+            raise SealedContextBoundaryError("canonical attachment selection schema invalid")
+        identifier, digest = pin["attachment_id"], pin["identity_digest"]
+        try:
+            canonical_id = str(UUID(identifier))
+        except (ValueError, TypeError, AttributeError):
+            raise SealedContextBoundaryError("canonical attachment identifier invalid") from None
+        if (type(identifier) is not str or canonical_id != identifier or identifier in seen
+                or type(digest) is not str or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)):
+            raise SealedContextBoundaryError("canonical attachment selection identity invalid")
+        seen.add(identifier)
+        attachments.append((identifier, digest))
+    return context, tuple(result), tuple(attachments)
 
 
 class SharedSourceEpoch(Protocol):
@@ -118,6 +139,8 @@ class CanonicalOwnerSourceCollectionLoader:
         memory: Any | None = None, memory_namespace: str | None = None,
         shared_epoch: SharedSourceEpoch | None = None,
         memory_selection: tuple[tuple[str, str, int, str], ...] | None = None,
+        attachments: Any | None = None, attachment_selection: tuple[tuple[str, str], ...] = (),
+        valid_through: datetime | None = None,
     ) -> None:
         for value in (tenant_id, actor_id, context_id, thread_id, purpose):
             if (not isinstance(value, str) or not value or value != value.strip()
@@ -154,6 +177,25 @@ class CanonicalOwnerSourceCollectionLoader:
             raise SealedContextBoundaryError("memory selection requires a canonical memory owner")
         if shared_epoch is not None and not callable(getattr(shared_epoch, "read_epoch", None)):
             raise SealedContextBoundaryError("canonical writer epoch reader required")
+        if valid_through is not None and (not isinstance(valid_through, datetime)
+                or valid_through.tzinfo is None or valid_through.utcoffset() is None
+                or valid_through <= datetime.now(timezone.utc)):
+            raise SealedContextBoundaryError("durable source deadline unavailable")
+        if (memory_selection or attachment_selection) and valid_through is None:
+            raise SealedContextBoundaryError("optional canonical source requires durable deadline")
+        if type(attachment_selection) is not tuple:
+            raise SealedContextBoundaryError("canonical attachment selectors must be immutable")
+        try:
+            checked = decode_guarded_chat_source_inputs({"schema": "skeleton.guarded-chat-source-inputs.v2",
+                "request_context": None, "memory": [], "attachments": [
+                    dict(zip(("attachment_id", "identity_digest"), pin))
+                    for pin in attachment_selection if type(pin) is tuple and len(pin) == 2]})[2]
+        except (TypeError, ValueError):
+            raise SealedContextBoundaryError("canonical attachment selectors invalid") from None
+        if (checked != attachment_selection or attachment_selection and (
+                not callable(getattr(attachments, "find_one", None))
+                or not callable(getattr(shared_epoch, "read_epoch", None)))):
+            raise SealedContextBoundaryError("canonical attachment owner and writer epoch required")
         self._conversation = conversation
         self._memory = memory
         self._memory_namespace = memory_namespace
@@ -164,6 +206,8 @@ class CanonicalOwnerSourceCollectionLoader:
         self._context_id = context_id
         self._thread_id = thread_id
         self._purpose = purpose
+        self._attachments, self._attachment_selection = attachments, attachment_selection
+        self._valid_through = valid_through
 
     async def _epoch_read(self) -> int | None:
         if self._epoch is None:
@@ -230,10 +274,25 @@ class CanonicalOwnerSourceCollectionLoader:
                     record.namespace, record.memory_id, record.version, record.payload_digest,
                 ):
                     raise SealedContextIntegrityError("selected canonical memory revision changed")
+                if (self._memory_selection is not None and record.expires_at is not None
+                        and record.expires_at <= self._valid_through):
+                    raise SealedContextBoundaryError("selected memory expires before durable deadline")
                 revisions.append((record.memory_id, record.version))
                 segments.append(memory_record_segment(
                     record, tenant_id=self._tenant_id, purpose=self._purpose,
                 ))
+        attachment_bytes = 0
+        for attachment_id, identity_digest in self._attachment_selection:
+            row = await self._attachments.find_one({"_id": attachment_id, "kind": "attachment",
+                "thread_id": self._thread_id, "tenant_id": self._tenant_id, "owner_id": self._actor_id,
+                "$expr": {"$lte": [{"$bsonSize": "$$ROOT"}, 6 * 1024 * 1024]}}, max_time_ms=2000)
+            segment = conversation_attachment_segment(row, tenant_id=self._tenant_id, actor_id=self._actor_id,
+                thread_id=self._thread_id, created_at=self._turn_created_at(messages),
+                valid_through=self._valid_through, expected_identity_digest=identity_digest)
+            attachment_bytes += len(segment.content.encode("utf-8"))
+            if attachment_bytes > 128 * 1024:
+                raise SealedContextLimitError("canonical attachment inventory exceeds byte budget")
+            segments.append(segment)
         after_thread = await self._conversation.get_thread(self._thread_id, **scope)
         after = _identity(
             after_thread, tenant_id=self._tenant_id,
@@ -260,6 +319,15 @@ class CanonicalOwnerSourceCollectionLoader:
             (s.segment_id, s.content_digest) for s in segments
         )))
         return identity, tuple(segments)
+
+    def _turn_created_at(self, messages):
+        # Protected dispatch binds the actual current USER tip. It is the
+        # same timestamp supplied to the application artifact adapter.
+        from skeleton.contracts.conversation import ConversationAuthorType
+        turn = messages[-1]
+        if turn.author_type is not ConversationAuthorType.USER:
+            raise SealedContextBoundaryError("canonical attachment user tip unavailable")
+        return turn.created_at
 
     async def read_current(
         self, *, tenant_id: str, actor_id: str, context_id: str,

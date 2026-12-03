@@ -104,6 +104,10 @@ class SignedExecutionSourceFactory:
             raise SealedContextBoundaryError("trusted instruction policy inventory invalid")
         self.service, self.binding, self.verifier, self.epoch = service, binding, verifier, epoch
         self.memory, self.memory_namespace = memory, memory_namespace
+        from pymongo.read_concern import ReadConcern
+        from pymongo.read_preferences import ReadPreference
+        self.attachments = epoch._database.client[binding.conversation_database].get_collection(
+            "chat_attachments", read_concern=ReadConcern("majority"), read_preference=ReadPreference.PRIMARY)
         self.instruction_policies = instruction_policies
         self._start_allowed = start_descriptor
 
@@ -139,7 +143,8 @@ class _BoundSignedSources:
                 or type(execution.version) is not int or execution.version < 1
                 or type(handoff.turn_id) is not str or not handoff.turn_id):
             raise SealedContextBoundaryError("durable execution scope revoked")
-        return (execution.version, getattr(execution, "checkpoint_version", None), command.as_dict(), handoff.turn_id)
+        return (execution.version, getattr(execution, "checkpoint_version", None), command.as_dict(), handoff.turn_id,
+                operation.deadline)
 
     async def read_current(self, *, tenant_id: str, actor_id: str, context_id: str):
         try:
@@ -149,13 +154,15 @@ class _BoundSignedSources:
             projection = await self.factory.verifier.read_current_context(**scope, epoch=epoch, turn_id=first[3])
             if projection["command"] != first[2]:
                 raise SealedContextIntegrityError("application and engine command differ")
-            request_context, memory_selection = decode_guarded_chat_source_inputs(projection["source_inputs"])
+            request_context, memory_selection, attachment_selection = decode_guarded_chat_source_inputs(projection["source_inputs"])
             view = _SignedProjection(projection)
             loader = CanonicalOwnerSourceCollectionLoader(
                 conversation=view, **scope, thread_id=view.thread.thread_id,
                 memory=self.factory.memory, memory_namespace=self.factory.memory_namespace,
                 shared_epoch=self.factory.epoch,
                 memory_selection=memory_selection,
+                attachments=self.factory.attachments, attachment_selection=attachment_selection,
+                valid_through=first[4],
             )
             current = await loader.read_current(**scope)
             if request_context is not None:
@@ -174,7 +181,7 @@ class _BoundSignedSources:
             if self.factory.instruction_policies:
                 active_policies = tuple(policy for policy in self.factory.instruction_policies
                     if policy.policy_id != CHAT_EVIDENCE_POLICY.policy_id or (
-                        policy == CHAT_EVIDENCE_POLICY and memory_selection))
+                        policy == CHAT_EVIDENCE_POLICY and (memory_selection or attachment_selection)))
                 policies = tuple(policy.to_segment(
                     tenant_id=tenant_id, purpose="model-inference",
                     created_at=view.thread.created_at, mandatory=True,
