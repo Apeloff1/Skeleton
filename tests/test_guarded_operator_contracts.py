@@ -21,6 +21,20 @@ def test_host_help_needs_only_standard_library():
     assert b"--embedding-cache-root" in result.stdout
 
 
+@pytest.mark.parametrize("reference", [compose.MONGO_IMAGE, compose.CHROMA_IMAGE])
+def test_support_image_inspection_uses_observed_content_store_name(reference, monkeypatch):
+    repository, digest = reference.split("@")
+    expected = repository.split(":")[0] + "@" + digest
+    actual = {"Id": "sha256:" + "a" * 64, "Os": "linux", "Architecture": "amd64", "RepoDigests": [expected]}
+    calls = []
+    monkeypatch.setattr(compose, "json_run", lambda command: calls.append(command) or [actual])
+    assert compose.inspect_image(reference) is actual
+    assert calls == [["docker", "image", "inspect", expected]]
+    actual["RepoDigests"] = [expected[:-1] + ("0" if expected[-1] != "0" else "1")]
+    with pytest.raises(OperatorError, match="repository digest differs"):
+        compose.inspect_image(reference)
+
+
 @pytest.mark.parametrize("raw", [b'{"a":1,"a":2}', b'{"a":NaN}', b'{"a":1e999}', b'[]', b''])
 def test_closed_operator_input_rejects_ambiguity(raw):
     with pytest.raises(OperatorError):

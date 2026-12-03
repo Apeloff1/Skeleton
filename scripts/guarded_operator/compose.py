@@ -80,12 +80,21 @@ def inspect_daemon():
 
 
 def inspect_image(reference):
-    values = json_run(["docker", "image", "inspect", reference])
+    # Docker's content store records digest pulls as repository@digest, without
+    # retaining the advisory tag. Inspect that same pinned content identity.
+    lookup = reference
+    if reference in {MONGO_IMAGE, CHROMA_IMAGE}:
+        repository, digest = reference.rsplit("@", 1)
+        prefix, separator, leaf = repository.rpartition("/")
+        lookup = prefix + separator + leaf.split(":", 1)[0] + "@" + digest
+    values = json_run(["docker", "image", "inspect", lookup])
     if type(values) is not list or len(values) != 1:
         raise OperatorError("unambiguous actual local image observation required")
     value = values[0]
     if value.get("Os") != "linux" or value.get("Architecture") != "amd64" or not IMAGE_RE.fullmatch(value.get("Id", "")):
         raise OperatorError("actual Linux amd64 immutable image required")
+    if lookup != reference and lookup not in value.get("RepoDigests", []):
+        raise OperatorError("actual support image repository digest differs from the pinned input")
     return value
 
 
