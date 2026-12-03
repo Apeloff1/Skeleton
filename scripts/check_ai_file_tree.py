@@ -127,7 +127,35 @@ def _validate_facade(
         source = destination.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return [f"{label}: cannot read compatibility facade: {exc}"]
-    if required_import not in source:
+    # Manifest declarations may specify a module prefix or an exact alias.
+    # Parse only top-level imports: comments, strings and dead branches do
+    # not establish the compatibility facade's import contract.
+    try:
+        tree = ast.parse(source)
+        compile(tree, str(destination), "exec")
+        declaration = required_import.strip()
+        prefix = re.fullmatch(r"from ([\w.]+) import(?: \()?", declaration)
+        if prefix:
+            expected_module = prefix.group(1)
+            matched = any(
+                isinstance(node, ast.ImportFrom)
+                and node.level == 0
+                and node.module == expected_module
+                for node in tree.body
+            )
+        else:
+            expected = ast.parse(declaration).body
+            if len(expected) != 1 or not isinstance(expected[0], (ast.Import, ast.ImportFrom)):
+                return [f"{label}: invalid facade import declaration"]
+            matched = any(
+                isinstance(node, type(expected[0]))
+                and ast.dump(node, include_attributes=False)
+                == ast.dump(expected[0], include_attributes=False)
+                for node in tree.body
+            )
+    except (SyntaxError, ValueError) as exc:
+        return [f"{label}: invalid compatibility facade syntax: {exc}"]
+    if not matched:
         errors.append(f"{label}: compatibility facade missing required import {required_import!r}")
     forbidden_markers = (
         "OPENAI_API_KEY",

@@ -7253,6 +7253,35 @@
       ]
     },
     {
+      "surface_id": "route:surfaces",
+      "kind": "expo_route",
+      "source": "frontend/app/surfaces.tsx",
+      "owner": "frontend/product-shell",
+      "maturity": "operational_candidate",
+      "runtime_ready_claim": false,
+      "action_mode": "interactive",
+      "backend_mode": "local_or_navigation",
+      "source_sha256": "421ffaa48e9d81232e4160dff8994d7face98169437fe81f4c1d6d4199f5a37d",
+      "interaction_count": 5,
+      "backend_surfaces": [],
+      "navigation_targets": [
+        "/product"
+      ],
+      "accessibility_signal_count": 12,
+      "states": {
+        "loading": "Show bounded progress while required state is unresolved; never imply completion.",
+        "empty": "Explain that no authoritative records exist and provide the next valid action.",
+        "error": "Preserve prior valid state and expose a sanitized actionable failure.",
+        "retry": "Retry only the failed idempotent read or mutation under the current principal.",
+        "success": "Render only server-confirmed or durably committed results with provenance where applicable.",
+        "unavailable": "Name the unavailable dependency or authority requirement without synthetic fallback data."
+      },
+      "validation_evidence": [
+        "frontend/app/surfaces.tsx",
+        "scripts/check_product_surface_specification.py"
+      ]
+    },
+    {
       "surface_id": "route:swarm-planner",
       "kind": "expo_route",
       "source": "frontend/app/swarm-planner.tsx",
