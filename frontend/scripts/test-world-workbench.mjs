@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   WORLD_STAGES, mapWorldEvidence, mountedWorldSystems, projectHref,
   readArtifactPreview, validProjectId, worldProjectLinks,
@@ -50,4 +50,14 @@ test('project deep links preserve correctly named destination parameters', () =>
   for(const link of worldProjectLinks(id)){
     assert.equal(existsSync(new URL(`../app/${link.href.split('?')[0].slice(1)}.tsx`,import.meta.url)),true);
   }
+});
+
+// Source contract checks supplement, but do not replace, mounted UI tests.
+test('workbench owns refresh cancellation and resets project forge state', () => {
+  const source = readFileSync(new URL('../app/world-workbench.tsx', import.meta.url), 'utf8');
+  assert.match(source, /evidenceController\.current\?\.abort\(\);\s*const controller = new AbortController/);
+  assert.match(source, /setJobStage\(null\);\s*void load\(\)/);
+  assert.match(source, /evidenceController\.current\?\.abort\(\);\s*evidenceController\.current = null/);
+  assert.match(source, /setKb\(null\);\s*setSystems\(\[\]\);\s*setContextStatus\('loading'\);\s*setState\('loading'\)/);
+  assert.match(source, /if \(controller\.signal\.aborted\) return;\s*const id = result\.data/);
 });
