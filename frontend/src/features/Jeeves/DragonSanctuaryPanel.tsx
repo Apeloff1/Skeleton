@@ -77,7 +77,7 @@ export default function DragonSanctuaryPanel({ revision }: { revision: string })
     {visible&&<>
       <View style={local.band}><Text style={s.heading}>{FORMS[visible.stage]} · collection index {visible.collection_index}/1000</Text>
         <View accessible accessibilityLabel={'Collection index '+visible.collection_index+' of 1000'} style={local.track}><View style={[local.fill,{width:(visible.collection_index/10+'%') as `${number}%`}]}/></View>
-        <Text style={s.small}>Collection reflects available evidence, not a pet's health, and may change when source permissions or freshness change.</Text>
+        <Text style={s.small}>Collection reflects available evidence, not a pet&apos;s health, and may change when source permissions or freshness change.</Text>
       </View>
       <View style={local.grid}>
         {[

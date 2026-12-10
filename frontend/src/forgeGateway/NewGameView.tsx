@@ -53,6 +53,7 @@ function Progress({ percent, label }: { percent: number; label: string }) {
 export function NewGameView(props: NewGameViewProps) {
   const { state, brief, playtest, validationError, unavailableReason } = props;
   const busy = state.kind === 'starting' || state.kind === 'tracking';
+  const [focusedPlaytest, setFocusedPlaytest] = React.useState<Playtest | null>(null);
 
   if (state.kind === 'tracking' || state.kind === 'done') {
     const s = state.summary;
@@ -143,7 +144,9 @@ export function NewGameView(props: NewGameViewProps) {
               accessibilityLabel={`${option.label}. ${option.hint}`}
               onPress={() => props.onPlaytestChange(option.value)}
               disabled={busy}
-              style={({ focused }: { focused?: boolean }) => [styles.radio, focused ? styles.focused : null]}
+              onFocus={() => setFocusedPlaytest(option.value)}
+              onBlur={() => setFocusedPlaytest(current => current === option.value ? null : current)}
+              style={[styles.radio, focusedPlaytest === option.value ? styles.focused : null]}
             >
               <View style={[styles.dot, checked ? styles.dotOn : null]} />
               <Stack gap="xs" style={styles.flex}>

@@ -228,7 +228,8 @@ def test_storage_wrap_includes_telemetry_privacy_without_import(storage_client):
 
 
 @pytest.mark.parametrize("name", [
-    "core.dragon_checkpoint_replica", "core.dragon_resource_governor", "core.dragon_vault",
+    "core.dragon_checkpoint_replica", "core.dragon_manifest_write_lanes",
+    "core.dragon_resource_governor", "core.dragon_vault",
 ])
 def test_dragon_custody_modules_use_literal_lazy_imports(monkeypatch, name):
     marker = object()

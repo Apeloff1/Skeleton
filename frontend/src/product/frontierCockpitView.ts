@@ -176,7 +176,7 @@ export function parseCockpitWorld(value: unknown): CockpitWorld {
     }
     return {
       layer_id: text(row.layer_id, 'Layer'),
-      kind,
+      kind: kind as CockpitLayer['kind'],
       width: finite(row.width, 'Layer width'),
       height: finite(row.height, 'Layer height'),
       elevation_m: finite(row.elevation_m, 'Layer elevation'),

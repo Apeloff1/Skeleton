@@ -507,6 +507,7 @@ def _docker_materialization_stages(docker: str) -> tuple[list[str], list[dict]]:
         stripped = raw.strip()
         if not stripped:
             continue
+        instruction = stripped
         instructions.append(instruction)
         # Deliberately support only the simple static identifier form used
         # by our governed Dockerfiles. Reject shell expansions, mixed quotes,

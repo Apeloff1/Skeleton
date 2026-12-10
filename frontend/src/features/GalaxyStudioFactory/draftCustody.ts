@@ -14,6 +14,15 @@ export { GALAXY_DRAFT_SCHEMA, type GalaxyDraftSnapshot } from './galaxyDraftCode
 const KEY = '@skeleton_galaxy_editor_draft_v1';
 const tails = new Map<string, Promise<void>>();
 
+async function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const prior = tails.get(key) ?? Promise.resolve();
+  const result = prior.then(task);
+  const tail = result.then(() => {}, () => {});
+  tails.set(key, tail);
+  void tail.then(() => { if (tails.get(key) === tail) tails.delete(key); });
+  return result;
+}
+
 export async function saveGalaxyDraft(raw: GalaxyDraftSnapshot, expectedEpoch: number = getAuthEpoch()): Promise<void> {
   const clean = normalizeGalaxyDraft(raw);
   if (!clean) throw new Error('Invalid Galaxy studio draft');
@@ -22,11 +31,19 @@ export async function saveGalaxyDraft(raw: GalaxyDraftSnapshot, expectedEpoch: n
   if (getAuthEpoch() !== expectedEpoch) throw new Error('Stale Galaxy editor');
   const scope = await creatorStorageScope(KEY);
   if (!scope.stillCurrent() || getAuthEpoch() !== expectedEpoch) throw new Error('Account changed before saving Galaxy draft');
-  await AsyncStorage.setItem(scope.key, data);
-  if (!scope.stillCurrent()) {
-    await AsyncStorage.removeItem(scope.key);
-    throw new Error('Account changed while saving Galaxy draft');
-  }
+  await serialize(scope.key, async () => {
+    if (!scope.stillCurrent() || getAuthEpoch() !== expectedEpoch) throw new Error('Account changed before saving Galaxy draft');
+    const previous = await AsyncStorage.getItem(scope.key);
+    if (!scope.stillCurrent() || getAuthEpoch() !== expectedEpoch) throw new Error('Account changed before saving Galaxy draft');
+    await AsyncStorage.setItem(scope.key, data);
+    if (!scope.stillCurrent() || getAuthEpoch() !== expectedEpoch) {
+      if (await AsyncStorage.getItem(scope.key) === data && previous !== data) {
+        if (previous === null) await AsyncStorage.removeItem(scope.key);
+        else await AsyncStorage.setItem(scope.key, previous);
+      }
+      throw new Error('Account changed while saving Galaxy draft');
+    }
+  });
 }
 
 export async function loadGalaxyDraft(): Promise<GalaxyDraftSnapshot | null> {

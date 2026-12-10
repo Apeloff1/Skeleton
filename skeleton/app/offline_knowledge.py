@@ -508,7 +508,7 @@ class OfflineKnowledgeLibrary:
                 try:
                     for n, (start, end, passage) in enumerate(self._iter_chunks(source)):
                         actual = indexed.fetchone()
-                        if actual is None:
+                        if actual is None or (type(actual[0]) is int and actual[0] > n):
                             raise RuntimeContractError("reference source index is incomplete")
                         if (type(actual[0]) is not int or actual[0] != n
                                 or type(actual[1]) is not int or actual[1] != start
@@ -532,6 +532,7 @@ class OfflineKnowledgeLibrary:
     def search(self, query: str, *, limit: int = 6,
                document_ids: tuple[str, ...] | list[str] | None = None,
                diversify: bool = False,
+               evidence_excerpt: bool = False,
                ) -> list[dict[str, Any]]:
         """Exact two-pass search with bounded retained ranking state.
 
@@ -554,8 +555,24 @@ class OfflineKnowledgeLibrary:
         from .offline_grounding import normalized_document_scope
         normalized = normalized_document_scope(document_ids)
         selected = None if normalized is None else set(normalized)
+        if self._semantic_ranker is not None:
+            if self._semantic_ann is not None:
+                return self._ann_search(
+                    query, limit=limit, selected=selected, evidence_excerpt=evidence_excerpt
+                )
+            documents, records = self._verified_snapshot(
+                tuple(sorted(selected)) if selected is not None else None
+            )
+            return self._semantic_search(
+                query,
+                documents,
+                records,
+                limit=limit,
+                selected=selected,
+                evidence_excerpt=evidence_excerpt,
+            )
         terms = _terms(query)
-        if not terms and selected is None and self._semantic_ranker is None:
+        if not terms and selected is None:
             return []
         df = {term: 0 for term in terms}
         n = 0

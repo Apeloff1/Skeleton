@@ -14,6 +14,7 @@
 ║  Public API (all synchronous — safe from any thread):                  ║
 ║    • append_files(build_id, files_dict)    → manifest entry            ║
 ║    • get_file_count(build_id)              → int                       ║
+║    • get_file_paths(build_id)              → tuple[str, ...]           ║
 ║    • list_file_paths(build_id)             → list[{path, size}]        ║
 ║    • get_file(build_id, path)              → str | None                ║
 ║    • iter_files(build_id)                  → Iterator[(path, str)]     ║
@@ -79,6 +80,8 @@ _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 _MAX_BUILD_ID_LENGTH = 128
 _MAX_ARCHIVE_MEMBER_LENGTH = 4096
+_MAX_PENDING_PATHS = 100_000
+_MAX_PENDING_PATH_BYTES = 16 * 1024 * 1024
 
 
 def _validate_build_id(build_id: str) -> str:
@@ -403,10 +406,29 @@ def get_file_count(build_id: str, *, pending_paths: Iterable[str] = ()) -> int:
     with _lock_for(build_id):
         manifest = _read_manifest(build_id)
         index = manifest["path_index"]
-        pending = set(pending_paths)
-        if any(not isinstance(path, str) for path in pending):
-            raise ValueError("pending vault paths must be strings")
+        pending: set[str] = set()
+        pending_count = 0
+        pending_bytes = 0
+        for path in pending_paths:
+            pending_count += 1
+            if pending_count > _MAX_PENDING_PATHS:
+                raise ValueError("pending vault path snapshot exceeds admission")
+            if type(path) is not str:
+                raise ValueError("pending vault paths must be strings")
+            if len(path) > _MAX_ARCHIVE_MEMBER_LENGTH:
+                raise ValueError("pending vault path exceeds admission")
+            pending_bytes += len(path.encode("utf-8"))
+            if pending_bytes > _MAX_PENDING_PATH_BYTES:
+                raise ValueError("pending vault path bytes exceed admission")
+            pending.add(path)
         return len(index) + sum(path not in index for path in pending)
+
+
+def get_file_paths(build_id: str) -> tuple[str, ...]:
+    """Return a stable snapshot of the live paths recorded in the manifest."""
+    with _lock_for(build_id):
+        manifest = _read_manifest(build_id)
+        return tuple(sorted(manifest["path_index"]))
 
 
 def get_stats(build_id: str) -> dict:
