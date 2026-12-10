@@ -38,8 +38,11 @@ class RootPackageRequirementsParity(unittest.TestCase):
 
     def test_duplicate_core_requirement_fails_closed(self) -> None:
         duplicated = self.setup.replace(
-            "\tbcrypt>=4,<5", "\tbcrypt>=4,<5\n\tbcrypt>=4,<5", 1
+            "\tbcrypt>=5.0.0,<6",
+            "\tbcrypt>=5.0.0,<6\n\tbcrypt>=5.0.0,<6",
+            1,
         )
+        self.assertNotEqual(duplicated, self.setup)
         self.assertTrue(any("duplicate" in x for x in validate(self.project, duplicated)))
 
     def test_stale_development_extra_floor_is_detected(self) -> None:
@@ -52,8 +55,8 @@ class RootPackageRequirementsParity(unittest.TestCase):
 
     def test_hosted_httpx_extra_floor_is_detected(self) -> None:
         old = self.setup.replace(
-            "\topenai>=2.54.0,<3\n\thttpx>=0.28.1,<1",
-            "\topenai>=2.54.0,<3\n\thttpx>=0.28,<1", 1,
+            "\topenai>=3.57.0,<4\n\thttpx>=0.28.1,<1",
+            "\topenai>=3.57.0,<4\n\thttpx>=0.28,<1", 1,
         )
         self.assertNotEqual(old, self.setup)
         issues = validate(self.project, old)
