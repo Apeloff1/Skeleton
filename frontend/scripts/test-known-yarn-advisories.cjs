@@ -176,7 +176,7 @@ test('actual high-severity resolutions bind reviewed patched artifacts', () => {
   assert.deepEqual(entries.filter(row => row.name === 'decode-uri-component').map(row => row.version), ['0.5.1']);
   assert.deepEqual(entries.filter(row => row.name === 'follow-redirects').map(row => row.version), ['1.16.2']);
   assert.match(lock, /decode-uri-component@0\.5\.1, decode-uri-component@\^0\.2\.2:\n  version "0\.5\.1"/);
-  assert.match(lock, /follow-redirects@1\.16\.2, follow-redirects@\^1\.16\.0:\n  version "1\.16\.2"/);
+  assert.match(lock, /follow-redirects@1\.16\.2, follow-redirects@\^1\.16\.2:\n  version "1\.16\.2"/);
 });
 
 test('the newly observed low-severity deepmerge advisory remains a blocking finding', () => {
