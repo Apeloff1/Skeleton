@@ -643,7 +643,10 @@ def _bundled_materialization_errors(
                 "&& cp scripts/check_jeeves_training_modules.py /runtime/scripts/check_jeeves_training_modules.py"
             ),
         ]
-        if stage < 0 or instructions[stage + 1 : stage + 4] != expected:
+        actual = instructions[stage + 1 : stage + 4] if stage >= 0 else []
+        if stage < 0 or [" ".join(item.split()) for item in actual] != [
+            " ".join(item.split()) for item in expected
+        ]:
             errors.append("backend source bundle flattening stage is not the declared layout")
         final_copy = "COPY --from=runtime-source --chown=appuser:appuser /runtime/ ."
         production = next((item for item in stages if item["name"] == "production"), None)
