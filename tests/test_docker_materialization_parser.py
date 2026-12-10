@@ -84,13 +84,25 @@ FROM production AS development
         self.assertEqual(stages, [])
 
     def test_repository_backend_stages_survive_embedded_python(self):
-        source = (Path(__file__).resolve().parents[1] / "backend/Dockerfile").read_text()
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "backend/Dockerfile").read_text()
         _instructions, stages = check_provider_bootstrap._docker_materialization_stages(source)
         self.assertEqual([item["name"] for item in stages],
                          ["builder", "runtime-source", "production", "development"])
         production = stages[2]
         self.assertIn(("COPY --from=runtime-source --chown=appuser:appuser /runtime/ .", "/app"),
                       production["copies"])
+        errors = check_provider_bootstrap._bundled_materialization_errors(
+            root,
+            "backend/Dockerfile",
+            source,
+            {
+                "context_ignore": "backend/Dockerfile.dockerignore",
+                "layout": "backend_runtime_source",
+            },
+            [],
+        )
+        self.assertEqual(errors, [])
 
 
 class FrontendLoopbackAssemblyTests(unittest.TestCase):

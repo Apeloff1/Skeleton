@@ -191,9 +191,6 @@ class OfflineHTTPApplication:
         from skeleton.ai.jeeves_local_policy import is_local_only, primary_model_id
         if is_local_only() and getattr(backend, "model_id", None) != primary_model_id():
             raise OfflineHTTPError(403, "Jeeves local-only HTTP requires the exact jeeves model")
-        if type(semantic_multihop) is not bool or (semantic_multihop and semantic_ranker is None):
-            raise OfflineHTTPError(400,"multi-hop requires explicit local semantic profile")
-        self._semantic_multihop=semantic_multihop
         self.backend = backend
         self.database = Path(database)
         self.resource_fabric = AdaptiveResourceFabric(self.database)
@@ -322,7 +319,6 @@ class OfflineHTTPApplication:
         _fields(request, {"message", "request_id", "max_output_tokens", "grounded",
                           "require_full_history", "document_ids", "cooperation"},
                 {"message", "request_id"})
-        _review_controls(request)
         message = request["message"]
         if (not isinstance(message, str) or not message.strip()
                 or len(message.encode("utf-8")) > 4096):
@@ -580,17 +576,15 @@ class OfflineHTTPApplication:
         return committed["result"]
 
     def _grounding_hits(self,text,document_ids):
-        if self._semantic_multihop:
-            rows,_proof=self.knowledge.search_multihop(text,document_ids=document_ids,limit=3)
-            return rows
-        return self.knowledge.search(text,limit=2,document_ids=document_ids,evidence_excerpt=True)
+        return self.knowledge.search(
+            text, limit=2, document_ids=document_ids, evidence_excerpt=True
+        )
 
     def _perform_turn(self, session_id: str,
                       request: dict[str, Any], *, turn: _LocalTurn | None = None) -> dict[str, Any]:
         _fields(request, {"message", "request_id", "max_output_tokens", "grounded",
                           "require_full_history", "document_ids", "cooperation"},
                 {"message", "request_id"})
-        again, nonce, reauthorize = _review_controls(request)
         grounded = request.get("grounded", False)
         strict = request.get("require_full_history", False)
         if type(grounded) is not bool:
@@ -684,25 +678,6 @@ class OfflineHTTPApplication:
                             self._inference_circuit.record_success()
                     finally:
                         chat.close()
-                    if generated_answer.replayed:
-                        return {
-                            "session_id": session_id,
-                            "request_id": generated_answer.request_id or rid,
-                            "revision": generated_answer.revision,
-                            "text": generated_answer.text,
-                            "output_digest": generated_answer.output_digest,
-                            "input_tokens": generated_answer.input_tokens,
-                            "output_tokens": generated_answer.output_tokens,
-                            "replayed": True,
-                            "model_digest": self.model_digest,
-                            "local_execution_receipt": {
-                                "execution_receipt_digest": generated_answer.execution_receipt_digest,
-                                "output_sha256": generated_answer.output_digest,
-                            },
-                            "evidence": None,
-                            "cooperation": generated_answer.cooperation,
-                            **_audit_pair(generated_answer.text, None),
-                        }
                     receipt = self._store.replay(session_id, rid, digest)
                     if receipt is None:
                         raise RuntimeContractError("local generation receipt was not committed")

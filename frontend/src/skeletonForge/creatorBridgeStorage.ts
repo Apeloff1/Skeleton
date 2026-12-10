@@ -38,6 +38,8 @@ export async function storeCreatorBridge(draft: CreatorBridgeDraft, expectedEpoc
   if (getAuthEpoch() !== expectedEpoch) throw new Error('Creator account changed before storage');
   return serializeKey(scope.key, async () => {
     if (!scope.stillCurrent() || getAuthEpoch() !== expectedEpoch) throw new Error('Account changed before handoff');
+    const previous = await AsyncStorage.getItem(scope.key);
+    if (!scope.stillCurrent() || getAuthEpoch() !== expectedEpoch) throw new Error('Account changed before handoff');
     await AsyncStorage.setItem(scope.key, encoded);
     if (!scope.stillCurrent()) {
       if (await AsyncStorage.getItem(scope.key) === encoded && previous !== encoded) {

@@ -52,7 +52,7 @@ jobs:
           "pytest>=8,<9" "pytest-asyncio>=0.24,<2" "fastapi==0.161.1"
           "pydantic-settings>=2.15.0,<3" "httpx==0.28.1"
           "pymongo>=4,<5" "motor>=3,<4"
-          "bcrypt>=4,<5" "PyJWT>=2,<3" "email-validator>=2,<3"
+          "bcrypt>=5.0.0,<6" "PyJWT>=2,<3" "email-validator>=2,<3"
           "python-dotenv>=1,<2" "requests>=2,<3" "PyYAML>=6,<7"
           "cryptography>=50,<51" "numpy>=2,<3"
       - name: Compile canonical engine and newly admitted tests

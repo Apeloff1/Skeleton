@@ -17,6 +17,7 @@ import DragonTreasuryPanel from './DragonTreasuryPanel';
 import DragonSanctuaryPanel from './DragonSanctuaryPanel';
 import DragonKnowledgePanel from './DragonKnowledgePanel';
 import { saveCrawlerExport } from '../../product/crawlerExport';
+import { useEmeraldCapture } from './companion/useEmeraldCapture';
 
 function bytes(value: number): string { return value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1048576).toFixed(1)} MB`; }
 function label(value: string): string { return value.replaceAll('_', ' '); }

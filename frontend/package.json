@@ -15,6 +15,7 @@
     "lint:ci": "expo lint --max-warnings=0",
     "typecheck": "tsc --noEmit",
     "typecheck:jeeves": "tsc --noEmit --project tsconfig.jeeves.json",
+    "test:setup-host-commands": "node --test scripts/test-setup-host-commands.cjs",
     "test:jeeves": "node --test scripts/test-jeeves-workspace.cjs scripts/jeeves-workbench/*.test.cjs",
     "export:web": "expo export --platform web",
     "audit:policy:test": "node ./scripts/test-enforce-yarn-audit.js",

@@ -81,6 +81,54 @@ export async function inspectForge(projectId: string, signal?: AbortSignal): Pro
   return verifyDoc(await data(api.get<ForgeDocument>(route(projectId), options(undefined, signal)),
     'Failed to load the authored game.'));
 }
+
+export type ForgeRouteScenario = {
+  scenario_id: string;
+  layer: string;
+  start: [number, number];
+  goal: [number, number];
+  require_alternate: boolean;
+};
+export type ForgeRouteAudit = {
+  schema: 'skeleton.forge.route_playthrough_assurance.v1';
+  project_id: string;
+  project_sha256: string;
+  scenario_count: number;
+  passed_count: number;
+  failed_count: number;
+  scenarios: {
+    scenario_id: string;
+    layer: string;
+    start: [number, number];
+    goal: [number, number];
+    require_alternate: boolean;
+    source_layer_sha256: string;
+    primary: { reachable: boolean; steps: number | null };
+    alternate: { reachable: boolean; steps: number | null } | null;
+    passed: boolean;
+    failure: string | null;
+  }[];
+  reference_source_replay: true;
+  native_engine_executed: false;
+  release_certified: false;
+  receipt_sha256: string;
+  source_version: number;
+  verified_against_authoritative_source: true;
+};
+export type ForgeRouteAuditRequest = { scenarios: ForgeRouteScenario[] };
+
+export async function auditForgeRoutes(
+  projectId: string, request: ForgeRouteAuditRequest, signal?: AbortSignal,
+): Promise<ForgeRouteAudit> {
+  if (!Array.isArray(request.scenarios) || request.scenarios.length < 1
+      || request.scenarios.length > 100) {
+    throw new Error('Route assurance requires between 1 and 100 scenarios.');
+  }
+  return data(api.post<ForgeRouteAudit>(
+    route(projectId) + '/routes/audit', request, options(undefined, signal)),
+    'Could not audit authored source routes.');
+}
+
 export async function getForgeActions(signal?: AbortSignal): Promise<string[]> {
   const result = await data(api.get<{ actions: string[]; action_count: number }>(
     ROOT + '/actions', options(undefined, signal)), 'Forge tool catalogue unavailable.');

@@ -250,8 +250,8 @@ def validate(root: Path = ROOT) -> dict[str, Any]:
 
     authority = _mapping(index.get("authority"), "authority")
     expected_authority = {
-        "master_plan": str(MASTER),
-        "enterprise_superiority": str(SUPERIORITY),
+        "master_plan": MASTER.as_posix(),
+        "enterprise_superiority": SUPERIORITY.as_posix(),
         "validator": "scripts/check_enterprise_ai_implementation_notes.py",
         "tests": "tests/test_enterprise_ai_implementation_notes.py",
     }
@@ -331,7 +331,7 @@ def validate(root: Path = ROOT) -> dict[str, Any]:
             raise ImplementationNotesError(
                 f"cannot load human notebook {human_path}: {exc}"
             ) from exc
-        authority_line = f"Machine authority: `{path}`"
+        authority_line = f"Machine authority: `{path.as_posix()}`"
         if authority_line not in human_text:
             raise ImplementationNotesError(
                 f"{human_path} does not bind machine authority {path}"
@@ -391,13 +391,13 @@ def validate(root: Path = ROOT) -> dict[str, Any]:
         )
 
     master_authority = _mapping(master.get("authority"), "master.authority")
-    if master_authority.get("enterprise_ai_implementation_notes") != str(INDEX):
+    if master_authority.get("enterprise_ai_implementation_notes") != INDEX.as_posix():
         raise ImplementationNotesError("masterplan missing implementation-note authority")
     superiority_authority = _mapping(
         superiority.get("authority"),
         "superiority.authority",
     )
-    if superiority_authority.get("enterprise_ai_implementation_notes") != str(INDEX):
+    if superiority_authority.get("enterprise_ai_implementation_notes") != INDEX.as_posix():
         raise ImplementationNotesError(
             "superiority policy missing implementation-note authority"
         )

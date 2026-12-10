@@ -3936,11 +3936,18 @@ async def configure_ai_learning_checkpoint(
 
 
 # Pure workflow preparation endpoints: no model dispatch or durable writes.
+def _workflow_identity(user: dict) -> tuple[str, str]:
+    tenant_id, actor_id = _chat_identity(user)
+    if actor_id == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return tenant_id, actor_id
+
+
 @router.get("/workflow-journeys")
 async def workflow_journeys(response: Response, user=Depends(require_role("viewer"))):
     from skeleton.contracts.ai_workflows import workflow_journey_catalog
 
-    tenant_id, actor_id = _chat_identity(user)
+    tenant_id, actor_id = _workflow_identity(user)
     response.headers["Cache-Control"] = "no-store"
     return {"actor_id": actor_id, "tenant_id": tenant_id, **workflow_journey_catalog()}
 
@@ -3949,7 +3956,7 @@ async def workflow_journeys(response: Response, user=Depends(require_role("viewe
 async def workflow_drafts(request: Dict[str, Any], response: Response, user=Depends(require_role("viewer"))):
     from skeleton.contracts.ai_workflows import WorkflowTemplateError, prepare_workflow_draft
 
-    tenant_id, actor_id = _chat_identity(user)
+    tenant_id, actor_id = _workflow_identity(user)
     try:
         result = prepare_workflow_draft(request)
     except (WorkflowTemplateError, ValueError, TypeError) as exc:
@@ -3962,7 +3969,7 @@ async def workflow_drafts(request: Dict[str, Any], response: Response, user=Depe
 async def workflow_artifacts(request: Dict[str, Any], response: Response, user=Depends(require_role("viewer"))):
     from skeleton.contracts.ai_workflows import WorkflowTemplateError, validate_workflow_artifact
 
-    tenant_id, actor_id = _chat_identity(user)
+    tenant_id, actor_id = _workflow_identity(user)
     try:
         result = validate_workflow_artifact(request)
     except (WorkflowTemplateError, ValueError, TypeError) as exc:

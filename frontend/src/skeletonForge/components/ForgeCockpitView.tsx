@@ -35,6 +35,7 @@ export function cockpitTabMove(current: CockpitTab, event: KeyEventLike): Cockpi
 export interface ForgeCockpitViewProps {
   tab: CockpitTab;
   onTab: (tab: CockpitTab) => void;
+  onReturnToStudio?: () => void;
   badges: Record<CockpitTab, TabBadge>;
   questionnaire: QuestionnaireFlowProps;
   compose: ComposePanelProps;

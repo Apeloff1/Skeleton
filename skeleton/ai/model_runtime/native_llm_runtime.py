@@ -1158,6 +1158,131 @@ class NativeLLMRuntime:
             for request, sequence in admitted
         )
 
+    def generate_fused_batch(
+        self,
+        requests: Sequence[BatchGenerationRequest],
+        *,
+        max_active_slots: int | None = None,
+        max_workspace_bytes: int,
+        paged_kv_bytes: int | None = None,
+        require_gpu: bool = True,
+        interrupt: Callable[[], None] | None = None,
+    ) -> tuple[BatchGenerationResult, ...]:
+        """Generate a bounded batch through the resident paged attention path."""
+        if type(require_gpu) is not bool:
+            raise RuntimeContractError("explicit hardware mode required")
+        admitted = self._admit_batch(requests, interrupt=interrupt)
+        if not admitted:
+            return ()
+        if max_active_slots is None:
+            max_active_slots = min(len(admitted), 32)
+        if type(max_active_slots) is not int or not 1 <= max_active_slots <= 32:
+            raise RuntimeContractError("max_active_slots must be in [1, 32]")
+        cache_modes = {request.config.use_cache for request, _ in admitted}
+        if len(cache_modes) != 1:
+            raise RuntimeContractError("fused batch cannot mix cached and stateless requests")
+        paged = cache_modes == {True}
+
+        accelerator = getattr(self.model, "_accel", None)
+        if accelerator is None or not accelerator.resident:
+            raise RuntimeContractError("resident accelerator required for fused generation")
+        if require_gpu and accelerator.device_name != "cuda":
+            raise RuntimeContractError("GPU paged generation cannot fall back")
+        if accelerator.device_name not in {"cpu", "cuda"}:
+            raise RuntimeContractError("unsupported paged execution device")
+
+        results: list[BatchGenerationResult | None] = [None] * len(admitted)
+        if paged:
+            from .paged_attention import PagedBatchSession
+
+            kv_budget = self.limits.max_kv_bytes if paged_kv_bytes is None else paged_kv_bytes
+        with accelerator._inference_lock(interrupt):
+            for offset in range(0, len(admitted), max_active_slots):
+                group = admitted[offset : offset + max_active_slots]
+                session = (
+                    PagedBatchSession(
+                        accelerator,
+                        slots=len(group),
+                        context=self.limits.max_context,
+                        max_kv_bytes=kv_budget,
+                        max_workspace_bytes=max_workspace_bytes,
+                        require_gpu=require_gpu,
+                    )
+                    if paged
+                    else None
+                )
+                active = {}
+                for slot, (request, sequence) in enumerate(group):
+                    active[slot] = {
+                        "index": offset + slot,
+                        "request": request,
+                        "generator": self._stream_sequence_impl(
+                            sequence, request.config, interrupt=interrupt,
+                            fused=True, paged=paged,
+                        ),
+                        "started": False,
+                        "reply": None,
+                    }
+                try:
+                    while active:
+                        waiting_slots = []
+                        waiting_windows = []
+                        for slot, state in tuple(active.items()):
+                            generator = state["generator"]
+                            try:
+                                if state["started"]:
+                                    event = generator.send(state["reply"])
+                                else:
+                                    event = next(generator)
+                                state["started"] = True
+                                state["reply"] = None
+                            except StopIteration as terminal:
+                                if not isinstance(terminal.value, GenerationResult):
+                                    raise RuntimeContractError(
+                                        "fused generation terminated without result"
+                                    )
+                                request = state["request"]
+                                results[state["index"]] = BatchGenerationResult(
+                                    request.request_id, terminal.value
+                                )
+                                del active[slot]
+                                continue
+                            if isinstance(event, _FusedLogitsRequest):
+                                waiting_slots.append(slot)
+                                waiting_windows.append(event.window)
+
+                        if waiting_slots:
+                            if session is not None:
+                                rows = session.logits(
+                                    waiting_slots, waiting_windows, interrupt=interrupt
+                                )
+                                for slot, row in zip(waiting_slots, rows):
+                                    active[slot]["reply"] = _PagedLogitsReply(*row)
+                            else:
+                                by_length = {}
+                                for slot, window in zip(waiting_slots, waiting_windows):
+                                    by_length.setdefault(len(window), []).append((slot, window))
+                                for rows_of_same_length in by_length.values():
+                                    slots = [slot for slot, _ in rows_of_same_length]
+                                    windows = [window for _, window in rows_of_same_length]
+                                    rows = accelerator.logits_fused_batch(
+                                        windows,
+                                        max_workspace_bytes=max_workspace_bytes,
+                                        require_gpu=require_gpu,
+                                        interrupt=interrupt,
+                                    )
+                                    for slot, row in zip(slots, rows):
+                                        active[slot]["reply"] = row
+                finally:
+                    for state in active.values():
+                        state["generator"].close()
+                    if session is not None:
+                        session.close()
+
+        if any(result is None for result in results):
+            raise RuntimeContractError("fused batch omitted a request result")
+        return tuple(results)
+
     def generate_interleaved_batch(
         self,
         requests: Sequence[BatchGenerationRequest],
