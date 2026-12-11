@@ -505,7 +505,7 @@ class MongoSourceCustodyVerifier:
         self._sequences: dict[str, int] = {}
         self._reviewed_deliveries: OrderedDict[str, tuple] = OrderedDict()
 
-    async def verify(self, *, tenant_id: str, actor_id: str, context_id: str, epoch: int) -> None:
+    async def verify(self, *, tenant_id: str, actor_id: str, context_id: str, epoch: int) -> int:
         _scope(tenant_id, actor_id, context_id)
         if type(epoch) is not int or epoch < 2 or epoch % 2:
             raise SourceCustodyError("source custody stable epoch required")
@@ -514,7 +514,7 @@ class MongoSourceCustodyVerifier:
         async with self._slot:
             try:
                 async with asyncio.timeout(6):
-                    await self._verify(tenant_id=tenant_id, actor_id=actor_id, context_id=context_id, epoch=epoch,
+                    return await self._verify(tenant_id=tenant_id, actor_id=actor_id, context_id=context_id, epoch=epoch,
                         operation="attest", thread_id="", turn_id="", delivery_request=None)
             except SourceCustodyError:
                 raise
@@ -685,6 +685,12 @@ class MongoSourceCustodyVerifier:
         # A process has one current source session; do not retain unbounded old
         # session metadata across operator-authorized restarts.
         self._sequences = {session["session_id"]: payload["sequence"]}
+        if scope["operation"] == "attest":
+            # Return only this consumed, verified challenge's original expiry.
+            # Later authority checks must not infer it from their own clocks.
+            if time.time() >= challenge["expires_at"]:
+                raise SourceCustodyError("source custody proof expired")
+            return challenge["expires_at"]
         if scope["operation"] == "memory_commit":
             return payload["memory_receipt"]
         return payload["delivery_receipt"] if scope["operation"] == "delivery_authorize" else payload["context"]

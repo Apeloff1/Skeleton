@@ -146,8 +146,10 @@ async def test_real_mongo_nonce_signature_sequence_close_and_namespace_binding(r
     try:
         verifier = MongoSourceCustodyVerifier(peer[value.epoch_database], binding=value,
             public_key=key.public_key(), authority_id=worker.authority_id)
-        for _ in range(2):
-            await verifier.verify(tenant_id='tenant', actor_id='owner', context_id='context', epoch=2)
+        for sequence in (1, 2):
+            expires = await verifier.verify(tenant_id='tenant', actor_id='owner', context_id='context', epoch=2)
+            response = await worker.responses.find_one({'payload.sequence': sequence})
+            assert type(expires) is int and expires == response['payload']['challenge']['expires_at']
         session = await worker.sessions.find_one({'_id': worker.authority_id})
         assert session['sequence'] == 2
         assert await worker.challenges.count_documents({'state': 'consumed'}) == 2
@@ -164,6 +166,34 @@ async def test_real_mongo_nonce_signature_sequence_close_and_namespace_binding(r
             await verifier.verify(tenant_id='tenant', actor_id='owner', context_id='context', epoch=2)
     finally:
         peer.close()
+
+
+@pytest.mark.asyncio
+async def test_attest_cannot_publish_expiry_after_consumption_await(real_sources, monkeypatch):
+    from types import SimpleNamespace
+    import skeleton.persistence.source_writer_custody as custody
+
+    _, value, epoch, _, make, _ = real_sources
+    key = Ed25519PrivateKey.generate()
+    worker = make(key=key)
+    await worker.start()
+    verifier = MongoSourceCustodyVerifier(epoch._database, binding=value,
+        public_key=key.public_key(), authority_id=worker.authority_id)
+    update = verifier.challenges.update_one
+    real_time = custody.time
+
+    async def consume_then_expire(query, mutation):
+        result = await update(query, mutation)
+        challenge = await verifier.challenges.find_one({'_id': query['_id']})
+        monkeypatch.setattr(custody, 'time', SimpleNamespace(
+            time=lambda: challenge['expires_at'], monotonic=real_time.monotonic))
+        return result
+
+    monkeypatch.setattr(verifier.challenges, 'update_one', consume_then_expire)
+    with pytest.raises(SourceCustodyError, match='expired'):
+        await verifier.verify(tenant_id='tenant', actor_id='owner', context_id='context', epoch=2)
+    assert await verifier.challenges.count_documents({'state': 'consumed'}) == 1
+    monkeypatch.setattr(custody, 'time', real_time)
 
 
 @pytest.mark.asyncio
