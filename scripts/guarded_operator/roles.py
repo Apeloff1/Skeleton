@@ -202,7 +202,11 @@ def provision_roles(input_data=None):
         "AI_TIMEOUT_SECONDS": "120", "AI_MAX_RETRIES": "0"}
     chat = artifacts["models"]["chat"]
     engine = {"schema": "skeleton.guarded-engine-role.v2", "profile": "full-guarded-local", "expected_uid": 21028,
-        "host": "0.0.0.0", "port": 8001, "state_directory": "/app/data", "environment": common_environment,
+        "host": "0.0.0.0", "port": 8001, "state_directory": "/app/data",
+        # The existing Forge BFF mints the same declared request seal. Only
+        # that shared capability secret crosses here, never backend JWT or
+        # canonical-source writer/signing credentials.
+        "environment": {**common_environment, "GF_SEAL_SECRET": identity["seal_secret"]},
         "source_binding": binding, "mongo_uri": credentials["engine_uri"], "source_authority_id": identity["source_authority_id"],
         "source_public_key": "/run/skeleton/source-public.pem",
         "startup_scope": {key: identity[key] for key in ("tenant_id", "actor_id", "context_id")},

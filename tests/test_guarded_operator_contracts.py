@@ -230,6 +230,11 @@ def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers
     assert reviewer["policy"]["client_certificate_sha256"] == hashlib.sha256(client.public_bytes(serialization.Encoding.DER)).hexdigest()
     assert engine["reviewer"]["review_policy_sha256"] == LocalReviewPolicy.from_dict(reviewer["policy"]).digest
     assert engine["policy"]["instruction_policies"][1] == asdict(CHAT_EVIDENCE_POLICY)
+    assert engine["environment"]["GF_SEAL_SECRET"] == backend["environment"]["GF_SEAL_SECRET"] == identity["seal_secret"]
+    assert "SKELETON_MASTER_SECRET" not in engine["environment"]
+    assert "GF_KEYHOLDER_SEED" not in engine["environment"]
+    assert identity["seal_secret"] not in json.dumps(reviewer)
+    assert identity["seal_secret"] not in json.dumps(receipt)
     assert "GAMEFORGE_JWT_SECRET" not in engine["environment"]
     assert "GAMEFORGE_SEED_ADMIN_EMAIL" not in engine["environment"]
     assert "GAMEFORGE_SEED_ADMIN_PASSWORD" not in engine["environment"]

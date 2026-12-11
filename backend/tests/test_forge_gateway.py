@@ -282,3 +282,43 @@ def test_operator_intake_through_gateway_against_real_engine(engine: _Recorder) 
 def test_operator_bodies_stay_allow_listed(engine: _Recorder, path: str, body: Dict[str, Any]) -> None:
     assert TestClient(_app(ALICE)).post(path, json=body).status_code == 422
     assert engine.requests == []
+
+
+@pytest.mark.parametrize("engine_secret,expected_status", [
+    (SECRET, 200), ("independent-wrong-engine-key-" + "x" * 40, 401), (None, 503),
+])
+def test_bff_producer_and_actual_engine_charter_consumer_require_same_role_secret(
+    monkeypatch: pytest.MonkeyPatch, engine_secret, expected_status: int,
+) -> None:
+    from fastapi import Depends
+    from skeleton.api.charter_gate import require_charter
+    from skeleton.api.middleware import install_gate
+
+    monkeypatch.delenv("GF_SEAL_KEYRING", raising=False)
+    monkeypatch.delenv("GF_SEAL_LEGACY", raising=False)
+    caller = gw.caller_from_user(ALICE)
+    # Mint with the actual BFF producer, then switch to the independent
+    # consumer environment. A shared process-global test secret must not hide
+    # a production role that never received the producer's key.
+    with monkeypatch.context() as producer:
+        producer.setenv("GF_SEAL_SECRET", SECRET)
+        headers = gw._forward_headers(caller, "role-seal-probe", "role-seal-probe-0001")
+    if engine_secret is None:
+        monkeypatch.delenv("GF_SEAL_SECRET", raising=False)
+    else:
+        monkeypatch.setenv("GF_SEAL_SECRET", engine_secret)
+    reached = []
+    engine = FastAPI()
+
+    @engine.get("/api/v1/game/build/role-seal-probe")
+    def protected(attester: str = Depends(require_charter("forge", "run"))):
+        reached.append(attester)
+        return {"attester": attester}
+
+    install_gate(engine)
+    with TestClient(engine) as client:
+        response = client.get("/api/v1/game/build/role-seal-probe", headers=headers)
+    assert response.status_code == expected_status
+    assert reached == ([caller.actor] if expected_status == 200 else [])
+    assert SECRET not in response.text
+    assert "authorization" not in headers
