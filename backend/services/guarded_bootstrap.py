@@ -77,6 +77,7 @@ class GuardedApplicationRuntime:
         self.sources, self.rag = sources, rag
         self.profile = profile
         self._closed = False
+        self._draining = False
         self._retrieval_task = None
         self._retrieval_failure = None
         self._probe_worker = None
@@ -84,7 +85,7 @@ class GuardedApplicationRuntime:
 
     @property
     def source_ready(self):
-        if self._closed:
+        if self._closed or self._draining:
             return False
         custodian = getattr(self.sources, "custodian", None)
         task = getattr(custodian, "_task", None)
@@ -100,7 +101,7 @@ class GuardedApplicationRuntime:
     def phase(self):
         if self._closed:
             return "closed"
-        if self._close_task is not None and not self._close_task.done():
+        if self._draining:
             return "draining"
         if self._retrieval_failure is not None:
             return "retrieval-held"
@@ -137,6 +138,7 @@ class GuardedApplicationRuntime:
         # The server calls this only after HTTP/background source work drains.
         if self._closed:
             return
+        self.begin_drain()
         if self._close_task is None:
             self._close_task = asyncio.create_task(self._close_owned(), name="guarded-application-drain")
         cancelled = False
@@ -148,6 +150,10 @@ class GuardedApplicationRuntime:
         self._close_task.result()
         if cancelled:
             raise asyncio.CancelledError
+
+    def begin_drain(self):
+        """Withhold admission before owned application work is drained."""
+        self._draining = True
 
     async def _close_owned(self):
         if self._retrieval_task is not None and not self._retrieval_task.done():
@@ -252,9 +258,9 @@ async def install_guarded_application(config: GuardedBackendConfig, *, source_fi
         binding=config.binding, epoch_database=config.epoch_database,
         migration_authorizer=config.migration_authorizer, onboarding_authorizer=config.onboarding_authorizer,
         private_key=config.private_key, authority_id=config.authority_id)
+    runtime = GuardedApplicationRuntime(sources=sources, rag=None, profile=config.profile)
     try:
         await sources.start()
-        runtime = GuardedApplicationRuntime(sources=sources, rag=None, profile=config.profile)
         if config.profile == "full-guarded-local":
             if source_first:
                 runtime._retrieval_task = asyncio.create_task(_start_phased_retrieval(config, runtime),
@@ -264,5 +270,5 @@ async def install_guarded_application(config: GuardedBackendConfig, *, source_fi
         return runtime
     except BaseException:
         # No application job has been admitted at this early startup boundary.
-        await sources.close()
+        await runtime.close()
         raise

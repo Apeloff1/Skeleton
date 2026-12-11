@@ -2243,36 +2243,36 @@ from skeleton.kernel.runtime_supervision import (
     ServicePhase,
 )
 _runtime_lifecycle = RuntimeServiceLifecycle("backend")
+_BOOT_DRAIN_SECONDS = 5.0
+
+async def _owned_boot_worker(function, *args):
+    """Retain a physical executor Future until it exits, even on cancellation."""
+    from functools import partial
+    worker = asyncio.get_running_loop().run_in_executor(None, partial(function, *args))
+    cancelled = False
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled = True
+    result = worker.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
+
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    app.state._guarded_lifespan_entered = True
-    trusted_bootstrap = getattr(app.state, "_trusted_guarded_bootstrap", None)
-    if trusted_bootstrap is not None:
-        # Only the known operator composition entrypoint can install this
-        # callback, before lifespan/HTTP/background admission begins.
-        from services.guarded_bootstrap import GuardedApplicationRuntime
-        guarded = await trusted_bootstrap(app)
-        if type(guarded) is not GuardedApplicationRuntime:
-            raise RuntimeError("trusted guarded application bootstrap returned an invalid owner")
-        app.state.guarded_application_runtime = guarded
+async def _backend_lifespan(app: FastAPI, _BOOT_TASKS, _BOOT_THREADS, _BOOT_SCHEDULERS):
     # Bind Dragon only to the application's existing trusted scheduler, consent
     # policy and research authority; absent configuration remains fail-closed.
     from core.dragon_runtime_bridge import mount_configured_dragon_runtime
     from core.conversations import conversation_authority
     mount_configured_dragon_runtime(app, conversation_authority)
-    if _runtime_lifecycle.phase in (ServicePhase.STOPPED, ServicePhase.FAILED):
-        _runtime_lifecycle.restart(reason="backend-lifespan-restart")
-    elif _runtime_lifecycle.phase is not ServicePhase.STARTING:
-        raise RuntimeSupervisionError(
-            "backend lifespan cannot overlap an active lifecycle generation"
-        )
-    app.state.runtime_lifecycle = _runtime_lifecycle
     # ═══════════════════════════════════════════════════════════════════════
     # ★ GUARANTEED LAUNCH ENVELOPE  (2026-02 deploy fix)
-    # The entire lifespan body is wrapped so ANY unexpected exception during
-    # boot is logged and swallowed — FastAPI will still yield control and the
-    # /api/health/live probe will succeed. Background seeders are staggered
+    # Optional boot tasks report their own failures. Unexpected startup
+    # failures propagate through the owned lifespan drain before any source
+    # custody closes; they never manufacture HTTP readiness. Seeders stagger
     # via `_kick(delay, ...)` so we don't stamp Atlas with 20+ simultaneous
     # connections on a cold container.
     # ═══════════════════════════════════════════════════════════════════════
@@ -2308,8 +2308,6 @@ async def lifespan(app: FastAPI):
     #     complete" hangs that surfaced after the fastapi 0.136 upgrade).
     #   • Per-task duration is tracked.
     _BOOT_REGISTRY: dict = {}
-    _BOOT_TASKS: list = []
-    _BOOT_THREADS: list = []
     _BOOT_START_TS = time.time()
     app.state._boot_registry = _BOOT_REGISTRY  # exposed via /api/health/boot
     app.state._boot_start_ts = _BOOT_START_TS
@@ -2473,14 +2471,15 @@ async def lifespan(app: FastAPI):
                 entry["completed_at"] = time.time()
                 entry["error"] = "boot_task_failed"
                 logger.warning(f"[stagger] {label} failed: {type(e).__name__}")
-            finally:
-                _runtime_lifecycle.release_work(lease)
 
         try:
             task = asyncio.create_task(_runner(), name=f"kick:{label}")
         except BaseException:
             _runtime_lifecycle.release_work(lease)
             raise
+        # A task cancelled before its first step never enters its finally.
+        # The retained completion callback releases this exact lease once.
+        task.add_done_callback(lambda _task: _runtime_lifecycle.release_work(lease))
         _BOOT_TASKS.append(task)
         return task
 
@@ -2554,7 +2553,7 @@ async def lifespan(app: FastAPI):
         try:
             from gameforge.jeeves.jeeves_self_training import train_at_launch
             from core.databases import get_sync_db
-            res = await asyncio.to_thread(train_at_launch, get_sync_db())
+            res = await _owned_boot_worker(train_at_launch, get_sync_db())
             logger.info(f"[jeeves] self-training at launch: {res}")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[jeeves] self-training deferred: {type(e).__name__}")
@@ -2565,7 +2564,7 @@ async def lifespan(app: FastAPI):
     async def _kick_seed_admin():
         try:
             from routes.gameforge_auth import seed_admin
-            await asyncio.to_thread(seed_admin)
+            await _owned_boot_worker(seed_admin)
             logger.info("[auth] account indexes and optional operator bootstrap initialized")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[auth] admin seed deferred: {type(e).__name__}")
@@ -2579,7 +2578,10 @@ async def lifespan(app: FastAPI):
             from core import feature_flags_metrics as _ff_metrics
             await asyncio.wait_for(_ff.warmup(), timeout=8)
             await asyncio.wait_for(_ff_audit.ensure_indexes(), timeout=8)
+            previous = _ff_metrics._flusher_task
             await _ff_metrics.start_flusher()
+            if _ff_metrics._flusher_task is not previous:
+                _BOOT_TASKS.append(_ff_metrics._flusher_task)
             logger.info("[feature-flags] warmup complete (cache + audit indexes + metrics flusher)")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[feature-flags] warmup failed: {type(e).__name__}: {type(e).__name__}")
@@ -2589,7 +2591,10 @@ async def lifespan(app: FastAPI):
     async def _kick_stability_hardening():
         try:
             from core import tunnel_watchdog as _tw
+            previous = _tw._state.get("task")
             await _tw.start()
+            if _tw._state.get("task") is not previous:
+                _BOOT_TASKS.append(_tw._state["task"])
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[tunnel_watchdog] start failed: {type(e).__name__}: {type(e).__name__}")
         try:
@@ -2651,7 +2656,11 @@ async def lifespan(app: FastAPI):
                 description="Confirm tunnel watchdog is reporting.",
             ))
             _tl.emit("stage_registry_initialized", count=4)
-            await reg.run()
+            previous = set(reg._tasks.values())
+            try:
+                await reg.run()
+            finally:
+                _BOOT_TASKS.extend(task for task in reg._tasks.values() if task not in previous)
             await reg.wait_until_phase(0, timeout_s=20)
             await reg.wait_until_phase(1, timeout_s=20)
             logger.info("[boot-stages] registry initialized — %s",
@@ -2671,7 +2680,13 @@ async def lifespan(app: FastAPI):
     #   • MAX_RESTARTS_PER_5MIN=3 (rolling window)
     # Combined with a +30s start delay this gives the watchdog plenty of
     # room to "warm up" and recover gracefully without thrashing the box.
-    _kick(30, "build-watchdog", lambda: _kick_build_watchdog_start())
+    async def _owned_build_watchdog_start():
+        from core import build_watchdog
+        previous = build_watchdog._watchdog_task
+        await _kick_build_watchdog_start()
+        if build_watchdog._watchdog_task is not previous:
+            _BOOT_TASKS.append(build_watchdog._watchdog_task)
+    _kick(30, "build-watchdog", _owned_build_watchdog_start)
 
     # ═══════════════════════════════════════════════════════════════════════
     # ★ STATS-REFRESH KICK — REMOVED (2026-02-17).
@@ -3287,8 +3302,9 @@ async def lifespan(app: FastAPI):
     # Stage E — start the autonomic background scheduler (self-learning sweeps,
     # legion drills, fabric snapshots). Fail-soft: never blocks readiness.
     try:
-        from core.scheduler import start_scheduler
-        if start_scheduler():
+        from core import scheduler
+        if scheduler.start_scheduler():
+            _BOOT_SCHEDULERS.append(scheduler._scheduler)
             logger.info("[BOOT] Stage-E scheduler started (lafs_sweep · legion_drill · fabric_snapshot)")
     except Exception as _sch_ex:  # noqa: BLE001
         logger.warning(f"[BOOT] scheduler start failed: {_sch_ex}")
@@ -3301,7 +3317,12 @@ async def lifespan(app: FastAPI):
 
     yield
 
+
+async def _drain_backend_lifespan(app, _BOOT_TASKS, _BOOT_THREADS, _BOOT_SCHEDULERS, guarded, bootstrap_unknown=False):
+
     _runtime_lifecycle.begin_drain(reason="backend-fastapi-lifespan-shutdown")
+    if guarded is not None:
+        guarded.begin_drain()
     # ═══════════════════════════════════════════════════════════════════════
     # ★ CLEAN SHUTDOWN (2026-02-18 upgrade)
     #   FastAPI 0.130+ enforces graceful task drain at shutdown.  Without
@@ -3311,40 +3332,26 @@ async def lifespan(app: FastAPI):
     #   /api/health during hot reloads.
     #
     #   Strategy:
-    #     1. Stop the build watchdog cleanly (sets its _stopped flag).
-    #     2. Cancel every kick task in the registry.
-    #     3. Drain with a short wait_for so shutdown still completes if
-    #        a single task ignores cancellation.
-    #     4. Close the Mongo client last.
+    #     1. Stop the exact scheduler and its retained jobs.
+    #     2. Cancel every owned kick and retained descendant task.
+    #     3. Observe a bounded physical drain; uncertainty holds custody.
+    #     4. Close source custody, then the Mongo client.
     # ═══════════════════════════════════════════════════════════════════════
     logger.info("Shutting down — cancelling %d background tasks...", len(_BOOT_TASKS))
-    try:
-        from core import build_watchdog as _bwd
-        _bwd._stopped = True
-        if _bwd._watchdog_task and not _bwd._watchdog_task.done():
-            _bwd._watchdog_task.cancel()
-    except Exception:
-        pass
+    for scheduler in _BOOT_SCHEDULERS:
+        from core.scheduler import close_scheduler
+        await close_scheduler(scheduler)
     for t in list(_BOOT_TASKS):
         if not t.done():
             t.cancel()
     task_timeout = False
     if _BOOT_TASKS:
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*_BOOT_TASKS, return_exceptions=True),
-                timeout=5.0,
-            )
-            logger.info("All background tasks cancelled cleanly")
-        except asyncio.TimeoutError:
-            task_timeout = True
-            still_running = [
-                t.get_name() for t in _BOOT_TASKS if not t.done()
-            ]
-            logger.error(
-                "Timed out cancelling tasks; still running: %s",
-                still_running[:10],
-            )
+        finished, pending = await asyncio.wait(_BOOT_TASKS, timeout=_BOOT_DRAIN_SECONDS)
+        if finished:
+            await asyncio.gather(*finished, return_exceptions=True)
+        task_timeout = bool(pending)
+        if pending:
+            logger.error("Timed out cancelling owned boot tasks; source custody remains held")
 
     thread_deadline = time.monotonic() + 5.0
     for thread in _BOOT_THREADS:
@@ -3366,11 +3373,15 @@ async def lifespan(app: FastAPI):
             f"inflight={_runtime_lifecycle.inflight_work})"
         )
 
-    guarded = getattr(app.state, "guarded_application_runtime", None)
     if guarded is not None:
         # Source custody remains live until every application writer has
         # physically drained, and closes before its existing Mongo client.
         await guarded.close()
+    if bootstrap_unknown:
+        # The callback may itself have failed while retaining a physical
+        # worker or custodian. No returned owner means no closure authority
+        # over that work or its Mongo client; retain both for operator audit.
+        raise RuntimeError("trusted bootstrap resource custody remains unverified")
     try:
         client.close()
     except Exception as exc:
@@ -3379,6 +3390,53 @@ async def lifespan(app: FastAPI):
         reason="backend-background-and-db-drained"
     )
     logger.info("Shutdown complete.")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state._guarded_lifespan_entered = True
+    if getattr(app.state, "_backend_lifespan_owner", None) is not None:
+        raise RuntimeSupervisionError("backend lifespan cannot overlap an active lifecycle generation")
+    if _runtime_lifecycle.phase in (ServicePhase.STOPPED, ServicePhase.FAILED):
+        _runtime_lifecycle.restart(reason="backend-lifespan-restart")
+    elif _runtime_lifecycle.phase is not ServicePhase.STARTING:
+        raise RuntimeSupervisionError("backend lifespan cannot overlap an active lifecycle generation")
+    owner = object()
+    app.state._backend_lifespan_owner = owner
+    app.state.runtime_lifecycle = _runtime_lifecycle
+    tasks, threads, schedulers = [], [], []
+    guarded = None
+    bootstrap_attempted = bootstrap_completed = False
+    try:
+        trusted_bootstrap = getattr(app.state, "_trusted_guarded_bootstrap", None)
+        if trusted_bootstrap is not None:
+            from services.guarded_bootstrap import GuardedApplicationRuntime
+            bootstrap_attempted = True
+            candidate = await trusted_bootstrap(app)
+            if type(candidate) is not GuardedApplicationRuntime:
+                raise RuntimeError("trusted guarded application bootstrap returned an invalid owner")
+            guarded = candidate
+            bootstrap_completed = True
+            app.state.guarded_application_runtime = guarded
+        async with _backend_lifespan(app, tasks, threads, schedulers):
+            yield
+    finally:
+        # The exact owned cleanup task survives repeated ASGI cancellation.
+        # Any uncertain writer/worker drain raises before source lease closure.
+        cleanup = asyncio.create_task(_drain_backend_lifespan(
+            app, tasks, threads, schedulers, guarded,
+            bootstrap_unknown=bootstrap_attempted and not bootstrap_completed), name="backend-lifespan-drain")
+        cancelled = False
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                cancelled = True
+        cleanup.result()
+        if getattr(app.state, "_backend_lifespan_owner", None) is owner:
+            app.state._backend_lifespan_owner = None
+        if cancelled:
+            raise asyncio.CancelledError
 
 app = FastAPI(
     title="Skeleton Application API",
