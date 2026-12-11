@@ -19,7 +19,7 @@ from backend.tests.test_guarded_memory_writeback import (
     ACTOR, NAMESPACE, TENANT, memory_writeback, real_sources,  # noqa: F401
 )
 from skeleton.ai.runtime.inference.compose_activation import (
-    ActivationPhase, ExecutionScopedMongoGuardedActivation,
+    ActivationPhase, ExecutionScopedMongoGuardedActivation, _ScopedNativeIdentityWorker,
 )
 from skeleton.ai.runtime.inference.guarded_service import CanonicalGuardedLocalService
 from skeleton.ai.runtime.inference.local import (
@@ -48,6 +48,9 @@ class _NativeIdentityFixture:
 
     def assert_identity(self):
         pass
+
+    def assert_live_session(self, expected_custody_digest):
+        assert expected_custody_digest == self.session_custody_digest
 
     def artifact_pins(self):
         return {"server_sha256": "e" * 64, "runtime_libraries": {"fixture": "f" * 64},
@@ -106,6 +109,7 @@ async def _pipeline(state, signed, *, output=RAW_OUTPUT, mutate_after_review=Fal
     gate._phase, gate._generation, gate._next_execution = ActivationPhase.BLOCKED, 0, 0
     gate._lock, gate._parent_custody, gate._scope_resolver = asyncio.Lock(), None, None
     gate._execution = ContextVar("fixture.final-text-execution", default=None)
+    gate._identity_worker = _ScopedNativeIdentityWorker(gate._verify_backend)
     async def scope(*, tenant_scope_id, context_id, request_digest):
         assert (tenant_scope_id, context_id) == (TENANT, handoff.context_id)
         assert state.service.execution_start_allowed(state.command) is True

@@ -17,6 +17,8 @@ import re
 import hashlib
 import json
 import secrets
+import threading
+import time
 from types import MappingProxyType
 from collections.abc import Mapping
 from typing import Any
@@ -32,6 +34,8 @@ from .reviewer_custody import ReviewerCustodyError, ReviewerCustodyVerifier, Rev
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _MAX_PROBE_SECONDS = 5.0
 _MAX_TOTAL_AUTHORITY_SECONDS = 10.0
+_SCOPED_AUTHORITY_SECONDS = 30.0
+_SCOPED_IDENTITY_DRAIN_SECONDS = 10.0
 
 
 class ActivationBlocked(ProviderPolicyError):
@@ -504,6 +508,88 @@ class _ExecutionActivation:
     active: bool = True
 
 
+class _ScopedNativeIdentityWorker:
+    """One owned physical check; cancellation never releases its capacity."""
+
+    def __init__(self, check):
+        # Gate construction may run in the already owned native-start thread.
+        # Bind no event loop and start no worker until the first async check.
+        self._check = check
+        self._capacity = asyncio.Lock()
+        self._waiters = 0
+        self._active = None
+        self._thread = None
+        self._closed = False
+
+    async def run(self):
+        if self._closed or self._waiters >= 8:
+            raise ActivationBlocked("native identity check capacity unavailable")
+        self._waiters += 1
+        try:
+            await self._capacity.acquire()
+        finally:
+            self._waiters -= 1
+        if self._closed:
+            self._capacity.release()
+            raise ActivationBlocked("native identity worker is closed")
+        failures = []
+
+        def check():
+            try:
+                self._check()
+            except BaseException as error:
+                failures.append(error)
+
+        thread = threading.Thread(target=check, name="guarded-native-identity", daemon=False)
+        self._thread = thread
+        try:
+            thread.start()
+        except BaseException:
+            self._thread = None
+            self._capacity.release()
+            raise
+        self._active = asyncio.create_task(self._retire(thread), name="guarded-native-identity-drain")
+        # The owned retirement task, rather than this waiter, releases capacity.
+        # Even repeated timeout/cancellation leaves it attached to the thread.
+        await asyncio.shield(self._active)
+        if failures:
+            raise failures[0]
+
+    async def _retire(self, thread):
+        while thread.is_alive():
+            try:
+                await asyncio.sleep(.005)
+            except asyncio.CancelledError:
+                continue
+        thread.join(timeout=0)
+        self._thread = None
+        self._active = None
+        self._capacity.release()
+
+    async def close(self):
+        self._closed = True
+        active = self._active
+        deadline = time.monotonic() + _SCOPED_IDENTITY_DRAIN_SECONDS
+        cancelled = None
+        while active is not None and not active.done():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ActivationBlocked("native identity worker drainage unproven")
+            try:
+                async with asyncio.timeout(remaining):
+                    await asyncio.shield(active)
+            except asyncio.CancelledError as error:
+                cancelled = error
+            except TimeoutError:
+                raise ActivationBlocked("native identity worker drainage unproven") from None
+        if active is not None:
+            active.result()
+        if self._thread is not None:
+            raise ActivationBlocked("native identity physical retirement unproven")
+        if cancelled is not None:
+            raise cancelled
+
+
 class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
     """Deployment custody with fresh, task-owned authority for each execution.
 
@@ -561,6 +647,7 @@ class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
         self._phase=ActivationPhase.BLOCKED;self._generation=0;self._next_execution=0
         self._lock=asyncio.Lock();self._parent_custody=None;self._scope_resolver=None
         self._execution=ContextVar("skeleton.guarded.mongo_execution",default=None)
+        self._identity_worker = _ScopedNativeIdentityWorker(self._verify_backend)
         self._verify_backend()
 
     @staticmethod
@@ -572,12 +659,20 @@ class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
 
     def _verify_backend(self):
         try:
-            self._backend.assert_identity()
+            custody = self._backend.session_custody_digest  # Performs the full current identity check.
             if ((self._backend.model_digest,self._backend.runtime_digest,self._backend.tokenizer_digest)
-                    != self._identity or self._backend.session_custody_digest != self._session_digest):
+                    != self._identity or custody != self._session_digest):
                 raise ActivationBlocked("activated native artifacts or session changed")
         except ActivationBlocked:raise
         except Exception:raise ActivationBlocked("native artifact/session custody unavailable") from None
+
+    async def _verify_backend_owned(self):
+        worker = self._identity_worker
+        if (type(worker) is not _ScopedNativeIdentityWorker
+                or getattr(worker._check, "__self__", None) is not self
+                or getattr(worker._check, "__func__", None) is not type(self)._verify_backend):
+            raise ActivationBlocked("exact owned native identity worker required")
+        await worker.run()
 
     @property
     def source_binding(self):return self._source_binding
@@ -626,14 +721,15 @@ class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
             verify_authenticated_source_database,verify_active_source_migration,source_writer_inventory_digest,
         )
         from cryptography.hazmat.primitives import serialization
+        deadline = time.monotonic() + _SCOPED_AUTHORITY_SECONDS
         try:
-            async with asyncio.timeout(_MAX_TOTAL_AUTHORITY_SECONDS):
+            async with asyncio.timeout_at(deadline):
                 binding=self._source_binding;verifier=self._source_verifier
                 if (verifier.binding != binding or self._epoch.source_binding != binding
                         or verifier._key.public_bytes(serialization.Encoding.Raw,
                             serialization.PublicFormat.Raw) != self._source_public_key):
                     raise ActivationBlocked("source verifier identity changed")
-                self._verify_backend();self._verify_reviewer_binding()
+                await self._verify_backend_owned();self._verify_reviewer_binding()
                 first_topology=self._topology(await self._database.command("hello"),binding)
                 principal=await verify_authenticated_source_database(self._database,binding)
                 await verify_active_source_migration(self._database,binding)
@@ -648,15 +744,34 @@ class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
                 session_id=writer_session(first_session)
                 epoch=await self._epoch.read_epoch(**scope)
                 await verifier.verify(**scope,epoch=epoch)
-                await self._reviewer_verifier.verify(**scope,epoch=epoch,
+                reviewer_started = time.time()
+                reviewer_expires = int(reviewer_started) + 30
+                reviewer_observed_expiry = await self._reviewer_verifier.verify(**scope,epoch=epoch,
                     model_digest=self._identity[0],runtime_digest=self._identity[1],tokenizer_digest=self._identity[2])
+                if type(reviewer_observed_expiry) is not int or not 1 <= reviewer_observed_expiry < 2**63:
+                    raise ActivationBlocked("verified reviewer proof expiry unavailable")
+                self._verify_reviewer_binding()
+                await self._verify_backend_owned()
+                source_started = time.time()
+                source_expires = int(source_started) + 10
+                source_observed_expiry = await verifier.verify(**scope,epoch=epoch)
+                if type(source_observed_expiry) is not int or not 1 <= source_observed_expiry < 2**63:
+                    raise ActivationBlocked("verified source proof expiry unavailable")
                 if await self._epoch.read_epoch(**scope)!=epoch:
                     raise ActivationBlocked("canonical source changed during activation")
                 if (await verify_authenticated_source_database(self._database,binding)!=principal
                         or self._topology(await self._database.command("hello"),binding)!=first_topology
                         or writer_session(await verifier.sessions.find_one({"_id":verifier.authority_id},max_time_ms=2000))!=session_id):
                     raise ActivationBlocked("source principal, primary or writer session changed")
-                self._verify_backend();self._verify_reviewer_binding()
+                self._verify_reviewer_binding()
+                self._backend.assert_live_session(self._session_digest)
+                if (self._backend.model_digest,self._backend.runtime_digest,self._backend.tokenizer_digest) != self._identity:
+                    raise ActivationBlocked("native artifact pins changed before publication")
+                instant = time.time()
+                if (time.monotonic() >= deadline or instant < reviewer_started or instant < source_started
+                        or instant >= reviewer_expires or instant >= source_expires
+                        or instant >= reviewer_observed_expiry or instant >= source_observed_expiry):
+                    raise ActivationBlocked("scoped authority proof expired before publication")
                 return epoch,(principal,first_topology,session_id,binding.digest)
         except ActivationBlocked:raise
         except Exception:raise ActivationBlocked("live scoped activation authority unavailable") from None
@@ -789,6 +904,7 @@ class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
     async def revoke(self):
         async with self._lock:
             self._phase=ActivationPhase.REVOKED;self._generation+=1;self._parent_custody=None
+            await self._identity_worker.close()
 
 
 async def compose_mongo_guarded_native_adapter(

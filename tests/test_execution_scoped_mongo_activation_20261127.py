@@ -34,6 +34,7 @@ async def gate_fixture(real_sources):
     native._model_digest="a"*64;native._runtime_digest="b"*64;native._tokenizer_digest="c"*64
     native._custody={"schema":"test-only-native-session","session_id":"d"*64,"pid":os.getpid(),"uid":os.geteuid()}
     native.assert_identity=lambda:None
+    native.check_readiness=lambda:None  # Explicit physical-native fixture only.
     native.artifact_pins=lambda:{"server_sha256":"e"*64,"runtime_libraries":[],"renderer":"canonical"}
     native.execution_session_custody=lambda:dict(native._custody)
     review_key=Ed25519PrivateKey.generate();review_policy="f"*64
@@ -184,6 +185,8 @@ async def test_service_keeps_one_task_scope_through_dispatch_and_postflight(real
         from skeleton.context.pre_delivery_guard import PreDeliveryReceipt
         fields = gate.review_authority(request, snapshot).to_dict()
         result = LocalInferenceResult("explicit-model-fixture", "fixture-only", "a"*64, 3, 2)
+        from skeleton.ai.runtime.inference.guarded_service import _CanonicalFinalText
+        result = _CanonicalFinalText.prepare(kwargs['_canonical_final_text'], result)
         receipt = PreDeliveryReceipt(snapshot.root, "e"*64, "test-reviewer", request.digest,
             hashlib.sha256(result.text.encode()).hexdigest(), "d"*64,
             "1"*64, "2"*64, "f"*64, fields["generation_id"])
