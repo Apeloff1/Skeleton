@@ -342,7 +342,7 @@
       "source": "skeleton/retrieval",
       "destination": "skeleton/ai/runtime/retrieval",
       "kind": "tree",
-      "source_git_object_sha": "83621e090e8105bb91006f2cf7c2ed6e48e523f9",
+      "source_git_object_sha": "dfb67f84bc0c0828ba120d8df7cb9072cade82c4",
       "role": "retrieval and grounding",
       "work_package_refs": [
         "WP-W08",
