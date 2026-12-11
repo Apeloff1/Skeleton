@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 
@@ -33,6 +34,8 @@ _CONTEXT_PATHS = ("Dockerfile.guarded", "Dockerfile.guarded.dockerignore", "pypr
                   "scripts/check_jeeves_training_modules.py")
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".crt", ".cer", ".gguf", ".onnx",
                     ".safetensors", ".pt", ".pth", ".sqlite", ".sqlite3", ".db")
+_ARCHIVE_TAIL_BYTES = 1024 * 1024
+_ARCHIVE_EXIT_SECONDS = 15
 
 
 class ImageBuildError(RuntimeError):
@@ -86,6 +89,62 @@ def public_member(name):
                    for prefix in ("backend/data", "backend/artifacts", "backend/artifacts_media", "frontend/dist", "frontend/web-build"))
 
 
+def _retire_archive_process(process):
+    """Retire only the retained Git child, including a failed termination."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+
+
+def _drain_archive_tail(process, stream):
+    """Consume bounded tar padding before waiting on a possibly full pipe.
+
+    Read through tarfile's stream so already buffered bytes are checked too.
+    Git can still be writing zero padding after tarfile sees its end marker;
+    waiting before draining deadlocks on Windows' smaller anonymous pipes.
+    """
+    failures = []
+
+    def drain():
+        try:
+            total = 0
+            while True:
+                block = stream.read(min(65536, _ARCHIVE_TAIL_BYTES - total + 1))
+                if not block:
+                    return
+                total += len(block)
+                if total > _ARCHIVE_TAIL_BYTES or block.strip(b"\0"):
+                    raise ImageBuildError("committed source archive has invalid trailing padding")
+        except BaseException as error:
+            failures.append(error)
+
+    reader = threading.Thread(target=drain, name="guarded-git-archive-tail")
+    reader.start()
+    deadline = time.monotonic() + _ARCHIVE_EXIT_SECONDS
+    try:
+        reader.join(timeout=max(0, deadline - time.monotonic()))
+        if reader.is_alive():
+            raise ImageBuildError("committed source archive padding drain exceeded deadline")
+        if failures:
+            raise ImageBuildError("committed source archive padding drain failed") from failures[0]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or process.wait(timeout=remaining):
+            raise ImageBuildError("committed public source archive failed")
+    except subprocess.TimeoutExpired:
+        raise ImageBuildError("committed source archive exit exceeded deadline") from None
+    finally:
+        try:
+            _retire_archive_process(process)
+        finally:
+            reader.join(timeout=10)
+            if reader.is_alive():
+                raise ImageBuildError("committed source archive reader retirement unproven")
+
+
 def archive_context(repository, commit, target, *, frontend=False):
     paths = ("frontend",) if frontend else _CONTEXT_PATHS
     count = total = 0
@@ -116,13 +175,12 @@ def archive_context(repository, commit, target, *, frontend=False):
                     entry.size = member.size
                     entry.mode = 0o755 if member.mode & 0o111 else 0o644
                     output.addfile(entry, source.extractfile(member))
-            if process.wait(timeout=15):
-                raise ImageBuildError("committed public source archive failed")
+                _drain_archive_tail(process, source.fileobj)
         finally:
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=10)
-            process.stdout.close()
+            try:
+                _retire_archive_process(process)
+            finally:
+                process.stdout.close()
     required = {"Dockerfile", "package.json", "yarn.lock", "nginx.conf"} if frontend else {
         "Dockerfile.guarded", "Dockerfile.guarded.dockerignore", "pyproject.toml", "backend/requirements.txt",
         "backend/pyproject.toml", "machine/ai_app_construction.json", "skeleton/app/guarded_stack.py"}

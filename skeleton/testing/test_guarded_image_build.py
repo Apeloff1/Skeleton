@@ -6,9 +6,12 @@ They cannot certify a production image, target installation or guarded model.
 from __future__ import annotations
 
 import json
+import io
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -93,6 +96,69 @@ def test_frontend_context_strips_only_known_prefix_and_never_embeds_local_enviro
     builder.archive_context(committed_repository,identity['commit'],path,frontend=True)
     with tarfile.open(path) as archive:
         assert set(archive.getnames())=={'Dockerfile','package.json','yarn.lock','nginx.conf'}
+
+
+@pytest.mark.parametrize('kind',['padding','buffered-nonzero','oversized','stalled-padding','late-exit','failed-exit'])
+def test_archive_drains_real_pipe_padding_and_retires_producer(committed_repository,tmp_path,monkeypatch,kind):
+    """Real Git tar bytes plus padding exceeding either Windows or Linux pipe capacity."""
+    identity=builder.source_identity(committed_repository,'HEAD')
+    raw=subprocess.check_output(['git','archive','--format=tar',identity['commit'],'--',*builder._CONTEXT_PATHS],
+                                cwd=committed_repository)
+    padding=b'\0'*(256*1024)
+    if kind=='buffered-nonzero':
+        with tarfile.open(fileobj=io.BytesIO(raw)) as source:
+            start=max(item.offset_data+((item.size+511)//512)*512 for item in source.getmembers())
+        # Inside tarfile's buffered end padding, not merely the OS pipe tail.
+        offset=start+1024
+        assert raw[offset:offset+1]==b'\0'
+        raw=raw[:offset]+b'X'+raw[offset+1:]
+    elif kind=='oversized':
+        padding=b'\0'*(builder._ARCHIVE_TAIL_BYTES+65536)
+    payload=tmp_path/'producer.tar'
+    payload.write_bytes(raw+padding)
+    actual_popen=subprocess.Popen
+    children=[]
+    producer='''import os,sys,time
+with open(sys.argv[1], 'rb') as source:
+    while True:
+        chunk=source.read(32768)
+        if not chunk: break
+        view=memoryview(chunk)
+        while view:
+            written=os.write(1,view)
+            view=view[written:]
+if sys.argv[2]=='stalled-padding': time.sleep(60)
+os.close(1)
+if sys.argv[2]=='late-exit': time.sleep(60)
+sys.exit(19 if sys.argv[2]=='failed-exit' else 0)
+'''
+    def pipe_producer(command,**options):
+        assert command[:3]==['git','archive','--format=tar']
+        child=actual_popen([sys.executable,'-c',producer,str(payload),kind],**options)
+        children.append(child)
+        return child
+    monkeypatch.setattr(builder.subprocess,'Popen',pipe_producer)
+    monkeypatch.setattr(builder,'_ARCHIVE_EXIT_SECONDS',.5 if kind in {'late-exit','stalled-padding'} else 5)
+    target=tmp_path/'context.tar'
+    try:
+        if kind=='padding':
+            receipt=builder.archive_context(committed_repository,identity['commit'],target)
+            assert receipt['files']>0
+            with tarfile.open(target) as archive:
+                assert archive.extractfile('skeleton/Case.py').read()==b'UPPER=1\n'
+                assert archive.extractfile('skeleton/case.py').read()==b'lower=1\n'
+                assert 'backend/.env' not in archive.getnames()
+                assert all(item.mode in {0o644,0o755} for item in archive)
+        else:
+            with pytest.raises(builder.ImageBuildError,match='padding|archive'):
+                builder.archive_context(committed_repository,identity['commit'],target)
+        assert len(children)==1 and children[0].poll() is not None
+        assert not any(thread.name=='guarded-git-archive-tail' for thread in threading.enumerate())
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
 
 
 @pytest.mark.parametrize('path',['../private','/root/key','x/../secret','C:/secret','x\\secret','x\nsecret'])
