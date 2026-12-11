@@ -328,6 +328,15 @@ def test_cli_play_without_games_reports_remediation(monkeypatch: pytest.MonkeyPa
     assert out["ok"] is False and "build" in out["remediation"]
 
 
+def test_cli_human_error_reports_remediation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                            capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("SKELETON_HOME", str(tmp_path))
+    assert wfi.main(["play"]) == 2
+    out = capsys.readouterr()
+    assert "ERROR: no generated games yet" in out.err
+    assert "Run: skeleton.ps1 build" in out.err
+
+
 # ------------------------------------------------------------------ integration: real API app
 
 

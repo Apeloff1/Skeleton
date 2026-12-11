@@ -558,8 +558,20 @@ class OfflineKnowledgeLibrary:
         from .offline_grounding import normalized_document_scope
         normalized = normalized_document_scope(document_ids)
         selected = None if normalized is None else set(normalized)
+        if self._semantic_ranker is not None:
+            if self._semantic_ann is not None:
+                return self._ann_search(
+                    query, limit=limit, selected=selected, evidence_excerpt=evidence_excerpt
+                )
+            documents, records = self._verified_snapshot(
+                tuple(sorted(selected)) if selected is not None else None
+            )
+            return self._semantic_search(
+                query, documents, records, limit=limit, selected=selected,
+                evidence_excerpt=evidence_excerpt,
+            )
         terms = _terms(query)
-        if not terms and selected is None and self._semantic_ranker is None:
+        if not terms and selected is None:
             return []
         df = {term: 0 for term in terms}
         n = 0

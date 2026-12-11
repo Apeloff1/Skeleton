@@ -239,7 +239,7 @@ def test_artifact_and_request_unknown_fields_nonfinite_and_oversize_fail_closed(
 
 def test_runtime_and_template_routes_are_registered_once_with_original_behavior():
     path = Path(__file__).resolve().parents[1] / "routes" / "ai.py"
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     registrations = {}
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

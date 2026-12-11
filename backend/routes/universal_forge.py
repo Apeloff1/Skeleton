@@ -30,7 +30,7 @@ class GenerateReq(BaseModel):
     inscription: dict | None = None
 
 
-class StylePackReq(BaseModel):
+class CustomStylePackReq(BaseModel):
     label: str = Field("My Pack", min_length=1, max_length=40)
     icon: str | None = None
     skin_style: str | None = None
@@ -223,7 +223,7 @@ def list_packs():
 
 
 @router.post("/style-packs")
-def save_pack(req: StylePackReq):
+def save_pack(req: CustomStylePackReq):
     return uf.save_custom_pack(req.label, req.skin_style, req.axes,
                                req.treatment, req.intricacy, req.icon)
 

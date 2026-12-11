@@ -89,6 +89,23 @@ export function mountedWorldSystems(raw: unknown): readonly MountedSystem[] {
   return result;
 }
 
+/** A successful HTTP status alone is not project evidence. */
+export function validMountedWorldResponse(raw: unknown, projectId: string): boolean {
+  const response = record(raw);
+  return !!response && !response.error && response.ok !== false && response.build_id === projectId
+    && Array.isArray(response.systems) && response.systems.every(candidate => {
+      const entry = record(candidate);
+      return !!entry && typeof entry.system === 'string' && !!entry.system.trim();
+    });
+}
+export function worldAssetContextAvailable(raw: unknown, projectId: string): boolean {
+  const response = record(raw);
+  return !!response && !response.error && response.ok !== false && response.game_id === projectId
+    && typeof response.title === 'string' && Array.isArray(response.files)
+    && Array.isArray(response.required_kinds) && Array.isArray(response.generated_kinds)
+    && Array.isArray(response.missing_kinds);
+}
+
 export type ProjectLink = { id: string; title: string; description: string; href: string };
 export function projectHref(route: string, projectId: unknown): string | null {
   const id = validProjectId(projectId);
