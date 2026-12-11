@@ -187,3 +187,48 @@ journey, review and memory/source mutation checks, physical stop/restart and
 retrieval recovery, and original game build/play acceptance before reporting the
 installed application fully qualified. The command reports those remaining gates
 explicitly and keeps `full_stack_qualified` false.
+
+## Daily application controls
+
+After the original `roles`, `activate` and real-chat `verify` phases completed,
+use `scripts/manage_guarded_local.py` with `status`, `start` or `stop`. Supply the
+same committed checkout, source reference, public image environment, build
+receipt and private operator root. Daily controls do not require the original
+download caches, account file or acceptance bearer token. Runtime owners still
+verify their mounted artifact and trust manifests; no token is renewed and no
+new role, writer generation or service container is provisioned.
+
+```powershell
+python scripts/manage_guarded_local.py start `
+  --source-ref THE_ORIGINAL_40_CHARACTER_COMMIT `
+  --images-env C:\Users\Raymo\Skeleton-guarded-images\guarded-images.env `
+  --build-receipt C:\Users\Raymo\Skeleton-guarded-images\image-build-receipt.json `
+  --operator-root C:\Users\Raymo\Skeleton-guarded-operator
+```
+
+`start` observes the retained authenticated replica identity, checks a stopped
+backend's old source session is closed and stable, then starts the existing
+services in source-first order. It requires current backend/engine readiness
+and a real frontend response. An active old writer, missing original container,
+forced prior exit or changed source/image binding requires operator review.
+It never replaces the missing container or retires the old writer.
+
+`stop` closes frontend admission, stops the engine and backend, and independently
+reads the exact same source-session identity to require `closed` with no writing
+epoch before stopping reviewer, retrieval and Mongo. A forced or uncertain exit
+retains the remaining dependencies for inspection. Supervised roles ordinarily
+exit 143 after forwarding SIGTERM and retaining their child's exit; that number
+alone is not proof of source closure or internal engine drainage. An already
+stopped installation reports physical absence without inventing a historical
+source-close receipt. `status` and `stop` can inspect exact partially started
+installations without modifying held phase markers.
+
+The Windows wrapper `scripts/windows/guarded-app.ps1` exposes `-Action Open`,
+`Start`, `Stop` and `Status`, with `-OperatorRoot`, `-ImagesEnv`, `-BuildReceipt`
+and the exact `-SourceRef`. It can open the installed Docker Desktop and wait
+for its local Linux runtime. `Open` launches only `http://127.0.0.1:3000/` after
+current readiness. Desktop shortcuts contain these nonsecret paths; private
+credentials and tokens never belong in shortcut arguments. A per-process
+execution-policy option may launch this script; it does not change machine policy.
+Lifecycle receipts retain `qualified=false`: actual physical stop/restart and
+product acceptance remain separate evidence.
