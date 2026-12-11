@@ -464,3 +464,145 @@ def test_trusted_binding_rejects_noncanonical_engine_owner_before_source_constru
         require_explicit_start=True
     with pytest.raises(GuardedStackError,match="exact durable held-start"):
         stack.bind_engine(DuckOwner())
+
+
+def _startup_ownership_fixtures(tmp_path, monkeypatch, gate_constructor):
+    """Native/DB/TLS stand-ins exercise startup ownership, not admission."""
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import motor.motor_asyncio as motor
+    import skeleton.app.guarded_stack as assembly
+    import skeleton.persistence.mongo_source_epoch as epochs
+    import skeleton.persistence.memory_repository as memory
+    import skeleton.persistence.source_writer_custody as custody
+    import skeleton.ai.runtime.inference.compose_activation as activation
+    import skeleton.ai.runtime.inference.deployment as deployments
+    import skeleton.ai.runtime.inference.llama_cpp as llama
+    import skeleton.ai.runtime.inference.resident_gguf_batch as resident
+    import skeleton.ai.runtime.inference.resident_guarded_gguf as guarded
+    import skeleton.ai.runtime.inference.signed_reviewer_client as reviewers
+
+    events = []
+    tmp_path.chmod(0o700)
+    value = engine_role(tmp_path)
+    public = Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    for name in ("source.pub", "reviewer.pub", "ca.crt", "client.crt", "client.key"):
+        path = tmp_path / name
+        path.write_bytes(public if name.endswith(".pub") else b"explicit-transport-fixture")
+        path.chmod(0o600)
+    stack = TrustedGuardedStack(GuardedEngineConfig.from_dict(value))
+    monkeypatch.setattr(assembly.ssl, "create_default_context",
+        lambda **kwargs: SimpleNamespace(load_cert_chain=lambda *args: None))
+
+    class Reviewer:
+        async def aclose(self):
+            events.append("reviewer-closed")
+    class Client:
+        def __getitem__(self, name):
+            return SimpleNamespace(name=name)
+        def close(self):
+            events.append("mongo-closed")
+    class Session:
+        def __init__(self, *args, **kwargs):
+            self.close_count = 0
+        def __enter__(self):
+            events.append("native-started")
+            return self
+        def close(self):
+            self.close_count += 1
+            events.append("native-closed")
+    session = Session()
+    backend = object()
+    deployment = SimpleNamespace(model_id="jeeves", threads=2,
+        llama_cpp_config=lambda **kwargs: llama.LlamaCppConfig(
+            executable="/explicit/fixture/llama-cli", model_path="/explicit/fixture/model.gguf"))
+    monkeypatch.setattr(motor, "AsyncIOMotorClient", lambda *args, **kwargs: Client())
+    monkeypatch.setattr(epochs, "MongoCanonicalSourceEpoch", lambda *args, **kwargs: object())
+    monkeypatch.setattr(memory, "MongoMemoryRepository", lambda *args, **kwargs: object())
+    monkeypatch.setattr(custody, "MongoSourceCustodyVerifier", lambda *args, **kwargs: object())
+    monkeypatch.setattr(reviewers, "SignedReviewerClient", lambda **kwargs: Reviewer())
+    monkeypatch.setattr(deployments.LocalModelDeployment, "load", lambda *args, **kwargs: deployment)
+    monkeypatch.setattr(llama, "LlamaCppModel", lambda *args, **kwargs: object())
+    monkeypatch.setattr(resident, "ResidentGGUFBatch", lambda *args, **kwargs: session)
+    monkeypatch.setattr(guarded, "ResidentGuardedGGUF", lambda *args, **kwargs: backend)
+    monkeypatch.setattr(activation, "ExecutionScopedMongoGuardedActivation", gate_constructor)
+    return stack, session, events
+
+
+def test_cancelled_startup_drains_gate_acquisition_before_retiring_exact_native_session(tmp_path, monkeypatch):
+    async def scenario():
+        entered, acquired = threading.Event(), threading.Event()
+        gate_draining, gate_drained = asyncio.Event(), asyncio.Event()
+        loop_thread = threading.get_ident()
+        constructor_threads = []
+        class Gate:
+            async def activate(self):
+                pytest.fail("cancelled acquisition must not activate")
+            async def revoke(self):
+                events.append("gate-draining")
+                gate_draining.set()
+                await gate_drained.wait()
+                events.append("gate-drained")
+        gate = Gate()
+        def construct(**kwargs):
+            constructor_threads.append(threading.get_ident())
+            entered.set()
+            assert acquired.wait(5)
+            return gate
+        stack, session, events = _startup_ownership_fixtures(tmp_path, monkeypatch, construct)
+        task = asyncio.create_task(stack.initialize())
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            assert len(constructor_threads) == 1 and constructor_threads[0] != loop_thread
+            # The actual initialize task remains responsive while its exact
+            # identity-checking constructor is physically occupied.
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done() and session.close_count == 0
+            acquired.set()
+            await asyncio.wait_for(gate_draining.wait(), 2)
+            assert stack.gate is gate and stack._session is session
+            assert not task.done() and session.close_count == 0
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done() and session.close_count == 0
+            gate_drained.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert session.close_count == 1 and stack._closed and not stack._initialized
+            assert events == ["native-started", "gate-draining", "gate-drained", "native-closed",
+                              "reviewer-closed", "mongo-closed"]
+            await stack.close()
+            assert session.close_count == 1
+        finally:
+            acquired.set()
+            gate_drained.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(scenario())
+
+
+def test_failed_gate_constructor_physically_closes_native_before_startup_failure_returns(tmp_path, monkeypatch):
+    class ConstructorFailed(RuntimeError):
+        pass
+    async def scenario():
+        loop_thread = threading.get_ident()
+        constructor_threads = []
+        def construct(**kwargs):
+            constructor_threads.append(threading.get_ident())
+            raise ConstructorFailed("explicit identity failure fixture")
+        stack, session, events = _startup_ownership_fixtures(tmp_path, monkeypatch, construct)
+        with pytest.raises(ConstructorFailed):
+            await stack.initialize()
+        assert constructor_threads[0] != loop_thread
+        assert stack.gate is None and stack._session is None and stack._closed
+        assert session.close_count == 1
+        assert events == ["native-started", "native-closed", "reviewer-closed", "mongo-closed"]
+        await stack.close()
+        assert session.close_count == 1
+    asyncio.run(scenario())

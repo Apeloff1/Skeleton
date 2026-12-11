@@ -410,18 +410,21 @@ class TrustedGuardedStack:
                     _resident_policy(native["resident_policy"]),runtime_libraries=tuple(sorted(native["runtime_libraries"].items())))
                 try:
                     session.__enter__();backend=ResidentGuardedGGUF(session,rendering_profile=native["rendering_profile"])
-                    return session,backend
+                    # The exact activation constructor also rehashes the
+                    # resident artifacts. Keep its acquisition inside this
+                    # same physically drained startup worker.
+                    gate=ExecutionScopedMongoGuardedActivation(database=database,epoch=self._epoch,backend=backend,
+                        reviewer=self._reviewer,reviewer_authority_id=anchor.authority_id,reviewer_trust_anchor=anchor,
+                        source_binding=self._binding,source_verifier=self._verifier,**config["startup_scope"],
+                        expected_model_digest=native["expected_model_digest"],expected_runtime_digest=native["expected_runtime_digest"],
+                        expected_tokenizer_digest=native["expected_tokenizer_digest"],policy_version=config["policy"]["version"],
+                        policy_sha256=config["policy"]["sha256"])
+                    return session,backend,gate
                 except BaseException:session.close();raise
             native_result, cancelled = await _drained_worker(start_native)
-            self._session,self._backend = native_result
+            self._session,self._backend,self.gate = native_result
             if cancelled is not None:
                 raise cancelled
-            self.gate=ExecutionScopedMongoGuardedActivation(database=database,epoch=self._epoch,backend=self._backend,
-                reviewer=self._reviewer,reviewer_authority_id=anchor.authority_id,reviewer_trust_anchor=anchor,
-                source_binding=self._binding,source_verifier=self._verifier,**config["startup_scope"],
-                expected_model_digest=native["expected_model_digest"],expected_runtime_digest=native["expected_runtime_digest"],
-                expected_tokenizer_digest=native["expected_tokenizer_digest"],policy_version=config["policy"]["version"],
-                policy_sha256=config["policy"]["sha256"])
             await self.gate.activate()
             if config["embedding_manifest"] is not None:
                 from skeleton.memory.local_embeddings import PinnedLocalEmbeddings
