@@ -13,11 +13,17 @@ so a failure is logged to the PROOD event bus but never crashes the loop.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 _scheduler = None          # AsyncIOScheduler singleton
+_scheduler_close_owner = None
+_scheduler_close_task = None
+_SCHEDULER_DRAIN_SECONDS = 12
+_SCHEDULER_SHUTDOWN_SECONDS = 5
 _last_runs: Dict[str, dict] = {}
 
 
@@ -123,7 +129,7 @@ async def idle_augment():
 
 # ── lifecycle ──────────────────────────────────────────────────
 def start_scheduler() -> bool:
-    global _scheduler
+    global _scheduler, _scheduler_close_owner, _scheduler_close_task
     if _scheduler is not None:
         return False
     try:
@@ -154,7 +160,105 @@ def start_scheduler() -> bool:
     except Exception:  # noqa: BLE001
         return False
     _scheduler = sch
+    _scheduler_close_owner = _scheduler_close_task = None
     return True
+
+
+class SchedulerDrainError(RuntimeError):
+    """The exact owned scheduler and its admitted async jobs did not drain."""
+
+
+def _shutdown_event_mask():
+    from apscheduler.events import EVENT_SCHEDULER_SHUTDOWN
+    return EVENT_SCHEDULER_SHUTDOWN
+
+
+async def _close_scheduler_owned(expected_scheduler):
+    global _scheduler
+    if _scheduler is not expected_scheduler:
+        raise SchedulerDrainError("scheduler owner changed before drain")
+    known = {"prood_event_recovery": prood_event_recovery,
+             "crawler_recovery": crawler_recovery,
+             "studio_campaign_recovery": studio_campaign_recovery,
+             "lafs_online_sweep": lafs_online_sweep,
+             "legion_drill": legion_drill,
+             "fabric_snapshot": fabric_snapshot,
+             "idle_augment": idle_augment}
+    jobs = expected_scheduler.get_jobs()
+    if (len(jobs) != len(known) or {job.id for job in jobs} != set(known)
+            or any(job.func is not known[job.id] or not inspect.iscoroutinefunction(job.func)
+                   for job in jobs)):
+        raise SchedulerDrainError("scheduler job inventory differs from the existing async owner")
+    # pause() is synchronous. Its event-loop callback cannot submit another
+    # job between this point and retaining the default async executor's tasks.
+    expected_scheduler.pause()
+    executors = expected_scheduler._executors
+    if set(executors) != {"default"}:
+        raise SchedulerDrainError("unadmitted scheduler executor requires operator review")
+    pending = tuple(executors["default"]._pending_futures)
+    loop = asyncio.get_running_loop()
+    if any(not isinstance(task, asyncio.Task) or task.get_loop() is not loop for task in pending):
+        raise SchedulerDrainError("scheduler physical async task custody is unavailable")
+    for task in pending:
+        if not task.done():
+            task.cancel()
+    if pending:
+        _, still_running = await asyncio.wait(pending, timeout=_SCHEDULER_DRAIN_SECONDS)
+        if still_running:
+            # Do not call shutdown(), which clears the executor's retained
+            # handles. Paused admission and the exact surviving tasks remain.
+            raise SchedulerDrainError("scheduler jobs did not physically leave their async owners")
+        for task in pending:
+            if not task.cancelled():
+                task.exception()  # Observe terminal job errors without exposing text.
+    stopped = asyncio.Event()
+    def observe_shutdown(_event):
+        stopped.set()
+    mask = _shutdown_event_mask()
+    expected_scheduler.add_listener(observe_shutdown, mask)
+    try:
+        # AsyncIOScheduler.shutdown schedules a callback rather than awaiting
+        # it. Its final event is the acknowledgement, not its immediate return.
+        expected_scheduler.shutdown(wait=False)
+        try:
+            async with asyncio.timeout(_SCHEDULER_SHUTDOWN_SECONDS):
+                await stopped.wait()
+        except TimeoutError:
+            raise SchedulerDrainError("scheduler shutdown acknowledgement was not observed") from None
+        if expected_scheduler.running:
+            raise SchedulerDrainError("scheduler remained active after shutdown acknowledgement")
+    finally:
+        expected_scheduler.remove_listener(observe_shutdown)
+    if _scheduler is not expected_scheduler:
+        raise SchedulerDrainError("scheduler owner changed during drain")
+    _scheduler = None
+
+
+async def close_scheduler(expected_scheduler) -> None:
+    """Drain only the scheduler retained by this lifespan after successful start.
+
+    Repeated caller cancellation never releases source custody ahead of the
+    retained async job tasks. Thread executors or changed jobs are explicit holds.
+    """
+    global _scheduler_close_owner, _scheduler_close_task
+    if expected_scheduler is None or (expected_scheduler is not _scheduler
+            and expected_scheduler is not _scheduler_close_owner):
+        raise SchedulerDrainError("unknown scheduler owner cannot be closed")
+    if _scheduler_close_owner is None:
+        _scheduler_close_owner = expected_scheduler
+        _scheduler_close_task = asyncio.create_task(_close_scheduler_owned(expected_scheduler),
+            name="canonical-scheduler-drain")
+    if _scheduler_close_owner is not expected_scheduler or _scheduler_close_task is None:
+        raise SchedulerDrainError("scheduler drain owner differs")
+    cancelled = False
+    while not _scheduler_close_task.done():
+        try:
+            await asyncio.shield(_scheduler_close_task)
+        except asyncio.CancelledError:
+            cancelled = True
+    _scheduler_close_task.result()
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 def scheduler_status() -> Dict:
@@ -180,4 +284,4 @@ async def run_job_now(job_id: str) -> Dict:
     return {"ok": True, "job": job_id, "last_run": _last_runs.get(job_id)}
 
 
-__all__ = ["start_scheduler", "scheduler_status", "run_job_now"]
+__all__ = ["start_scheduler", "close_scheduler", "scheduler_status", "run_job_now"]

@@ -10,7 +10,7 @@
     1. Checks the host (64-bit Windows 10/11, PowerShell, disk space, long paths).
     2. Finds Python 3.11+ (or installs Python 3.11 per-user with winget when -InstallMissing).
     3. Downloads the pinned Godot 4.6 build and verifies its SHA-512.
-    4. Creates .venv and installs Skeleton with the backend's pinned versions as constraints.
+    4. Creates .venv and installs Skeleton[local-inference] with the canonical native constraints.
     5. Writes per-user config under %LOCALAPPDATA%\Skeleton (owner-only ACL) and a DPAPI-protected
        secrets file: a fresh request-seal secret, plus a hosted API key only if you choose one.
     6. Runs the doctor. With -Start it launches the local API; with -Smoke it also builds and
@@ -52,7 +52,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 Import-Module (Join-Path $PSScriptRoot 'SkeletonFirstInstall.psm1') -Force
 
 $layout = Get-SkeletonLayout -DataRoot $DataRoot

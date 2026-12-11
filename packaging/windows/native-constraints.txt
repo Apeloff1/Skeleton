@@ -1,0 +1,16 @@
+# Native root package + local-inference; Python 3.11, Windows x64.
+# This graph deliberately excludes the separate backend/passlib requirements.
+# Exact releases and compatible Windows wheels were checked on 2026-12-02.
+# Constraints do not acquire or activate a model.
+bcrypt==5.0.0
+cryptography==50.0.2
+fastapi==0.165.0
+httpx==0.28.1
+motor==3.7.1
+pymongo==4.20.1
+pydantic==2.14.4
+pydantic-settings==2.16.3
+regex==2026.11.25
+uvicorn==0.54.0
+numpy==2.4.6
+Pillow==13.0.0

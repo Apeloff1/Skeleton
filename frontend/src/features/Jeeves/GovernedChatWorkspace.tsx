@@ -9,7 +9,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { useChatController } from '../../product/useChatController';
 import { getAuthToken } from '../../auth/gameforgeAuth';
-import type { ConversationMessage, ConversationThread } from '../../product/governedConversationClient';
+import { resolveAssistantMemoryReference, type ConversationMemoryReference, type ConversationMessage, type ConversationThread } from '../../product/governedConversationClient';
 import { attachmentCapabilities, CHAT_ATTACHMENT_MIMES, deleteChatAttachment, readPickedAttachment, uploadAllChatAttachments, uploadChatAttachment } from './chatFiles';
 import MessageContent from './MessageContent';
 import JeevesRuntimeStatus from './JeevesRuntimeStatus';
@@ -17,6 +17,7 @@ import ChatModelCapabilities from './ChatModelCapabilities';
 import ChatAnswerDetails from './ChatAnswerDetails';
 import ChatCooperationDetails from './ChatCooperationDetails';
 import ChatResponseReviewControl from './ChatResponseReviewControl';
+import ChatMemoryControl from './ChatMemoryControl';
 import WorkflowTemplatePicker from './WorkflowTemplatePicker';
 import type { WorkflowTemplate } from '../../product/aiWorkflowClient';
 import { cooperationConfigurationIssues, reviewedResponsePolicy } from '../../product/chatCooperation';
@@ -88,11 +89,13 @@ function Dialog({ title, close, children }: { title: string; close: () => void; 
   </Modal>;
 }
 
-function MessageCard({ message, busy, notify, edit, regenerate, cooperation, reviewStopped }: {
+function MessageCard({ message, busy, notify, edit, regenerate, cooperation, reviewStopped, onUseMemory, memorySelectionDisabled = false }: {
   message: ConversationMessage; busy: boolean; notify: (text: string) => void;
   edit: (id: string, text: string) => Promise<void>; regenerate: (id: string) => Promise<void>;
   cooperation?: import('../../product/chatCooperation').ChatCooperationSummary;
   reviewStopped?: boolean;
+  onUseMemory?: (reference: string) => void;
+  memorySelectionDisabled?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content || '');
@@ -128,7 +131,7 @@ function MessageCard({ message, busy, notify, edit, regenerate, cooperation, rev
       {!!attachmentRefs.length && <ChatAttachments references={attachmentRefs} threadId={message.thread_id} />}
       {cooperation && <ChatCooperationDetails summary={cooperation} stopped={reviewStopped} />}
       {!user && !!text.trim() && <>
-        <ChatAnswerDetails message={message} />
+        <ChatAnswerDetails message={message} onUseMemory={onUseMemory} disabled={busy || memorySelectionDisabled} />
         <ChatTaskActions text={text} conversationId={message.thread_id}
           messageId={message.message_id} notify={notify} />
         <ChatSceneActions text={text} conversationId={message.thread_id}
@@ -190,6 +193,10 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
   const [archived, setArchived] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [reviewResponse, setReviewResponse] = useState(false);
+  const [rememberVerifiedReplies, setRememberVerifiedReplies] = useState(false);
+  const [selectedMemories, setSelectedMemories] = useState<Record<string, ConversationMemoryReference[]>>({});
+  const [selectingMemory, setSelectingMemory] = useState(false);
+  const memorySelectionOperation = useRef<symbol | null>(null);
   const [reviewPolicy, setReviewPolicy] = useState(reviewedResponsePolicy);
   const [reviewFieldError, setReviewFieldError] = useState<string | null>(null);
   const [outputTokens, setOutputTokens] = useState<number | null>(null);
@@ -234,6 +241,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     && (draftAccountScope.current === null || draftAccountScope.current === state.accountScope);
   const draft = accountDraftsReady ? drafts[threadId] || '' : '';
   const attached = accountDraftsReady ? files[threadId] || [] : [];
+  const memoryReferences = accountDraftsReady ? selectedMemories[threadId] || [] : [];
   const busy = ['submitting', 'streaming', 'reconnecting', 'cancelling'].includes(state.status);
   const loading = state.status === 'loading';
   // Readiness is observed independently of the controller's model catalog.
@@ -285,7 +293,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
   const reviewAvailable = readiness?.capabilities.cooperative_review === true;
   const reviewIssues = cooperationConfigurationIssues(reviewPolicy, readiness?.models.models ?? [], answerTokenLimit);
   const reviewBudgetReady = !reviewResponse || reviewAvailable && !reviewFieldError && reviewIssues.length === 0;
-  const canSend = accountDraftsReady && !!draft.trim() && !state.pending && !busy && !loading && !uploading && !creating && state.ready && modelReady && reviewBudgetReady && state.activeThread?.state !== 'archived';
+  const canSend = accountDraftsReady && !!draft.trim() && !state.pending && !busy && !loading && !uploading && !creating && !selectingMemory && state.ready && modelReady && reviewBudgetReady && state.activeThread?.state !== 'archived';
   const workflowDraftReady = !state.pending && !busy && !loading && !uploading && !creating && state.ready && state.activeThread?.state !== 'archived';
   const workflowContextKey = JSON.stringify([
     threadId, state.selectedModelId, modelReady, reviewAvailable, observedOutputLimit,
@@ -371,7 +379,8 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     if (state.error?.kind !== 'authorization') return;
     uploadController.current?.abort();
     setFiles({}); setManage(null); setAttachmentConsent(false); setFiletreeOpen(false);
-    setReviewResponse(false); setReviewPolicy(reviewedResponsePolicy()); setReviewFieldError(null); setOutputTokens(null);
+    setSelectedMemories({}); setSelectingMemory(false); memorySelectionOperation.current = null;
+    setRememberVerifiedReplies(false); setReviewResponse(false); setReviewPolicy(reviewedResponsePolicy()); setReviewFieldError(null); setOutputTokens(null);
   }, [state.error?.kind]);
   useEffect(() => {
     if (previousAccountToken.current === accountToken) return;
@@ -380,12 +389,13 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     sending.current = null; creatingRef.current = null;
     setUploading(false); setCreating(false); setMutationBusy(false); setDialogError(null); setUploadError(null); setToast(null); setModelsOpen(false);
     setFiles({}); setManage(null); setAttachmentConsent(false); setFiletreeOpen(false);
-    setReviewResponse(false); setReviewPolicy(reviewedResponsePolicy()); setReviewFieldError(null); setOutputTokens(null);
+    setSelectedMemories({}); setSelectingMemory(false); memorySelectionOperation.current = null;
+    setRememberVerifiedReplies(false); setReviewResponse(false); setReviewPolicy(reviewedResponsePolicy()); setReviewFieldError(null); setOutputTokens(null);
   }, [accountToken]);
   useEffect(() => {
     if (state.accountScope === null) return;
     if (draftAccountScope.current !== null && draftAccountScope.current !== state.accountScope) {
-      setDrafts({}); recoveryDrafts.current.clear();
+      setDrafts({}); recoveryDrafts.current.clear(); setRememberVerifiedReplies(false); setSelectedMemories({}); memorySelectionOperation.current = null; setSelectingMemory(false);
     }
     draftAccountScope.current = state.accountScope;
   }, [state.accountScope]);
@@ -454,8 +464,34 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     return () => document.removeEventListener('keydown', handler);
   }, [createConversation, compact, mutationBusy, run]);
 
+  useEffect(() => { memorySelectionOperation.current = null; setSelectingMemory(false); }, [threadId]);
+
+  const selectMemory = async (reference: string) => {
+    if (accountToken !== getAuthToken() || liveController.current !== controller || !accountDraftsReady
+      || state.pending || busy || loading || memorySelectionOperation.current || memoryReferences.length >= 8) return;
+    const operation = Symbol('select-memory'); memorySelectionOperation.current = operation;
+    const origin = threadId; const owner = getAuthToken();
+    setSelectingMemory(true);
+    try {
+      const selected = await resolveAssistantMemoryReference(reference);
+      if (owner !== getAuthToken() || liveController.current !== controller || threadIdRef.current !== origin
+        || memorySelectionOperation.current !== operation || controller.getSnapshot().pending) return;
+      setSelectedMemories(current => {
+        const existing = current[origin] || [];
+        return existing.some(value => value.memory_id === selected.memory_id && value.namespace === selected.namespace)
+          ? current : { ...current, [origin]: [...existing, selected].slice(0, 8) };
+      });
+    } catch (error) {
+      if (owner === getAuthToken() && liveController.current === controller && threadIdRef.current === origin) {
+        notify(error instanceof Error ? error.message : 'Memory was not selected.');
+      }
+    } finally {
+      if (memorySelectionOperation.current === operation) { memorySelectionOperation.current = null; setSelectingMemory(false); }
+    }
+  };
+
   const send = async () => {
-    if (accountToken !== getAuthToken() || liveController.current !== controller || !canSend || sending.current) return;
+    if (accountToken !== getAuthToken() || liveController.current !== controller || !canSend || sending.current || memorySelectionOperation.current) return;
     let preferenceContext: string;
     try {
       preferenceContext = getJeevesRequestContext('', MAX_CONTEXT);
@@ -473,6 +509,8 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     try {
       await controller.send(text, {
         attachmentRefs: attachments,
+        memoryReferences: memoryReferences.map(value => ({ ...value })),
+        ...(rememberVerifiedReplies ? { memoryPolicy: { persist_verified_response: true, kind: 'semantic' as const, namespace: 'assistant' } } : {}),
         maxOutputTokens: answerTokenLimit,
         ...(reviewResponse ? { cooperation: reviewPolicy } : {}),
         ...(preferenceContext ? { context: preferenceContext } : {}),
@@ -483,6 +521,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
         // The exact saved turn owns its attachment references even when its
         // submission response is ambiguous. Reuse goes through Resume only.
         setFiles(current => ({ ...current, [origin]: [] }));
+        setSelectedMemories(current => ({ ...current, [origin]: [] }));
         if (next.pending && !next.pending.accepted) {
           const destination = next.pending.threadId;
           recoveryDrafts.current.set(destination, { key: next.pending.idempotencyKey, text });
@@ -502,6 +541,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
           setDrafts(current => current[destination] ? current : { ...current, [destination]: text });
         } else {
           setFiles(current => ({ ...current, [origin]: [] }));
+          setSelectedMemories(current => ({ ...current, [origin]: [] }));
           if (!next.pending.accepted) {
             const destination = next.pending.threadId;
             recoveryDrafts.current.set(destination, { key: next.pending.idempotencyKey, text });
@@ -587,7 +627,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
       if (!current()) return;
       const selected = controller.getSnapshot();
       if (selected.activeThread?.thread_id !== manage.thread.thread_id) throw new Error('This conversation could not be opened. Refresh and try again.');
-      if (selected.pending && action !== 'export') throw new Error('Finish or stop the reply before changing this conversation.');
+      if (selected.pending && action !== 'export' && action !== 'delete') throw new Error('Finish or stop the reply before changing this conversation.');
       if (action === 'rename') await controller.rename(renameTitle.trim());
       else if (action === 'archive') await controller.archive(manage.thread.state !== 'archived');
       else if (action === 'export') {
@@ -704,6 +744,8 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
             </View> : <View style={s.messagesColumn}>
               {messages.map(message => <MessageCard key={message.message_id} message={message} busy={busy || !!state.pending || state.activeThread?.state !== 'active'}
                 notify={notify} edit={controller.edit} regenerate={controller.regenerate}
+                onUseMemory={reference => { void selectMemory(reference); }}
+                memorySelectionDisabled={selectingMemory || loading || !accountDraftsReady || memoryReferences.length >= 8}
                 cooperation={state.reviewedAnswer?.messageId === message.message_id ? state.reviewedAnswer.summary : undefined}
                 reviewStopped={state.reviewedAnswer?.messageId === message.message_id && state.reviewedAnswer.stopped} />)}
               {pending?.kind === 'chat' && !messages.some(message => message.author_type === 'user' && message.idempotency_key === pending.idempotencyKey) &&
@@ -763,6 +805,16 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
                     disabled={!canSend} onPress={() => { void send(); }} style={[s.sendButton, !canSend && s.disabled]}><Ionicons name="arrow-up-outline" size={23} color={C.text} /></TouchableOpacity>}
               </View>
             </View>
+            {!!memoryReferences.length && <View style={{ gap: 5 }}><Text style={s.muted}>{memoryReferences.length} / 8 saved memories selected for this message. The server checks their current ownership and validity again when you send.</Text>
+              {memoryReferences.map(reference => <View key={reference.namespace + ':' + reference.memory_id} style={s.row}>
+                <Text selectable style={[s.muted, { flexShrink: 1 }]}>{reference.namespace} · {reference.memory_id}</Text>
+                <MiniButton icon="close-outline" label="Remove selected memory" disabled={busy || !!pending || selectingMemory}
+                  onPress={() => setSelectedMemories(current => ({ ...current, [threadId]: (current[threadId] || []).filter(value => value.memory_id !== reference.memory_id || value.namespace !== reference.namespace) }))} />
+              </View>)}
+            </View>}
+            {selectingMemory && <Text accessibilityLiveRegion="polite" style={s.muted}>Checking the saved memory’s current ownership and status…</Text>}
+            <ChatMemoryControl enabled={rememberVerifiedReplies} change={setRememberVerifiedReplies}
+              disabled={!!pending || busy || loading || creating || !accountDraftsReady} available={state.ready && modelReady} />
             <ChatResponseReviewControl enabled={reviewResponse} change={setReviewResponse} disabled={busy || loading} available={reviewAvailable} answerTokenLimit={answerTokenLimit}
               policy={reviewPolicy} changePolicy={setReviewPolicy} models={readiness?.models.models ?? []} mainModel={observedModel}
               fieldError={reviewFieldError} changeFieldError={setReviewFieldError} issues={reviewIssues}
@@ -821,7 +873,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
           <Button icon="download-outline" label={mutationBusy ? 'Preparing…' : Platform.OS === 'web' ? 'Download' : 'Save or share'} primary
             disabled={mutationBusy} onPress={() => { void manageAction('export'); }} /></View>
       </> : <>
-        <Text style={s.dialogBody}>“{manage.thread.title}” and its messages will be deleted. This cannot be undone.</Text>
+        <Text style={s.dialogBody}>“{manage.thread.title}” and its messages will be deleted. Any pending reply must stop before deletion is confirmed. Saved memories and files keep their separate retention. This cannot be undone.</Text>
         <View style={s.dialogActions}><Button label="Keep conversation" disabled={mutationBusy} onPress={() => setManage(null)} />
           <Button icon="trash-outline" label={mutationBusy ? 'Deleting…' : 'Delete'} danger disabled={mutationBusy} onPress={() => { void manageAction('delete'); }} /></View>
       </>}

@@ -31,7 +31,7 @@ class MongoRoleCustodyTests(unittest.TestCase):
     def test_malformed_role_identifiers_fail_closed(self):
         for role in (
             {"db": "admin", "role": ""},
-            {"db": "admin", "role": "read\\nwrite"},
+            {"db": "admin", "role": "read\nwrite"},
             {"db": "admin", "role": "réad"},
             {"db": "admin", "role": 3},
             {"db": "admin", "role": "x" * 129},

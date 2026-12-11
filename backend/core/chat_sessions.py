@@ -287,7 +287,7 @@ def require_writable_tip(thread, transcript, user_message):
         raise ConversationConflict("only the current writable canonical user turn can resume")
 
 
-async def context_sources(*, memory_references, crawler_context, user, tenant_id, owner_id, created_at):
+async def context_sources(*, memory_references, crawler_context, user, tenant_id, owner_id, created_at, valid_through=None):
     """Materialize only explicitly selected current owner evidence as data."""
     from fastapi import HTTPException
     from core.canonical_memory import canonical_memory_repository
@@ -313,6 +313,7 @@ async def context_sources(*, memory_references, crawler_context, user, tenant_id
                 record.subject_id != owner_id
                 or not record.active
                 or (record.expires_at is not None and record.expires_at <= datetime.now(timezone.utc))
+                or (valid_through is not None and record.expires_at is not None and record.expires_at <= valid_through)
             ):
                 raise ValueError("memory authority differs")
             content = record.content
@@ -480,12 +481,32 @@ async def assert_current_dependencies(
         "crawler",
         "attachments",
         "dragon",
+        "guarded_source_inputs",
     }:
         raise EngineProtocolError("prepared evidence dependencies are invalid")
+    from skeleton.ai.runtime.inference.canonical_owner_source_loader import decode_guarded_chat_source_inputs
+    try:
+        _request_context, source_memory, source_attachments = decode_guarded_chat_source_inputs(
+            dependencies.get("guarded_source_inputs")
+        )
+    except ValueError as exc:
+        raise EngineProtocolError("prepared request source inputs are invalid") from exc
     memory = dependencies.get("memory", [])
     crawler = dependencies.get("crawler", [])
     if not isinstance(memory, list) or len(memory) > 8 or not isinstance(crawler, list) or len(crawler) > 4:
         raise EngineProtocolError("prepared evidence dependency bounds differ")
+    deadline = None
+    if memory or dependencies.get("attachments"):
+        try:
+            deadline = datetime.fromisoformat(metadata["command"]["operation"]["deadline"])
+            if deadline.tzinfo is None:
+                raise ValueError("aware deadline required")
+        except (KeyError, TypeError, ValueError):
+            raise EngineProtocolError("prepared evidence deadline unavailable") from None
+    if any({"namespace": namespace, "memory_id": memory_id, "version": version,
+            "payload_digest": payload_digest} not in memory
+           for namespace, memory_id, version, payload_digest in source_memory):
+        raise EngineProtocolError("prepared memory selectors lack their canonical dependency")
     for pin in memory:
         try:
             record = await canonical_memory_repository.get(
@@ -497,6 +518,7 @@ async def assert_current_dependencies(
                 or record.version != pin["version"]
                 or record.payload_digest != pin["payload_digest"]
                 or (record.expires_at is not None and record.expires_at <= datetime.now(timezone.utc))
+                or (record.expires_at is not None and deadline is not None and record.expires_at <= deadline)
             ):
                 raise ValueError("memory identity changed")
         except Exception as exc:
@@ -516,6 +538,9 @@ async def assert_current_dependencies(
         or len(dragon) > 3
     ):
         raise EngineProtocolError("prepared attachment/Dragon dependency bounds differ")
+    expected_attachment_refs = {"chat-attachment://" + identifier for identifier, _digest in source_attachments}
+    if not expected_attachment_refs.issubset({pin.get("attachment_ref") for pin in attachments if type(pin) is dict}):
+        raise EngineProtocolError("prepared attachment selectors lack their canonical dependency")
     for pin in attachments:
         try:
             from core.chat_attachments import resolve_attachment_context
@@ -528,6 +553,7 @@ async def assert_current_dependencies(
                 owner_id=owner_id,
                 attachment_refs=(pin["attachment_ref"],),
                 created_at=datetime.now(timezone.utc),
+                valid_through=deadline,
             )
             if [[segment.segment_id, segment.content_digest] for segment in resolution.segments] != pin[
                 "source_snapshot"
@@ -767,8 +793,13 @@ async def inherit_history_dependencies(
     result = {"memory": [], "crawler": [], "attachments": [], "dragon": []}
     identities = {"memory": {}, "crawler": {}, "attachments": {}, "dragon": {}}
     for group in [*checked_dependencies, dependencies]:
-        if not isinstance(group, dict) or set(group) - {"memory", "crawler", "attachments", "dragon"}:
+        if not isinstance(group, dict) or set(group) - {"memory", "crawler", "attachments", "dragon", "guarded_source_inputs"}:
             raise EngineProtocolError("history source dependencies are invalid")
+        # The binding is retained on its original USER row only. History adds
+        # causal validation pins, never another turn's optional candidates.
+        if "guarded_source_inputs" in group:
+            from skeleton.ai.runtime.inference.canonical_owner_source_loader import decode_guarded_chat_source_inputs
+            decode_guarded_chat_source_inputs(group["guarded_source_inputs"])
         for kind, maximum in (("memory", 8), ("crawler", 4), ("attachments", 4), ("dragon", 3)):
             pins = group.get(kind, [])
             if not isinstance(pins, list) or len(pins) > maximum:

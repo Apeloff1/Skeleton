@@ -270,8 +270,8 @@ async function gameView(seq, name) {
   const editorLabel = h('label', { for: 'editor', text: 'Select a file to view or edit' });
   const editor = h('textarea', { id: 'editor', class: 'code', spellcheck: 'false', readonly: true, 'aria-describedby': 'editor-hint' });
   const save = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Save');
-  let current = null; let dirty = false;
-  const setDirty = value => { dirty = value; unsaved = value; save.disabled = !value || !current?.editable; };
+  let current = null; let dirty = false; let saving = false;
+  const setDirty = value => { dirty = value; unsaved = value; save.disabled = saving || !value || !current?.editable; };
   editor.addEventListener('input', () => setDirty(true));
   editor.addEventListener('keydown', event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (!save.disabled) save.click(); }
@@ -284,6 +284,7 @@ async function gameView(seq, name) {
   editor.dataset.tabs = 'off';
   const fileButtons = [];
   const openFile = async (file, button) => {
+    if (saving) { live.textContent = 'Finish saving the current file before opening another.'; return; }
     if (dirty && !window.confirm('Discard unsaved changes?')) return;
     try {
       const data = await api('GET', `/projects/${encodeURIComponent(name)}/file?path=${encodeURIComponent(file.path)}`);
@@ -298,12 +299,18 @@ async function gameView(seq, name) {
     } catch (err) { if (err.status !== 401) live.textContent = err.status === 415 ? `${file.path} is a binary file.` : err.message; }
   };
   save.addEventListener('click', async () => {
-    if (!current) return;
+    if (!current || saving) return;
+    const savedPath = current.path;
+    const savedContent = editor.value;
+    saving = true;
     save.disabled = true;
+    live.textContent = `Saving ${savedPath}…`;
     try {
-      await api('PUT', `/projects/${encodeURIComponent(name)}/file`, { path: current.path, content: editor.value });
-      setDirty(false); live.textContent = `Saved ${current.path}.`;
+      await api('PUT', `/projects/${encodeURIComponent(name)}/file`, { path: savedPath, content: savedContent });
+      setDirty(editor.value !== savedContent);
+      live.textContent = `Saved ${savedPath}.${dirty ? ' You have newer changes to save.' : ''}`;
     } catch (err) { setDirty(true); if (err.status !== 401) live.textContent = `Not saved: ${err.message}`; }
+    finally { saving = false; save.disabled = !dirty || !current?.editable; }
   });
   const busy = async (button, label, work) => {
     const original = button.textContent; button.disabled = true; button.textContent = label;

@@ -11,7 +11,7 @@ const {
 const pkgPath = path.resolve(__dirname, '../node_modules/node-forge/package.json');
 const rsaPath = path.resolve(__dirname, '../node_modules/node-forge/lib/rsa.js');
 
-test('upstream 1.4.3 RSA implementation is byte-for-byte pinned, never rewritten', () => {
+test('upstream 1.4.4 RSA implementation is byte-for-byte pinned, never rewritten', () => {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const rsa = fs.readFileSync(rsaPath, 'utf8');
   assert.equal(pkg.version, EXPECTED_VERSION);
@@ -42,7 +42,7 @@ test('patched, changed, truncated, mixed or unrecognized RSA source fails closed
   ]) {
     assert.throws(() => verifyReviewedForgeRsa(EXPECTED_VERSION, bad), /source differs/);
   }
-  for (const unknown of ['1.4.2', '1.4.4', '1.4.0', '0.0.0', '']) {
+  for (const unknown of ['1.4.2', '1.4.3', '1.4.5', '1.4.0', '0.0.0', '']) {
     assert.throws(() => verifyReviewedForgeRsa(unknown, source), /unreviewed/);
   }
   assert.throws(() => verifyReviewedForgeRsa(EXPECTED_VERSION, null), /unreviewed/);
@@ -63,7 +63,7 @@ test('release npm guard invokes exact RSA custody and retains the hostile signat
     path.resolve(__dirname, 'verify-no-release-npm-security.js'), 'utf8',
   );
   assert.match(security, /verifyReviewedForgeRsa\(version, rsaSource\)/);
-  assert.match(security, /version === '1\.4\.3'/);
+  assert.match(security, /version === '1\.4\.4'/);
   assert.match(security, /node-forge accepted nested DigestAlgorithm garbage/);
   assert.match(security, /_skipPaddingChecks: true/);
   assert.match(security, /receipt\.locallyPatched/);
@@ -97,7 +97,7 @@ test('install hook checks the installed RSA source without rewriting it', () => 
   vm.runInContext(body + '\npatchNodeForgeNestedDigestAlgorithm();', sandbox);
   assert.equal(sandbox.skipped, 1);
   assert.equal(source, original);
-  for (const invalid of ['1.4.0', '1.4.2', '1.4.4']) {
+  for (const invalid of ['1.4.0', '1.4.2', '1.4.3', '1.4.5']) {
     version = invalid;
     assert.throws(() => vm.runInContext('patchNodeForgeNestedDigestAlgorithm();', sandbox),
       /unreviewed/);

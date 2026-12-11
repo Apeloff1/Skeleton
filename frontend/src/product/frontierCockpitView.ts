@@ -15,6 +15,13 @@ export type CockpitLayer = {
   elevation_m: number;
 };
 
+const COCKPIT_LAYER_KINDS: readonly CockpitLayer['kind'][] = ['underground', 'surface', 'sky-island'];
+
+/** Type guard for the closed set of fictional cockpit layer kinds. */
+export function isCockpitLayerKind(value: unknown): value is CockpitLayer['kind'] {
+  return typeof value === 'string' && (COCKPIT_LAYER_KINDS as readonly string[]).includes(value);
+}
+
 export type CockpitPortalExit = {
   portal_id: string;
   label: string;
@@ -171,7 +178,7 @@ export function parseCockpitWorld(value: unknown): CockpitWorld {
   const layers: CockpitLayer[] = Array.isArray(map.layers) ? map.layers.map((layer): CockpitLayer => {
     const row = asRecord(layer, 'Layer');
     const kind = row.kind;
-    if (kind !== 'underground' && kind !== 'surface' && kind !== 'sky-island') {
+    if (!isCockpitLayerKind(kind)) {
       throw new Error('A map layer is not underground, surface, or sky-island.');
     }
     return {

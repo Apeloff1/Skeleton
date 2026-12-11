@@ -1,0 +1,39 @@
+{
+  "schema": "skeleton.local-embedding-provisioning.v1",
+  "owner": "skeleton/memory/local_embeddings.py",
+  "profile": "minilm-l6-v2-onnx-v1",
+  "model_id": "sentence-transformers/all-MiniLM-L6-v2",
+  "revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+  "license": "Apache-2.0",
+  "license_evidence": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/blob/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md",
+  "metadata_source": "https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2/revision/1110a243fdf4706b3f48f1d95db1a4f5529b4d41?blobs=true",
+  "reviewed_at": "2026-11-27",
+  "artifacts": {
+    "model": {
+      "url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model.onnx",
+      "bytes": 90405214,
+      "sha256": "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452"
+    },
+    "tokenizer": {
+      "url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer.json",
+      "bytes": 466247,
+      "sha256": "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+      "upstream_git_blob": "cb202bfe2e3c98645018a6d12f182a434c9d3e02"
+    }
+  },
+  "inference": {
+    "dimension": 384,
+    "pooling": "attention-mask-weighted-mean",
+    "normalization": "l2",
+    "maximum_tokens": 256,
+    "oversized_input": "reject; no hidden truncation",
+    "execution": "engine-only ONNX Runtime CPUExecutionProvider, two intra-op threads, one inter-op thread",
+    "network": "no runtime downloads or remote inference"
+  },
+  "dependencies": {
+    "engine": ["onnxruntime==1.24.4", "tokenizers==0.22.2"],
+    "thin_chroma_client": "chromadb-client==1.5.9"
+  },
+  "acquisition": "Explicit operator acquisition only, verify exact size/SHA before publishing create-only; never implicit Chroma embedding downloads.",
+  "qualification": "Artifact provenance alone does not certify semantic quality, retrieval readiness or guarded-stack activation."
+}

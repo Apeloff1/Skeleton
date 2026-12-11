@@ -116,15 +116,15 @@ function verifyNodeForgeNestedDigestAlgorithmGuard() {
   const rsaPath = require.resolve('node-forge/lib/rsa');
   const rsaSource = fs.readFileSync(rsaPath, 'utf8');
   const version = require('node-forge/package.json').version;
-  if (version === '1.4.3') {
-    // 1.4.3 rejects non-canonical DER DigestInfo encodings, superseding the
+  if (version === '1.4.4') {
+    // 1.4.4 rejects non-canonical DER DigestInfo encodings, superseding the
     // old nested-length local patch. Require exact reviewed upstream bytes;
     // do not waive or skip the malicious RSA signature test above.
     const { verifyReviewedForgeRsa } = require('./node-forge-rsa-custody.cjs');
     const receipt = verifyReviewedForgeRsa(version, rsaSource);
     if (receipt.patchRequired || receipt.locallyPatched ||
         receipt.securityDecision !== 'reviewed_upstream_canonical_der') {
-      throw new Error('node-forge 1.4.3 canonical-DER source custody is not verified');
+      throw new Error('node-forge 1.4.4 canonical-DER source custody is not verified');
     }
   } else if (version === '1.4.0' || version === '1.4.2') {
     // Legacy formats retain their reviewed nested-element patch.

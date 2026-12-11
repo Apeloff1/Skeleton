@@ -219,8 +219,24 @@ async def live(state=Depends(_state)) -> Dict[str, Any]:
 
 
 @router.get("/health/ready")
-async def ready(state=Depends(_state)) -> Dict[str, Any]:
-    return _require(state.health, "Health").readiness()
+async def ready(request: Request, state=Depends(_state)) -> Any:
+    lifecycle = getattr(request.app.state, "runtime_lifecycle", None)
+    if lifecycle is None or not lifecycle.admits_work or state.health is None:
+        return JSONResponse(status_code=503, content={"ready": False})
+    try:
+        payload = state.health.readiness()
+    except Exception:
+        return JSONResponse(status_code=503, content={"ready": False})
+    # HealthRegistry owns the canonical status/probes envelope. Some installed
+    # adapters expose the older ready flag; an explicit denial always wins.
+    healthy = (
+        isinstance(payload, dict)
+        and payload.get("ready", payload.get("status") == "up") is True
+        and ("status" not in payload or payload["status"] == "up")
+    )
+    if not healthy or not lifecycle.admits_work:
+        return JSONResponse(status_code=503, content={"ready": False})
+    return payload
 
 
 @router.get("/metrics")

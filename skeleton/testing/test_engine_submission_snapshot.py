@@ -79,6 +79,27 @@ def owner():
     return SimpleNamespace(submissions=Submissions(), repository=Repo())
 
 
+@pytest.mark.parametrize("started", [False, None, 1, "started"])
+def test_existing_start_authority_requires_exact_positive_admission(started):
+    service = owner()
+    service.execution_start_allowed = lambda _command: started
+    with pytest.raises(SealedContextBoundaryError, match="not been started"):
+        EngineSubmissionCompiledInputLoader._read_owned(service, EXECUTION)
+
+
+def test_start_authority_admits_only_its_original_durable_command():
+    service = owner()
+    expected = service.submissions.stored.command
+    observed = []
+    def admitted(command):
+        observed.append(command)
+        return command is expected
+    service.execution_start_allowed = admitted
+    stored, execution = EngineSubmissionCompiledInputLoader._read_owned(service, EXECUTION)
+    assert observed == [expected] and stored.command is expected
+    assert execution is service.repository.execution
+
+
 def loader(service=None, custody=None):
     service = service or owner()
     custody = custody or Source()

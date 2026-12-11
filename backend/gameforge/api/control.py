@@ -3,7 +3,7 @@ import os
 from datetime import datetime
 from typing import Any, Dict, Optional, List
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from core.http_errors import install_public_error_handlers
 from gameforge.api.security_middleware import ZaibatsuSecurityMiddleware
 from gameforge.enterprise.zaibatsu_security import SECURITY

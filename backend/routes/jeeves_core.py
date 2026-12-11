@@ -1284,9 +1284,22 @@ class JeevesMemoryRAG:
     def __init__(self):
         self.initialized = False
         self.collection = None
+
+    @staticmethod
+    def _require_ordinary_profile():
+        # This older Chroma-only store has no canonical source epoch or
+        # verified-memory writeback. A real HTTP client would not grant it
+        # authority in the protected profile, including pre-existing aliases.
+        from services import rag_service
+        if rag_service._full_guarded_required:
+            raise HTTPException(status_code=503, detail={
+                "code": "legacy_memory_unavailable",
+                "message": "Use verified memory in AI chat. This legacy store is unavailable in the protected local profile.",
+            })
         
     async def initialize(self):
         """Initialize ChromaDB connection."""
+        self._require_ordinary_profile()
         try:
             import chromadb
             from chromadb.config import Settings
@@ -1327,6 +1340,7 @@ class JeevesMemoryRAG:
 
     async def store_memory(self, memory_type: str, content: str, metadata: Dict[str, Any] = None, *, scope: Dict[str, str] | None = None):
         """Store a memory in the RAG system."""
+        self._require_ordinary_profile()
         scope = self._scope(scope)
         for key, expected in {**scope, "user_id": scope["owner_id"]}.items():
             if metadata and key in metadata and metadata[key] != expected:
@@ -1355,6 +1369,7 @@ class JeevesMemoryRAG:
     
     async def retrieve_memories(self, query: str, n_results: int = 5, memory_type: str = None, *, scope: Dict[str, str] | None = None):
         """Retrieve relevant memories based on query."""
+        self._require_ordinary_profile()
         if scope is None:
             return {"results": [], "query": query}
         scope = self._scope(scope)
@@ -1392,6 +1407,7 @@ class JeevesMemoryRAG:
     
     async def get_memory_stats(self, *, scope: Dict[str, str] | None = None):
         """Get statistics about stored memories."""
+        self._require_ordinary_profile()
         if scope is None:
             return {"total_memories": 0}
         scope = self._scope(scope)

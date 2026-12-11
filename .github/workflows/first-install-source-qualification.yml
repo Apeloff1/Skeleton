@@ -67,6 +67,10 @@ jobs:
             skeleton/testing/test_app_offline_install_reconciliation.py \
             skeleton/testing/test_first_install_required_routes.py \
             skeleton/testing/test_windows_installer.py
+      - name: Verify guarded local operator host contracts without Docker or model acquisition
+        run: |
+          python -S scripts/provision_guarded_local.py --help
+          python -m pytest -q --maxfail=1 tests/test_guarded_operator_contracts.py tests/test_guarded_operator_mongo.py
       - name: Verify guarded local activation and Mongo authority without live writes
         run: |
           python -m pytest -q --maxfail=1 -p pytest_asyncio.plugin \

@@ -30,8 +30,8 @@ function fixture(braces = '3.0.3', forge = '1.4.0') {
     '  version "1.16.2"', '',
     'glob@14.0.2:',
     '  version "14.0.2"', '',
-    'minimatch@11.0.1:',
-    '  version "11.0.1"', '',
+    'minimatch@11.0.8:',
+    '  version "11.0.8"', '',
     'http-cache-semantics@^4.0.0:',
     '  version "4.3.0"', '',
     'undici@^6.18.2:',
@@ -76,22 +76,22 @@ test('new navigation and redirect advisories require the first fixed releases', 
 
 test('major-only glob and minimatch fixes remain blocked on affected major lines', () => {
   const vulnerableGlob = fixture().replaceAll('14.0.2', '13.0.6');
-  const vulnerableMinimatch = fixture().replaceAll('11.0.1', '10.2.5');
+  const vulnerableMinimatch = fixture().replaceAll('11.0.8', '10.2.5');
   assert.equal(auditLock(vulnerableGlob).findings.find(x => x.name === 'glob').status, 'unpatched_affected');
   assert.equal(auditLock(vulnerableMinimatch).findings.find(x => x.name === 'minimatch').status, 'unpatched_affected');
 });
 
 test('new unreviewed outside-range versions do not auto-clear an active advisory', () => {
-  const result = auditLock(fixture('3.0.4', '1.4.1'));
+  const result = auditLock(fixture('3.0.4', '1.4.5'));
   assert.deepEqual(result.outstanding, ['node-forge']);
   assert.equal(result.findings.find(x => x.name === 'braces').status, 'advisory_withdrawn');
   assert.equal(result.findings.find(x => x.name === 'node-forge').status, 'requires_advisory_reverification');
 });
 
-test('reviewed outside-range versions are not described as published fixes', () => {
-  const result = auditLock(fixture('3.0.3', '1.4.2'));
+test('known node-forge fix and reviewed outside-range versions have distinct evidence', () => {
+  const result = auditLock(fixture('3.0.3', '1.4.4'));
   const byName = Object.fromEntries(result.findings.map(x => [x.name, x]));
-  assert.equal(byName['node-forge'].status, 'outside_published_range');
+  assert.equal(byName['node-forge'].status, 'patched_in_lock');
   assert.equal(byName['http-cache-semantics'].status, 'outside_published_range');
   assert.deepEqual(result.outstanding, []);
   assert.equal(result.release_accepted, true); // Scoped lock check only.
@@ -99,36 +99,33 @@ test('reviewed outside-range versions are not described as published fixes', () 
   assert.match(result.scope, /not.*release certification/);
 });
 
-test('node-forge 1.4.3 is reviewed without automatically trusting future versions', () => {
+test('node-forge 1.4.4 is reviewed without automatically trusting future versions', () => {
   for (const [version, expected] of [
-    ['1.4.0', 'unpatched_affected'],
-    ['1.4.1', 'requires_advisory_reverification'],
-    ['1.4.2', 'outside_published_range'],
-    ['1.4.3', 'outside_published_range'],
-    ['1.4.4', 'requires_advisory_reverification'],
+    ['1.4.0', 'unpatched_affected'], ['1.4.1', 'unpatched_affected'],
+    ['1.4.2', 'unpatched_affected'], ['1.4.3', 'unpatched_affected'],
+    ['1.4.4', 'patched_in_lock'], ['1.4.5', 'requires_advisory_reverification'],
     ['1.5.0', 'requires_advisory_reverification'],
   ]) {
     const result = auditLock(fixture('3.0.3', version));
     assert.equal(result.findings.find(x => x.name === 'node-forge').status, expected, version);
-    assert.equal(result.outstanding.includes('node-forge'),
-      !['1.4.2', '1.4.3'].includes(version), version);
+    assert.equal(result.outstanding.includes('node-forge'), version !== '1.4.4', version);
     assert.equal(result.automatic_alert_dismissal_authorized, false, version);
   }
-  const mixed = fixture('3.0.3', '1.4.3') +
-    '\nnode-forge@^1.0.0:\n  version "1.4.0"\n';
+  const mixed = fixture('3.0.3', '1.4.4') +
+    '\nnode-forge@^1.0.0:\n  version "1.4.3"\n';
   assert.equal(auditLock(mixed).findings.find(x => x.name === 'node-forge').status,
     'unpatched_affected');
 });
 
-test('actual node-forge lockfile pins the independently reviewed 1.4.3 release', () => {
+test('actual node-forge lockfile pins the independently reviewed 1.4.4 release', () => {
   const lock = fs.readFileSync(path.resolve(__dirname, '..', 'yarn.lock'), 'utf8');
   const versions = parseYarnV1(lock).filter(x => x.name === 'node-forge').map(x => x.version);
-  assert.deepEqual(versions, ['1.4.3']);
-  assert.match(lock, /node-forge@\^1\.3\.3:\n  version "1\.4\.3"/);
+  assert.deepEqual(versions, ['1.4.4']);
+  assert.match(lock, /node-forge@\^1\.3\.3:\n  version "1\.4\.4"/);
 });
 
 test('mixed vulnerable and reviewed versions remain blocked', () => {
-  const mixed = fixture('3.0.3', '1.4.2') + '\nnode-forge@^1.0.0:\n  version "1.4.0"\n';
+  const mixed = fixture('3.0.3', '1.4.4') + '\nnode-forge@^1.0.0:\n  version "1.4.0"\n';
   const result = auditLock(mixed);
   assert.equal(result.findings.find(x => x.name === 'node-forge').status, 'unpatched_affected');
   assert.deepEqual(result.outstanding, ['node-forge']);
@@ -136,7 +133,7 @@ test('mixed vulnerable and reviewed versions remain blocked', () => {
 
 test('http-cache range and unreviewed outside versions fail closed', () => {
   for (const [version, expected] of [['4.2.0', 'unpatched_affected'], ['4.2.1', 'requires_advisory_reverification'], ['4.3.1', 'requires_advisory_reverification']]) {
-    const lock = fixture('3.0.3', '1.4.2').replace('version "4.3.0"', `version "${version}"`);
+    const lock = fixture('3.0.3', '1.4.4').replace('version "4.3.0"', `version "${version}"`);
     const result = auditLock(lock);
     assert.equal(result.findings.find(x => x.name === 'http-cache-semantics').status, expected);
     assert.deepEqual(result.outstanding, ['http-cache-semantics']);
@@ -147,12 +144,12 @@ test('undici requires the reviewed fixed version for every locked major', () => 
   for (const [version, expected] of [['6.28.1', 'patch_required'], ['6.29.1', 'patched_in_lock'],
     ['7.30.0', 'patch_required'], ['7.30.1', 'patched_in_lock'],
     ['8.12.1', 'patch_required'], ['8.12.2', 'patched_in_lock'], ['9.0.0', 'patch_required']]) {
-    const lock = fixture('3.0.3', '1.4.2').replace('version "6.29.1"', `version "${version}"`);
+    const lock = fixture('3.0.3', '1.4.4').replace('version "6.29.1"', `version "${version}"`);
     const result = auditLock(lock);
     assert.equal(result.findings.find(x => x.name === 'undici').status, expected);
     assert.equal(result.outstanding.includes('undici'), expected !== 'patched_in_lock');
   }
-  const mixed = fixture('3.0.3', '1.4.2') + '\nundici@^6.0.0:\n  version "6.28.1"\n';
+  const mixed = fixture('3.0.3', '1.4.4') + '\nundici@^6.0.0:\n  version "6.28.1"\n';
   assert.equal(auditLock(mixed).findings.find(x => x.name === 'undici').status, 'patch_required');
 });
 
@@ -176,11 +173,11 @@ test('actual high-severity resolutions bind reviewed patched artifacts', () => {
   assert.deepEqual(entries.filter(row => row.name === 'decode-uri-component').map(row => row.version), ['0.5.1']);
   assert.deepEqual(entries.filter(row => row.name === 'follow-redirects').map(row => row.version), ['1.16.2']);
   assert.match(lock, /decode-uri-component@0\.5\.1, decode-uri-component@\^0\.2\.2:\n  version "0\.5\.1"/);
-  assert.match(lock, /follow-redirects@1\.16\.2, follow-redirects@\^1\.16\.0:\n  version "1\.16\.2"/);
+  assert.equal(entries.filter(row => row.name === 'follow-redirects').length, 1);
 });
 
 test('the newly observed low-severity deepmerge advisory remains a blocking finding', () => {
-  const lock = fixture('3.0.3', '1.4.2') + '\ndeepmerge@^4.3.1:\n  version "4.3.1"\n';
+  const lock = fixture('3.0.3', '1.4.4') + '\ndeepmerge@^4.3.1:\n  version "4.3.1"\n';
   const result = auditLock(lock);
   const finding = result.findings.find(x => x.name === 'deepmerge');
   assert.equal(finding.status, 'unpatched_affected');
@@ -204,7 +201,7 @@ test('the actual lockfile records only the reviewed snapshot, not a release cert
   const result = auditLock(actual);
   const status = Object.fromEntries(result.findings.map(x => [x.name, x.status]));
   assert.equal(status['braces'], 'advisory_withdrawn');
-  assert.equal(status['node-forge'], 'outside_published_range');
+  assert.equal(status['node-forge'], 'patched_in_lock');
   assert.equal(status['http-cache-semantics'], 'outside_published_range');
   assert.equal(status.undici, 'patched_in_lock');
   assert.equal(status['decode-uri-component'], 'patched_in_lock');

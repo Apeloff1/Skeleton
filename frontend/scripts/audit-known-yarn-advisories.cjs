@@ -1,7 +1,7 @@
 'use strict';
 
 /** Scoped, offline Yarn v1 security custody; does not suppress Dependabot.
- * Advisory snapshot: 2026-11-02. This is a scoped lockfile observation, not a
+ * Advisory snapshot: 2026-12-11. This is a scoped lockfile observation, not a
  * complete dependency audit or production release certification. Default
  * fails for affected or unreviewed versions. Use --report-only for evidence.
  */
@@ -14,6 +14,8 @@ const PATCHES = Object.freeze({
   'decode-uri-component': { fixed: { 0: '0.5.1' }, severity: 'high', advisory: 'GHSA-vcc3-ghjq-m6fr / GHSA-qr28-fpjm-wq7f' },
   'undici': { fixed: { 6: '6.29.1', 7: '7.30.1', 8: '8.12.2' }, advisory: 'GHSA-xjj6-f33q-929c / GHSA-2m5v-pch6-74hx / GHSA-qrxm-fqhp-jwvm' },
   'zod': { fixed: { 4: '4.6.6' }, severity: 'high', advisory: 'GHSA-mrhx-c7xc-m3w5' },
+  'tar': { fixed: { 8: '8.0.2' }, severity: 'high', advisory: 'GHSA-7c32-79xj-j3jp / GHSA-mpg7-vg3p-wc3m; see security/advisory-snapshot-20261211.json' },
+  'ws': { fixed: { 5: '5.2.8', 6: '6.2.7', 7: '7.5.14', 8: '8.23.0' }, severity: 'high', advisory: 'GHSA-37g9-w4hg-h9qr' },
 });
 // Range policies distinguish published fixed releases from exact versions that
 // were independently reviewed outside an affected range. The latter are NOT a
@@ -22,12 +24,12 @@ const PATCHES = Object.freeze({
 const RANGES = Object.freeze({
   'follow-redirects': { affectedFrom: '1.16.0', affectedUpTo: '1.16.1', fixed: { 1: '1.16.2' }, reviewedOutside: [], severity: 'high', advisory: 'GHSA-mrwp-f3q8-3g9p' },
   'glob': { affectedFrom: '9.0.0', affectedUpTo: '14.0.1', fixed: { 14: '14.0.2' }, reviewedOutside: ['7.2.3'], severity: 'moderate', advisory: 'GHSA-3g3m-2fjr-6pw4' },
-  'minimatch': { affectedFrom: '7.0.0', affectedUpTo: '11.0.0', fixed: { 11: '11.0.1' }, reviewedOutside: ['3.1.5'], severity: 'moderate', advisory: 'GHSA-g3hv-75wg-m249' },
+  'minimatch': { affectedFrom: '7.0.0', affectedUpTo: '11.0.7', fixed: { 11: '11.0.8' }, reviewedOutside: ['3.1.5'], severity: 'high', advisory: 'GHSA-g3hv-75wg-m249 / GHSA-cf2h-pxjq-68xw / GHSA-c859-jr93-m5j4' },
   'http-cache-semantics': { affectedUpTo: '4.2.0', reviewedOutside: ['4.3.0'], advisory: 'GHSA-ch52-4w7c-c8xp' },
-  // 1.4.3 requalified 2026-11-12 against exact upstream canonical-DER
-  // RSA source, independent structure checks and a negative signature probe.
+  // 1.4.4 requalified 2026-12-11 against independently matching npm/tag RSA
+  // bytes, canonical-DER and multi-prime rejection, and hostile-key probes.
   // This scoped snapshot is not a blanket audit of future node-forge releases.
-  'node-forge': { affectedUpTo: '1.4.0', reviewedOutside: ['1.4.2', '1.4.3'], advisory: 'GHSA-86w9-cpqp-85rv' },
+  'node-forge': { affectedUpTo: '1.4.3', fixed: { 1: '1.4.4' }, reviewedFixed: ['1.4.4'], reviewedOutside: [], severity: 'low', advisory: 'GHSA-86w9-cpqp-85rv / GHSA-w73w-hhm4-q25p' },
   'deepmerge': { affectedFrom: '4.2.0', affectedUpTo: '4.3.1', reviewedOutside: ['4.3.2'], severity: 'low', advisory: 'GHSA-gcqx-w48m-w2h4' },
 });
 // GHSA-vfj7-8cjw-p6xm was officially withdrawn on 2026-10-23. This status
@@ -130,7 +132,8 @@ function auditLock(source) {
         if ((!policy.affectedFrom || compareVersions(v, policy.affectedFrom) >= 0)
             && compareVersions(v, policy.affectedUpTo) <= 0) return 'unpatched_affected';
         const fixed = policy.fixed?.[versionParts(v)[0]];
-        if (fixed && compareVersions(v, fixed) >= 0) return 'patched_in_lock';
+        if (fixed && compareVersions(v, fixed) >= 0
+            && (!policy.reviewedFixed || policy.reviewedFixed.includes(v))) return 'patched_in_lock';
         return policy.reviewedOutside.includes(v)
           ? 'outside_published_range' : 'requires_advisory_reverification';
       });
@@ -151,8 +154,8 @@ function auditLock(source) {
   const outstanding = findings.filter(x => !['patched_in_lock', 'not_in_lock', 'advisory_withdrawn', 'outside_published_range'].includes(x.status));
   return {
     schema: 'skeleton.frontend.yarn.security-custody.v1',
-    advisory_snapshot: '2026-11-02',
-    scope: 'twelve explicitly tracked packages and listed advisories only; not complete Dependabot, live audit, production bundle inventory, or release certification',
+    advisory_snapshot: '2026-12-11',
+    scope: 'fourteen explicitly tracked packages and listed advisories only; not complete Dependabot, live audit, production bundle inventory, or release certification',
     lockfile_entries: entries.length,
     findings, outstanding: outstanding.map(x => x.name),
     release_accepted: outstanding.length === 0,
