@@ -6,7 +6,7 @@ import {
   reconstructConversation, renameConversation,
   requestConversationDeletion, updateConversationState, getConversationExport, type ConversationExport,
   type ConversationMessage, type ConversationRequestOptions,
-  type ConversationThread, type ConversationTurn, type ConversationTurnMemoryPolicy, type ConversationRecovery,
+  type ConversationThread, type ConversationTurn, type ConversationTurnMemoryPolicy, type ConversationMemoryReference, type ConversationRecovery,
 } from './governedConversationClient';
 import {
   followChatTurn, getChatModels, submitChatTurn, validateChatTurn,
@@ -63,6 +63,7 @@ export type SendChatOptions = {
   context?: string;
   attachmentRefs?: string[];
   memoryPolicy?: ConversationTurnMemoryPolicy;
+  memoryReferences?: ConversationMemoryReference[];
   maxOutputTokens?: number;
   temperature?: number;
   cooperation?: ChatCooperationPolicy;
@@ -477,6 +478,7 @@ export class ChatController {
     // Freeze consent before authentication or thread creation yields. A caller
     // changing composer settings must never rewrite an admitted or retried turn.
     options = { ...options, attachmentRefs: [...(options.attachmentRefs ?? [])],
+      memoryReferences: (options.memoryReferences ?? []).map(value => ({ ...value })),
       ...(options.memoryPolicy ? { memoryPolicy: { ...options.memoryPolicy } } : {}) };
     if (this.sending || this.snapshot.pending || ['submitting', 'cancelling', 'loading'].includes(this.snapshot.status)) {
       throw new ChatClientError('Wait for this reply or stop it before sending another message.', { kind: 'conflict' });
