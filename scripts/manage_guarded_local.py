@@ -203,6 +203,8 @@ def _load_existing(args, state):
 
 def manage(args):
     args.repository = args.repository.expanduser().absolute()
+    if args.repository != ROOT or args.repository.resolve() != ROOT:
+        raise OperatorError("lifecycle source must be the executed committed repository")
     args.operator_root = args.operator_root.expanduser().absolute()
     private_path(args.operator_root, directory=True)
     state = installer._read_owned(args.operator_root / "installation.json")

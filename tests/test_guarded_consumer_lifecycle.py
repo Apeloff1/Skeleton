@@ -48,6 +48,13 @@ def test_real_stdlib_only_help_does_not_require_runtime_or_account():
     assert b'--account-file' not in result.stdout and b'--cache-root' not in result.stdout
 
 
+def test_different_repository_cannot_validate_bytes_for_loaded_operator(tmp_path):
+    args = SimpleNamespace(repository=tmp_path, operator_root=tmp_path / 'absent-private-root')
+    with pytest.raises(OperatorError, match='executed committed repository'):
+        lifecycle.manage(args)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_start_requires_all_completed_phases_without_regenerating(tmp_path):
     op = SimpleNamespace(root=tmp_path, nonce='a' * 32)
     with pytest.raises(OperatorError, match='completed installation'):
