@@ -164,6 +164,15 @@ class ResidentGuardedGGUF:
             or time.monotonic()>=s._deadline):
             raise LlamaCppRuntimeError("guarded resident native session is unavailable")
 
+    def assert_live_session(self, expected_custody_digest):
+        """Fresh process/session liveness; never substitutes for artifact hashing."""
+        self.check_readiness()
+        if (type(expected_custody_digest) is not str
+                or len(expected_custody_digest) != 64
+                or any(c not in "0123456789abcdef" for c in expected_custody_digest)
+                or digest(self._custody) != expected_custody_digest):
+            raise LlamaCppRuntimeError("resident native session custody changed")
+
     def assert_identity(self):
         self.check_readiness()
         self._session._assert_source()
