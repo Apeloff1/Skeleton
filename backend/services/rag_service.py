@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -24,6 +25,7 @@ _chroma_client = None
 _collections: Dict[str, Any] = {}
 _trusted_full_configuration = None
 _full_guarded_required = False
+_service_lock = threading.Lock()
 
 
 def require_full_guarded_rag():
@@ -1089,7 +1091,9 @@ class RAGService:
 # Global Instance
 # =============================================================================
 
-rag_service = RAGService()
+# Importing trusted bootstrap declarations must not first create an embedded
+# client or a mock. Production callers resolve this owner through the getter.
+rag_service = None
 
 
 def install_full_guarded_rag(*, embedding_provider, state_repository=None,
@@ -1111,20 +1115,32 @@ def install_full_guarded_rag(*, embedding_provider, state_repository=None,
                            chroma_port=chroma_port, chroma_ssl=chroma_ssl)
     if candidate.get_stats()["status"] != "healthy":
         raise ValueError("Full guarded retrieval dependencies were not observed")
-    _trusted_full_configuration = {"embedding_provider": embedding_provider,
-                                   "state_repository": candidate.state,
-                                   "source_resolver": candidate._source_resolver,
-                                   "chroma_client": candidate.client}
-    rag_service = candidate
+    with _service_lock:
+        if _trusted_full_configuration is not None:
+            raise ValueError("Full guarded retrieval already installed; restart to reconfigure")
+        _trusted_full_configuration = {"embedding_provider": embedding_provider,
+                                       "state_repository": candidate.state,
+                                       "source_resolver": candidate._source_resolver,
+                                       "chroma_client": candidate.client}
+        rag_service = candidate
     return candidate
 
 
 def get_rag_service():
     """Resolve the currently trusted service instead of caching an old alias."""
-    if _full_guarded_required and _trusted_full_configuration is None:
-        from skeleton.memory.local_embeddings import LocalEmbeddingUnavailable
-        raise LocalEmbeddingUnavailable("Full guarded retrieval is still preparing")
-    return rag_service
+    global rag_service
+    with _service_lock:
+        if _full_guarded_required and _trusted_full_configuration is None:
+            from skeleton.memory.local_embeddings import LocalEmbeddingUnavailable
+            raise LocalEmbeddingUnavailable("Full guarded retrieval is still preparing")
+        if rag_service is None:
+            candidate = RAGService()
+            # A concurrent trusted latch must never publish a legacy owner.
+            if _full_guarded_required and _trusted_full_configuration is None:
+                from skeleton.memory.local_embeddings import LocalEmbeddingUnavailable
+                raise LocalEmbeddingUnavailable("Full guarded retrieval is still preparing")
+            rag_service = candidate
+        return rag_service
 
 
 # =============================================================================
