@@ -251,12 +251,18 @@ def test_engine_environment_has_durable_canonical_paths_and_no_secondary_route(t
 
 
 def test_backend_environment_selects_declared_source_before_import(tmp_path, monkeypatch):
-    monkeypatch.setattr(os, "environ", dict(os.environ, DB_NAME="unrelated-old-db", AI_SECONDARY_MODEL="remote"))
+    filesystem = {"CURIOSITY_DATA_ROOT": "/app/data/curiosity",
+        "SKL_DRAGON_PRACTICE_DB_PATH": "/app/data/dragon_practice.sqlite",
+        "SKL_DRAGON_KNOWLEDGE_DB_PATH": "/app/data/dragon_knowledge.sqlite"}
+    monkeypatch.setattr(os, "environ", dict(os.environ, **filesystem,
+        DB_NAME="unrelated-old-db", AI_SECONDARY_MODEL="remote"))
     role = GuardedBackendRoleConfig.from_dict(backend_role(tmp_path))
     _apply_backend_environment(role)
     assert os.environ["DB_NAME"] == "fixture_app"
     assert os.environ["MONGO_URL"] == role.to_dict()["mongo_uri"]
     assert "AI_SECONDARY_MODEL" not in os.environ
+    # Applying the closed role does not erase trusted Compose path bindings.
+    assert {name: os.environ[name] for name in filesystem} == filesystem
 
 
 def test_backend_cli_delegates_only_parsed_known_role(tmp_path, monkeypatch):

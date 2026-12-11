@@ -138,6 +138,11 @@ services:
     command: [python, -m, skeleton.app.guarded_stack, backend, --supervise, --manifest, /run/skeleton/backend.json]
     environment:
       SKELETON_GODOT_BIN: /app/local-ai/godot/Godot_v4.6-stable_linux.x86_64
+      # Existing application state owners use the admitted backend data volume.
+      # The flat application source image stays read-only, including /app/.runtime.
+      CURIOSITY_DATA_ROOT: /app/data/curiosity
+      SKL_DRAGON_PRACTICE_DB_PATH: /app/data/dragon_practice.sqlite
+      SKL_DRAGON_KNOWLEDGE_DB_PATH: /app/data/dragon_knowledge.sqlite
     mem_limit: 2g
     cpus: 2
     ports:
