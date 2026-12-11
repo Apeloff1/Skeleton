@@ -142,7 +142,11 @@ def provision_roles(input_data=None):
         raise OperatorError("fresh role volumes required; existing keys never replaced")
     now = datetime.now(timezone.utc)
     ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Skeleton local operator CA " + binding["deployment_id"])])
+    # X.509 CommonName is limited to 64 UTF-8 bytes. The real nonce-based
+    # deployment ID already occupies 46 bytes; keep this descriptive label
+    # bounded while the full deployment binding remains in the signed policy.
+    ca_label = "Skeleton local CA " + hashlib.sha256(binding["deployment_id"].encode()).hexdigest()[:40]
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, ca_label)])
     ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
         .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=30))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True).sign(ca_key, hashes.SHA256()))

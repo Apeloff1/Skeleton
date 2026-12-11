@@ -184,7 +184,7 @@ def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers
     for name in ("reviewer_role", "engine_role", "backend_role"):
         fixture_roles[name] = tmp_path / name
         fixture_roles[name].mkdir(mode=0o700)
-    binding = SourceDeploymentBinding("operator-fixture", 1, "guarded-local", "fixture_app", "fixture_memory", "fixture_epoch", "e" * 64).to_wire()
+    binding = SourceDeploymentBinding("guarded-local-" + "a" * 32, 1, "guarded-local", "fixture_app", "fixture_memory", "fixture_epoch", "e" * 64).to_wire()
     identity = {"actor_id": "fixture@example.invalid", "tenant_id": "default", "context_id": "fixture-context",
         "source_authority_id": "fixture-source", "service_token": "s" * 48, "jwt_secret": "j" * 48,
         "master_secret": "m" * 48, "seal_secret": "z" * 48, "bootstrap_owner": bootstrap_owner}
@@ -242,6 +242,11 @@ def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers
         assert "GAMEFORGE_SEED_ADMIN_EMAIL" not in backend["environment"]
         assert "GAMEFORGE_SEED_ADMIN_PASSWORD" not in backend["environment"]
     assert (operator / "ca-key.pem").is_file()
+    ca = x509.load_pem_x509_certificate((operator / "ca.pem").read_bytes())
+    from cryptography.x509.oid import NameOID
+    ca_label = ca.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    assert ca_label == "Skeleton local CA " + hashlib.sha256(binding["deployment_id"].encode()).hexdigest()[:40]
+    assert len(ca_label.encode("utf-8")) <= 64
     for directory in fixture_roles.values():
         assert not (directory / "ca-key.pem").exists()
         assert all(path.stat().st_mode & 0o777 == 0o600 for path in directory.iterdir())
