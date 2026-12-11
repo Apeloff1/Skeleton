@@ -101,6 +101,9 @@ services:
     command: [python, -m, skeleton.app.guarded_stack, engine, --supervise, --manifest, /run/skeleton/engine.json]
     environment:
       SKELETON_GODOT_BIN: /app/local-ai/godot/Godot_v4.6-stable_linux.x86_64
+      # The canonical owner derives governed artifacts and its audit beside
+      # this existing durable lifecycle database, never in the read-only CWD.
+      SKL_GOVERNANCE_LIFECYCLE_PATH: /app/data/governance_lifecycle.sqlite
     mem_limit: 4g
     cpus: 2
     ports:

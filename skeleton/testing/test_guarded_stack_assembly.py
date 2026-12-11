@@ -243,8 +243,11 @@ def test_role_files_reject_hardlinks_and_public_secret_directory(tmp_path):
 
 def test_engine_environment_has_durable_canonical_paths_and_no_secondary_route(tmp_path, monkeypatch):
     tmp_path.chmod(0o700)
-    monkeypatch.setattr(os, "environ", dict(os.environ, AI_SECONDARY_API_KEY="must-not-survive", AI_LOCAL_MODEL_PATH="must-not-reload"))
+    lifecycle = str(tmp_path / "governance_lifecycle.sqlite")
+    monkeypatch.setattr(os, "environ", dict(os.environ, AI_SECONDARY_API_KEY="must-not-survive",
+        AI_LOCAL_MODEL_PATH="must-not-reload", SKL_GOVERNANCE_LIFECYCLE_PATH=lifecycle))
     _apply_engine_environment(GuardedEngineConfig.from_dict(engine_role(tmp_path)))
+    assert os.environ["SKL_GOVERNANCE_LIFECYCLE_PATH"] == lifecycle
     assert os.environ["SKL_ENGINE_EXECUTION_STATE_PATH"] == str(tmp_path / "executions.sqlite")
     assert os.environ["SKL_ENGINE_SUBMISSION_STATE_PATH"] == str(tmp_path / "submissions.sqlite")
     assert "AI_SECONDARY_API_KEY" not in os.environ and "AI_LOCAL_MODEL_PATH" not in os.environ
