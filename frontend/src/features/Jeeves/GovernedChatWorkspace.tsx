@@ -17,6 +17,7 @@ import ChatModelCapabilities from './ChatModelCapabilities';
 import ChatAnswerDetails from './ChatAnswerDetails';
 import ChatCooperationDetails from './ChatCooperationDetails';
 import ChatResponseReviewControl from './ChatResponseReviewControl';
+import ChatMemoryControl from './ChatMemoryControl';
 import WorkflowTemplatePicker from './WorkflowTemplatePicker';
 import type { WorkflowTemplate } from '../../product/aiWorkflowClient';
 import { cooperationConfigurationIssues, reviewedResponsePolicy } from '../../product/chatCooperation';
@@ -190,6 +191,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
   const [archived, setArchived] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [reviewResponse, setReviewResponse] = useState(false);
+  const [rememberVerifiedReplies, setRememberVerifiedReplies] = useState(false);
   const [reviewPolicy, setReviewPolicy] = useState(reviewedResponsePolicy);
   const [reviewFieldError, setReviewFieldError] = useState<string | null>(null);
   const [outputTokens, setOutputTokens] = useState<number | null>(null);
@@ -371,7 +373,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     if (state.error?.kind !== 'authorization') return;
     uploadController.current?.abort();
     setFiles({}); setManage(null); setAttachmentConsent(false); setFiletreeOpen(false);
-    setReviewResponse(false); setReviewPolicy(reviewedResponsePolicy()); setReviewFieldError(null); setOutputTokens(null);
+    setRememberVerifiedReplies(false); setReviewResponse(false); setReviewPolicy(reviewedResponsePolicy()); setReviewFieldError(null); setOutputTokens(null);
   }, [state.error?.kind]);
   useEffect(() => {
     if (previousAccountToken.current === accountToken) return;
@@ -380,12 +382,12 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     sending.current = null; creatingRef.current = null;
     setUploading(false); setCreating(false); setMutationBusy(false); setDialogError(null); setUploadError(null); setToast(null); setModelsOpen(false);
     setFiles({}); setManage(null); setAttachmentConsent(false); setFiletreeOpen(false);
-    setReviewResponse(false); setReviewPolicy(reviewedResponsePolicy()); setReviewFieldError(null); setOutputTokens(null);
+    setRememberVerifiedReplies(false); setReviewResponse(false); setReviewPolicy(reviewedResponsePolicy()); setReviewFieldError(null); setOutputTokens(null);
   }, [accountToken]);
   useEffect(() => {
     if (state.accountScope === null) return;
     if (draftAccountScope.current !== null && draftAccountScope.current !== state.accountScope) {
-      setDrafts({}); recoveryDrafts.current.clear();
+      setDrafts({}); recoveryDrafts.current.clear(); setRememberVerifiedReplies(false);
     }
     draftAccountScope.current = state.accountScope;
   }, [state.accountScope]);
@@ -473,6 +475,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     try {
       await controller.send(text, {
         attachmentRefs: attachments,
+        ...(rememberVerifiedReplies ? { memoryPolicy: { persist_verified_response: true, kind: 'semantic' as const, namespace: 'assistant' } } : {}),
         maxOutputTokens: answerTokenLimit,
         ...(reviewResponse ? { cooperation: reviewPolicy } : {}),
         ...(preferenceContext ? { context: preferenceContext } : {}),
@@ -763,6 +766,8 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
                     disabled={!canSend} onPress={() => { void send(); }} style={[s.sendButton, !canSend && s.disabled]}><Ionicons name="arrow-up-outline" size={23} color={C.text} /></TouchableOpacity>}
               </View>
             </View>
+            <ChatMemoryControl enabled={rememberVerifiedReplies} change={setRememberVerifiedReplies}
+              disabled={!!pending || busy || loading || creating || !accountDraftsReady} available={state.ready && modelReady} />
             <ChatResponseReviewControl enabled={reviewResponse} change={setReviewResponse} disabled={busy || loading} available={reviewAvailable} answerTokenLimit={answerTokenLimit}
               policy={reviewPolicy} changePolicy={setReviewPolicy} models={readiness?.models.models ?? []} mainModel={observedModel}
               fieldError={reviewFieldError} changeFieldError={setReviewFieldError} issues={reviewIssues}

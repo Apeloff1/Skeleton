@@ -474,6 +474,10 @@ export class ChatController {
   };
 
   send = async (message: string, options: SendChatOptions = {}): Promise<void> => {
+    // Freeze consent before authentication or thread creation yields. A caller
+    // changing composer settings must never rewrite an admitted or retried turn.
+    options = { ...options, attachmentRefs: [...(options.attachmentRefs ?? [])],
+      ...(options.memoryPolicy ? { memoryPolicy: { ...options.memoryPolicy } } : {}) };
     if (this.sending || this.snapshot.pending || ['submitting', 'cancelling', 'loading'].includes(this.snapshot.status)) {
       throw new ChatClientError('Wait for this reply or stop it before sending another message.', { kind: 'conflict' });
     }

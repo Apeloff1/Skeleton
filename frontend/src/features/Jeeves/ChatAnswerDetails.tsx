@@ -19,7 +19,10 @@ export default function ChatAnswerDetails({ message }: { message: ConversationMe
       <Text style={s.text}>This reply is recorded on the current conversation branch. Its details describe the recorded work; they do not rate the answer’s accuracy.</Text>
       <Text style={s.text}>{sources ? `${sources} authorized source snapshots were selected for this turn.` : 'No context source snapshots are recorded for this turn.'}</Text>
       {!!tools && <Text style={s.text}>{tools} tool receipts are linked to this answer. Proposed actions in the reply still require their own execution.</Text>}
-      {!!message.memory_refs?.length && <Text style={s.text}>{message.memory_refs.length} memory references are linked to this turn.</Text>}
+      {!!message.memory_refs?.length && <View style={s.group}>
+        <Text style={s.text}>{message.memory_refs.length} memory references are linked to this saved reply.</Text>
+        {message.memory_refs.map(reference => <Text key={reference} selectable style={s.identity}>Memory record: {reference}</Text>)}
+      </View>}
       {!!message.context_digest && <Text selectable style={s.identity}>Context record: {message.context_digest.slice(0, 16)}…</Text>}
       {!!message.ai_result_id && <Text selectable style={s.identity}>Result: {message.ai_result_id}</Text>}
     </View>}
