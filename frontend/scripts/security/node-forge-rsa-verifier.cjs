@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Structure-based source qualification for the node-forge 1.4.3 canonical
+ * Structure-based source qualification for the node-forge 1.4.4 canonical
  * DER RSA PKCS#1 v1.5 verifier. A semver bump is NOT a security patch.
  *
  * Reject missing/reordered/mixed guards instead of silently bypassing an

@@ -347,7 +347,7 @@ function patchNodeForgeNestedDigestAlgorithm() {
   if (!fs.existsSync(pkgPath)) return;
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const version = String(pkg.version || '');
-  // Never mutate the frozen 1.4.3 RSA implementation. The source pin and
+  // Never mutate the frozen 1.4.4 RSA implementation. The source pin and
   // canonical DER anchors must both qualify before install may continue.
   // Older and unknown versions remain denied; no downgrade exception.
   const { verifyReviewedForgeRsa } = require('./node-forge-rsa-custody.cjs');
@@ -357,7 +357,7 @@ function patchNodeForgeNestedDigestAlgorithm() {
   if (proof.patchRequired || proof.locallyPatched) {
     throw new Error('[patch-node-modules] reviewed upstream unexpectedly requires a local patch');
   }
-  console.log('[patch-node-modules] ✓ node-forge 1.4.3 pinned canonical-DER RSA verifier');
+  console.log('[patch-node-modules] ✓ node-forge 1.4.4 pinned canonical-DER RSA verifier');
   skipped++;
 }
 

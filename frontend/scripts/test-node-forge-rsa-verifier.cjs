@@ -5,7 +5,7 @@ const { qualifiesCanonicalRsaVerifier } = require('./security/node-forge-rsa-ver
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-// Bounded fingerprint of the actual published v1.4.3 RSA verifier, without
+// Bounded fingerprint of the actual published v1.4.4 RSA verifier, without
 // executing third-party crypto code or trusting a version-string assertion.
 const canonical = `
 var _encodeDigestInfo = function(oid, digest, withParameters) {
@@ -31,7 +31,7 @@ if(d.substring(0, withParameters.length) !== withParameters &&
 }
 return digest === capture.digest;
 `;
-test('reviewed 1.4.3 RSA canonical-DER verifier qualifies by source contract', () => {
+test('reviewed 1.4.4 RSA canonical-DER verifier qualifies by source contract', () => {
   assert.equal(qualifiesCanonicalRsaVerifier(canonical), true);
 });
 test('missing or altered security checks cannot enter the frontend image', () => {
@@ -46,7 +46,7 @@ test('missing or altered security checks cannot enter the frontend image', () =>
     canonical.replace('if(d.substring', 'return digest === capture.digest;\nif(d.substring'),
     canonical + '\n// skeleton GHSA-86w9-cpqp-85rv',
     canonical + '\nobj.value[0].value.length !== 2',
-    'node-forge 1.4.3',
+    'node-forge 1.4.4',
   ];
   for (const input of mutations) {
     assert.equal(qualifiesCanonicalRsaVerifier(input), false,
@@ -58,8 +58,10 @@ test('frontend Docker dependency layer copies the exact security helper before r
   const docker = readFileSync(join(__dirname, '..', 'Dockerfile'), 'utf8');
   const patch = readFileSync(join(__dirname, 'patch-node-modules.js'), 'utf8');
   assert.match(docker, /COPY scripts\/security\/node-forge-rsa-verifier\.cjs \.\/scripts\/security\/node-forge-rsa-verifier\.cjs/);
-  assert.match(patch, /require\('\.\/security\/node-forge-rsa-verifier\.cjs'\)/);
-  assert.match(patch, /node-forge 1\.4\.3 canonical DER verifier changed; security review required/);
+  const custody = readFileSync(join(__dirname, 'node-forge-rsa-custody.cjs'), 'utf8');
+  assert.match(patch, /verifyReviewedForgeRsa\(version, source\)/);
+  assert.match(custody, /require\('\.\/security\/node-forge-rsa-verifier\.cjs'\)/);
+  assert.match(custody, /qualifiesCanonicalRsaVerifier\(source\)/);
 });
 
 
@@ -68,8 +70,7 @@ test('release security smoke demands both forged RSA rejection and strict upstre
   assert.match(script, /node-forge accepted nested DigestAlgorithm garbage/);
   assert.match(script, /_parseAllDigestBytes: true/);
   assert.match(script, /_skipPaddingChecks: true/);
-  assert.match(script, /version === '1\.4\.3'/);
-  assert.match(script, /qualifiesCanonicalRsaVerifier\(rsaSource\)/);
-  assert.match(script, /node-forge canonical RSA verifier is unqualified/);
+  assert.match(script, /version === '1\.4\.4'/);
+  assert.match(script, /verifyReviewedForgeRsa\(version, rsaSource\)/);
   assert.match(script, /node-forge nested DigestAlgorithm source guard is missing/);
 });

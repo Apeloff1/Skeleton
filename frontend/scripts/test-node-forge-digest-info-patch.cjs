@@ -7,13 +7,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { verifyReviewedForgeRsa } = require('./node-forge-rsa-custody.cjs');
 
-test('frozen node-forge 1.4.3 uses exact reviewed upstream RSA bytes', () => {
+test('frozen node-forge 1.4.4 uses exact reviewed upstream RSA bytes', () => {
   const root = path.resolve(__dirname, '..');
   const lock = fs.readFileSync(path.join(root, 'yarn.lock'), 'utf8');
-  assert.match(lock, /node-forge-1\.4\.3\.tgz/);
+  assert.match(lock, /node-forge-1\.4\.4\.tgz/);
   const pkgPath = require.resolve('node-forge/package.json', {paths: [root]});
   const version = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
-  assert.equal(version, '1.4.3');
+  assert.equal(version, '1.4.4');
   const rsa = fs.readFileSync(path.join(path.dirname(pkgPath), 'lib/rsa.js'), 'utf8');
   assert.doesNotThrow(() => verifyReviewedForgeRsa(version, rsa));
   assert.throws(() => verifyReviewedForgeRsa(version, rsa + '\n'));

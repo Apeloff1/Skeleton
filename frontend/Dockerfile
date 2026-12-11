@@ -52,7 +52,7 @@ COPY . .
 RUN --mount=type=secret,id=proxy_ca \
     if [ -f /run/secrets/proxy_ca ]; then export SSL_CERT_FILE=/run/secrets/proxy_ca PIP_CERT=/run/secrets/proxy_ca NODE_EXTRA_CA_CERTS=/run/secrets/proxy_ca; fi; \
     node scripts/verify-node-forge-frozen-archive.cjs \
-    && node --test scripts/test-node-forge-rsa-custody.cjs \
+    && node --test scripts/test-node-forge-rsa-custody.cjs scripts/test-node-forge-private-key-security.cjs scripts/test-security-dependency-updates.cjs \
     && node --test scripts/test-guarded-expo-export.cjs \
     && node scripts/guarded-expo-export.cjs \
     && echo "frontend-export-supervision-complete" \
