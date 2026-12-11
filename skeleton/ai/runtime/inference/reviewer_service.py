@@ -10,6 +10,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from hashlib import sha256
 import math
@@ -31,6 +32,8 @@ from skeleton.context.review_envelope import (
 )
 
 _SERVICE_SOURCE_SHA256 = sha256(Path(__file__).read_bytes()).hexdigest()
+_IDENTITY_SECONDS = 10.0
+_MONITOR_IDENTITY_INTERVAL_SECONDS = 10.0
 
 
 class ReviewerServiceUnavailable(RuntimeError):
@@ -214,7 +217,7 @@ class LocalModelPolicyEvaluator:
 
 
 class BoundedReviewWorker:
-    """Retain capacity until the underlying native call physically returns."""
+    """One physical lane for native evaluation and every full identity rehash."""
 
     def __init__(self, evaluator: LocalModelPolicyEvaluator, *, maximum_waiters: int = 8) -> None:
         if type(evaluator) is not LocalModelPolicyEvaluator or maximum_waiters != 8:
@@ -226,30 +229,45 @@ class BoundedReviewWorker:
         self._active = None
         self._cancel = None
         self._closed = False
+        self._stopping = False
+        self._close_failed = False
+        self._recovery_in_progress = False
         self._retirement_future = None
         self._retirement_deadline = None
 
-    async def review(self, envelope: ReviewEnvelope, *, deadline: float) -> tuple[bool, str]:
-        if self._closed or self._waiters >= 8:
+    async def _run_owned(self, call, *, deadline: float, idle: bool = False,
+                         recovery: bool = False):
+        if self._stopping or (self._closed and not recovery) or self._waiters >= 8:
+            if idle:
+                return False
             raise ReviewerServiceUnavailable("reviewer capacity unavailable")
+        # This check and an immediately available semaphore acquire have no
+        # scheduling point between them. Monitoring never joins a caller queue.
+        if idle and (self._active is not None or self._waiters or self._capacity.locked()):
+            return False
         self._waiters += 1
         acquired = False
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ReviewerServiceUnavailable("reviewer request expired")
+                raise TimeoutError("reviewer request expired")
             async with asyncio.timeout(remaining):
                 await self._capacity.acquire()
             acquired = True
         finally:
             self._waiters -= 1
-        if self._closed:
+        if self._stopping or (self._closed and not recovery):
             self._capacity.release()
             raise ReviewerServiceUnavailable("reviewer stopped")
+        # A queued request may expire at the same instant capacity returns.
+        # Never submit physical work after its queue-inclusive deadline.
+        if time.monotonic() >= deadline:
+            self._capacity.release()
+            raise TimeoutError("reviewer request expired")
         cancel = threading.Event()
         loop = asyncio.get_running_loop()
         try:
-            future = self._executor.submit(self.evaluator.evaluate, envelope, cancel, deadline)
+            future = self._executor.submit(call, cancel, deadline)
         except BaseException:
             if acquired:
                 self._capacity.release()
@@ -264,28 +282,54 @@ class BoundedReviewWorker:
             try:
                 loop.call_soon_threadsafe(release)
             except RuntimeError:
-                pass  # Closed process loop cannot admit another request.
+                pass  # A closed process loop cannot admit another request.
 
         future.add_done_callback(finished)
         wrapped = asyncio.wrap_future(future)
         wrapped.add_done_callback(lambda done: None if done.cancelled() else done.exception())
         try:
             async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
-                return await asyncio.shield(wrapped)
+                result = await asyncio.shield(wrapped)
+            if self._stopping or (self._closed and not recovery):
+                raise ReviewerServiceUnavailable("reviewer stopped")
+            if cancel.is_set() or time.monotonic() >= deadline:
+                raise TimeoutError("reviewer request expired")
+            return result
         except (asyncio.CancelledError, TimeoutError):
             cancel.set()
             self._closed = True
             self._retirement_future = future
-            self._retirement_deadline = time.monotonic() + 10
-            # The completion callback owns physical capacity. Admission stays
-            # closed while the role monitor proves drain or retains a hold.
+            self._retirement_deadline = time.monotonic() + _IDENTITY_SECONDS
+            # The completion callback alone owns physical capacity. It never
+            # reopens admission, even when the timed-out hash later completes.
             raise
         except BaseException:
             cancel.set()
             raise
 
-    def cancellation_retirement(self) -> str:
-        """Return none/draining/healthy/retired, never infer physical release."""
+    async def review(self, envelope: ReviewEnvelope, *, deadline: float) -> tuple[bool, str]:
+        return await self._run_owned(
+            lambda cancel, limit: self.evaluator.evaluate(envelope, cancel, limit), deadline=deadline)
+
+    def _identity(self, cancel: threading.Event, deadline: float) -> bool:
+        if cancel.is_set() or time.monotonic() >= deadline:
+            raise ReviewerServiceUnavailable("reviewer identity request expired")
+        try:
+            # Keep the exact native model/runtime/session rehash. Its result
+            # is never cached or borrowed from an earlier health observation.
+            self.evaluator.assert_identity()
+        except Exception:
+            raise ReviewerServiceUnavailable("reviewer identity unavailable") from None
+        if cancel.is_set() or time.monotonic() >= deadline:
+            raise ReviewerServiceUnavailable("reviewer identity request expired")
+        return True
+
+    async def assert_identity(self, *, deadline: float, idle: bool = False,
+                              _recovery: bool = False) -> bool:
+        return await self._run_owned(self._identity, deadline=deadline, idle=idle, recovery=_recovery)
+
+    async def cancellation_retirement(self) -> str:
+        """Observe physical completion, then rehash before healthy re-admission."""
         future = self._retirement_future
         if future is None:
             return "none"
@@ -294,31 +338,73 @@ class BoundedReviewWorker:
                 raise ReviewerServiceUnavailable("reviewer native cancellation drain uncertain")
             return "draining"
         model = self.evaluator.model
-        # The exact owned Popen object remains available after session.close;
-        # poll() is evidence from the OS, not a logical cancellation flag.
         if (model._session._closed is True and model._process.poll() is not None):
             return "retired"
+        if self._stopping:
+            raise ReviewerServiceUnavailable("stopped reviewer cannot recover")
+        if self._recovery_in_progress:
+            return "draining"
+        self._recovery_in_progress = True
         try:
-            self.evaluator.assert_identity()
+            await self.assert_identity(deadline=self._retirement_deadline, _recovery=True)
+            if self._stopping or self._retirement_future is not future:
+                raise ReviewerServiceUnavailable("reviewer recovery custody changed")
+        except asyncio.CancelledError:
+            raise
         except Exception:
             raise ReviewerServiceUnavailable("reviewer cancellation custody uncertain") from None
-        # Cancellation can arrive before native dispatch or after a physically
-        # completed call. Retain the still-healthy exact session in that case.
+        finally:
+            self._recovery_in_progress = False
         self._retirement_future = self._retirement_deadline = None
         self._closed = False
         return "healthy"
 
     async def close(self) -> None:
-        self._closed = True
+        self._stopping = self._closed = True
         if self._cancel is not None:
             self._cancel.set()
         future = self._active
         try:
             if future is not None:
-                async with asyncio.timeout(10):
+                async with asyncio.timeout(_IDENTITY_SECONDS):
                     await asyncio.shield(asyncio.wrap_future(future))
+        except BaseException:
+            self._close_failed = True
+            raise
         finally:
             self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def finish_physical_close(self) -> None:
+        """Terminal role cleanup, outside its event loop and inside native custody.
+
+        An uncertain async drain is a hold, never permission to close the model
+        under a live hashing/evaluation thread or start a replacement role.
+        Preserve an interrupt until the retained physical future has completed.
+        """
+        self._stopping = self._closed = True
+        if self._cancel is not None:
+            self._cancel.set()
+        future = self._active
+        interrupted = None
+        while future is not None and not future.done():
+            try:
+                future.result(timeout=.1)
+            except FutureTimeout:
+                continue
+            except (KeyboardInterrupt, SystemExit) as exc:
+                interrupted = exc
+            except BaseException:
+                # The function's exception is not evidence that it is done;
+                # the next loop condition observes the retained Future itself.
+                continue
+        while True:
+            try:
+                self._executor.shutdown(wait=True, cancel_futures=True)
+                break
+            except (KeyboardInterrupt, SystemExit) as exc:
+                interrupted = exc
+        if interrupted is not None:
+            raise interrupted
 
 
 def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519PrivateKey,
@@ -338,9 +424,11 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
 
     @asynccontextmanager
     async def lifespan(_app):
-        evaluator.assert_identity()
-        yield
-        await worker.close()
+        try:
+            await worker.assert_identity(deadline=time.monotonic() + _IDENTITY_SECONDS)
+            yield
+        finally:
+            await worker.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.review_worker = worker
@@ -385,8 +473,8 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
     async def health(request: Request):
         peer(request)
         try:
-            evaluator.assert_identity()
-        except Exception:
+            await worker.assert_identity(deadline=time.monotonic() + _IDENTITY_SECONDS)
+        except (TimeoutError, ReviewerServiceUnavailable):
             raise HTTPException(503, detail={"code": "reviewer_model_unavailable"}) from None
         return {"schema": "skeleton.local-reviewer-health.v2", "ready": True,
                 "policy_sha256": policy.digest, "model_digest": evaluator.model.model_digest,
@@ -420,8 +508,8 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
                 if not evaluation.done():
                     evaluation.cancel()
                 await asyncio.gather(evaluation, disconnect, return_exceptions=True)
-            policy.check_envelope(envelope)  # Expiry/rebinding after the await.
-            evaluator.assert_identity()
+            await worker.assert_identity(deadline=deadline)
+            policy.check_envelope(envelope)  # Fresh after the final physical hash.
         except HTTPException:
             raise
         except ReviewEnvelopeError:
@@ -436,7 +524,13 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
                   "binding_sha256": data["binding_sha256"], "policy_sha256": data["policy_sha256"],
                   "review_policy_sha256": policy.digest, "reviewer_id": info["authority_id"],
                   "deployment_domain": info["deployment_domain"], "allowed": allowed, "reason_code": reason}
-        signature = signing_key.sign(canonical_bound_verdict(fields))
+        # No await separates this last expiry/binding check from signing.
+        try:
+            policy.check_envelope(envelope)
+            signature = signing_key.sign(canonical_bound_verdict(fields))
+            policy.check_envelope(envelope)
+        except ReviewEnvelopeError:
+            raise HTTPException(400, detail={"code": "reviewer_envelope_invalid"}) from None
         return {**fields, "signature": base64.b64encode(signature).decode("ascii")}
 
     @app.post("/v2/attest")
@@ -452,10 +546,18 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
                 ("tokenizer_digest", info["proposer_tokenizer_digest"]))):
                 raise ReviewEnvelopeError("custody policy/artifacts differ")
             nonce(challenge["nonce"], challenge["expires_at"])
-            evaluator.assert_identity()
-        except (ReviewEnvelopeError, ReviewerServiceUnavailable):
+            deadline = min(time.monotonic() + _IDENTITY_SECONDS,
+                           time.monotonic() + challenge["expires_at"] - time.time())
+            await worker.assert_identity(deadline=deadline)
+            validate_custody_challenge(payload)
+        except (ReviewEnvelopeError, ReviewerServiceUnavailable, TimeoutError):
             raise HTTPException(403, detail={"code": "reviewer_custody_denied"}) from None
-        return Response(signing_key.sign(payload), media_type="application/octet-stream")
+        signature = signing_key.sign(payload)
+        try:
+            validate_custody_challenge(payload)
+        except ReviewEnvelopeError:
+            raise HTTPException(403, detail={"code": "reviewer_custody_denied"}) from None
+        return Response(signature, media_type="application/octet-stream")
 
     return app
 
@@ -557,28 +659,37 @@ def _cpu_native_environment(threads: int) -> tuple[tuple[str, str], ...]:
 
 
 async def _serve_until_renewal(server: Any, worker: BoundedReviewWorker, *, session_deadline: float) -> bool:
-    """Drain before the finite native lease; a supervisor opens a fresh process."""
+    """Keep renewal polling responsive while the existing worker hashes files."""
     renewed = False
     failure = None
     async def monitor():
         nonlocal renewed, failure
+        next_identity = 0.0
         try:
             while not server.should_exit:
-                retirement = worker.cancellation_retirement()
+                if time.monotonic() >= session_deadline - 35:
+                    worker._stopping = worker._closed = True
+                    renewed = True
+                    server.should_exit = True
+                    return
+                retirement = await worker.cancellation_retirement()
                 if retirement == "retired":
                     renewed = True
                     server.should_exit = True
                     return
-                if retirement != "draining":
-                    worker.evaluator.assert_identity()
-                if time.monotonic() >= session_deadline - 35:
-                    worker._closed = True  # No queued/new call can inherit renewal.
-                    renewed = True
-                    server.should_exit = True
-                    return
+                now = time.monotonic()
+                # Startup already owns a fresh lifespan check. Background
+                # checks cannot queue in front of real callers or repeat a
+                # just-completed recovery hash. Every actual request rehashes.
+                if (retirement == "none" and getattr(server, "started", True)
+                        and now >= next_identity
+                        and session_deadline - 35 - now >= _IDENTITY_SECONDS):
+                    checked = await worker.assert_identity(deadline=now + _IDENTITY_SECONDS, idle=True)
+                    if checked:
+                        next_identity = time.monotonic() + _MONITOR_IDENTITY_INTERVAL_SECONDS
                 await asyncio.sleep(min(1.0, max(.001, session_deadline - 35 - time.monotonic())))
         except Exception:
-            worker._closed = True
+            worker._stopping = worker._closed = True
             failure = ReviewerServiceUnavailable("reviewer model or physical drain unavailable")
             server.should_exit = True
     timer = asyncio.create_task(monitor(), name="reviewer-native-lease-renewal")
@@ -589,6 +700,8 @@ async def _serve_until_renewal(server: Any, worker: BoundedReviewWorker, *, sess
         await asyncio.gather(timer, return_exceptions=True)
     if getattr(server, "started", True) is not True:
         raise ReviewerServiceUnavailable("reviewer HTTP service failed to start")
+    if getattr(worker, "_close_failed", False):
+        raise ReviewerServiceUnavailable("reviewer physical worker drain unavailable")
     if failure is not None:
         raise failure
     return renewed
@@ -644,8 +757,14 @@ def run_reviewer_manifest(path: str | Path) -> int:
         server = uvicorn.Server(reviewer_uvicorn_config(app, policy=policy,
             host=config["host"], port=config["port"], certificate=config["tls_certificate"],
             private_key=config["tls_private_key"], client_ca=config["client_ca"]))
-        renewed = asyncio.run(_serve_until_renewal(server, app.state.review_worker,
-                                                  session_deadline=session._deadline))
+        try:
+            renewed = asyncio.run(_serve_until_renewal(server, app.state.review_worker,
+                                                      session_deadline=session._deadline))
+        finally:
+            # The role's loop may have failed or its bounded async drain may
+            # be uncertain. Keep the exact model context until the ONE owned
+            # executor physically finishes; uncertainty cannot request exit75.
+            app.state.review_worker.finish_physical_close()
     # Context exit above owns the physical child drain before capacity can be
     # recreated by the existing role supervisor. Failures never request restart.
     return 75 if renewed else 0

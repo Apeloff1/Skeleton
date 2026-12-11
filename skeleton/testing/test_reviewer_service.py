@@ -124,12 +124,12 @@ async def test_cancellation_retains_slot_until_physical_worker_returns():
     with pytest.raises(ReviewerServiceUnavailable, match='capacity'):
         await worker.review(evidence(),deadline=time.monotonic()+5)
     assert calls==[1] and worker._active is not None
-    assert worker.cancellation_retirement() == 'draining'
+    assert await worker.cancellation_retirement() == 'draining'
     evaluator.model=SimpleNamespace(_session=SimpleNamespace(_closed=False), _process=SimpleNamespace(poll=lambda:None))
     release.set()
     while worker._active is not None:
         await asyncio.sleep(.005)
-    assert worker.cancellation_retirement() == 'healthy'
+    assert await worker.cancellation_retirement() == 'healthy'
     assert await worker.review(evidence(),deadline=time.monotonic()+5)==(True,"policy_allow")
     assert calls==[1,1]
     await worker.close()
@@ -277,6 +277,17 @@ def test_cpu_native_profile_pins_every_ambient_accelerator_and_thread_knob(monke
         _cpu_native_environment(True)
 
 
+def _monitor_fixture(check=lambda: None):
+    # Synthetic scheduling interface, not a native/model identity proof.
+    async def retirement():
+        return 'none'
+    async def identity(**_):
+        check()
+        return True
+    return SimpleNamespace(_closed=False, _stopping=False,
+                           cancellation_retirement=retirement, assert_identity=identity)
+
+
 @pytest.mark.asyncio
 async def test_finite_native_lease_stops_admission_before_reserved_renewal_exit():
     from skeleton.ai.runtime.inference.reviewer_service import _serve_until_renewal
@@ -285,7 +296,7 @@ async def test_finite_native_lease_stops_admission_before_reserved_renewal_exit(
         async def serve(self):
             while not self.should_exit:
                 await asyncio.sleep(.001)
-    worker = SimpleNamespace(_closed=False, cancellation_retirement=lambda: 'none', evaluator=SimpleNamespace(assert_identity=lambda: None))
+    worker = _monitor_fixture()
     server = Server()
     assert await _serve_until_renewal(server, worker, session_deadline=time.monotonic()+35) is True
     assert server.should_exit is True and worker._closed is True
@@ -298,7 +309,7 @@ async def test_operator_stop_does_not_request_automatic_native_renewal():
         should_exit = False
         async def serve(self):
             self.should_exit = True
-    worker = SimpleNamespace(_closed=False, cancellation_retirement=lambda: 'none', evaluator=SimpleNamespace(assert_identity=lambda: None))
+    worker = _monitor_fixture()
     assert await _serve_until_renewal(Server(), worker, session_deadline=time.monotonic()+600) is False
     assert worker._closed is False
 
@@ -312,7 +323,7 @@ async def test_http_startup_failure_never_becomes_a_successful_operator_stop():
         async def serve(self):
             self.should_exit = True
     with pytest.raises(ReviewerServiceUnavailable, match='failed to start'):
-        await _serve_until_renewal(Server(), SimpleNamespace(_closed=False, cancellation_retirement=lambda: 'none', evaluator=SimpleNamespace(assert_identity=lambda: None)), session_deadline=time.monotonic()+600)
+        await _serve_until_renewal(Server(), _monitor_fixture(), session_deadline=time.monotonic()+600)
 
 
 @pytest.mark.asyncio
@@ -417,7 +428,8 @@ async def test_operator_selected_actual_model_service_mtls_semantics_and_custody
         Path(output).write_text(json.dumps(receipt, indent=2)+'\n')
 
 
-def test_only_completed_worker_and_os_observed_child_exit_confirm_retirement():
+@pytest.mark.asyncio
+async def test_only_completed_worker_and_os_observed_child_exit_confirm_retirement():
     from concurrent.futures import Future
     _, evaluator, *_ = composition()
     worker = BoundedReviewWorker(evaluator)
@@ -426,14 +438,15 @@ def test_only_completed_worker_and_os_observed_child_exit_confirm_retirement():
     worker._retirement_deadline = time.monotonic()+1
     worker._closed = True
     evaluator.model = SimpleNamespace(_session=SimpleNamespace(_closed=True), _process=SimpleNamespace(poll=lambda:0))
-    assert worker.cancellation_retirement() == 'draining'
+    assert await worker.cancellation_retirement() == 'draining'
     completed.set_exception(RuntimeError('intentional cancelled native transport'))
-    assert worker.cancellation_retirement() == 'retired'
+    assert await worker.cancellation_retirement() == 'retired'
     assert worker._closed is True
     worker._executor.shutdown(wait=False)
 
 
-def test_uncertain_physical_drain_or_unexplained_identity_failure_cannot_restart():
+@pytest.mark.asyncio
+async def test_uncertain_physical_drain_or_unexplained_identity_failure_cannot_restart():
     from concurrent.futures import Future
     _, evaluator, *_ = composition()
     worker = BoundedReviewWorker(evaluator)
@@ -442,12 +455,12 @@ def test_uncertain_physical_drain_or_unexplained_identity_failure_cannot_restart
     worker._retirement_deadline = time.monotonic()-1
     worker._closed = True
     with pytest.raises(ReviewerServiceUnavailable, match='uncertain'):
-        worker.cancellation_retirement()
+        await worker.cancellation_retirement()
     pending.set_result(None)
     evaluator.model = SimpleNamespace(_session=SimpleNamespace(_closed=False), _process=SimpleNamespace(poll=lambda:None))
     evaluator.assert_identity = lambda: (_ for _ in ()).throw(RuntimeError('source drift fixture'))
     with pytest.raises(ReviewerServiceUnavailable, match='uncertain'):
-        worker.cancellation_retirement()
+        await worker.cancellation_retirement()
     assert worker._closed is True
     worker._executor.shutdown(wait=False)
 
@@ -463,7 +476,7 @@ async def test_unexplained_native_failure_is_terminal_instead_of_reserved_renewa
                 await asyncio.sleep(.001)
     def broken():
         raise RuntimeError('native drift fixture')
-    worker = SimpleNamespace(_closed=False, cancellation_retirement=lambda:'none', evaluator=SimpleNamespace(assert_identity=broken))
+    worker = _monitor_fixture(broken)
     with pytest.raises(ReviewerServiceUnavailable, match='physical drain'):
         await _serve_until_renewal(Server(), worker, session_deadline=time.monotonic()+600)
     assert worker._closed is True
@@ -504,3 +517,97 @@ def test_native_evidence_escapes_control_delimiters_without_changing_decoded_jso
     original = policy.digest
     monkeypatch.setattr(reviewer_service, '_PROJECTION_POLICY', b'changed-projection-fixture')
     assert policy.digest != original
+
+
+class _RecordingFixtureKey(Ed25519PrivateKey):
+    """A fresh test-only signer records calls; never a deployment key."""
+    def __init__(self):
+        self.inner = Ed25519PrivateKey.generate()
+        self.calls = []
+    def sign(self, data):
+        self.calls.append(data)
+        return self.inner.sign(data)
+    def public_key(self):
+        return self.inner.public_key()
+    def private_bytes(self, *args, **kwargs):
+        return self.inner.private_bytes(*args, **kwargs)
+    def private_bytes_raw(self):
+        return self.inner.private_bytes_raw()
+    def __copy__(self):
+        return self
+    def __deepcopy__(self, memo):
+        return self
+
+
+async def _recording_fixture():
+    policy, evaluator, _, unused, _ = composition()
+    await unused.state.review_worker.close()
+    signer = _RecordingFixtureKey()
+    app = create_reviewer_app(policy=policy, signing_key=signer, evaluator=evaluator)
+    async def transport(scope, receive, send):
+        scope['reviewer_tls_peer_sha256'] = '1' * 64
+        await app(scope, receive, send)
+    return policy, evaluator, signer, app, transport
+
+
+def _custody_fixture(policy, *, nonce='1' * 48, issued=None, **changed):
+    from skeleton.context.review_envelope import CHALLENGE_SCHEMA, canonical_custody_challenge
+    info = policy.to_dict()
+    instant = int(time.time()) if issued is None else issued
+    return canonical_custody_challenge(dict(schema=CHALLENGE_SCHEMA, nonce=nonce,
+        authority_id=info['authority_id'], deployment_domain=info['deployment_domain'],
+        tenant_id='tenant', actor_id='actor', context_id='context', epoch=2,
+        model_digest=info['proposer_model_digest'], runtime_digest=info['proposer_runtime_digest'],
+        tokenizer_digest=info['proposer_tokenizer_digest'], issued_at=instant, expires_at=instant + 30,
+        review_policy_sha256=policy.digest) | changed)
+
+
+@pytest.mark.asyncio
+async def test_fresh_attestation_replay_and_changed_artifacts_do_not_borrow_identity():
+    policy, evaluator, signer, app, transport = await _recording_fixture()
+    calls = []
+    evaluator.assert_identity = lambda: calls.append('fresh-full-hash-fixture')
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=transport), base_url='https://local-reviewer') as client:
+        payload = _custody_fixture(policy)
+        result = await client.post('/v2/attest', content=payload)
+        assert result.status_code == 200
+        signer.public_key().verify(result.content, payload)
+        assert calls == ['fresh-full-hash-fixture'] and signer.calls == [payload]
+        assert (await client.post('/v2/attest', content=payload)).status_code == 409
+        changed = _custody_fixture(policy, nonce='2' * 48, model_digest='0' * 64)
+        assert (await client.post('/v2/attest', content=changed)).status_code == 403
+        assert calls == ['fresh-full-hash-fixture'] and signer.calls == [payload]
+        fresh = _custody_fixture(policy, nonce='3' * 48)
+        assert (await client.post('/v2/attest', content=fresh)).status_code == 200
+        assert len(calls) == len(signer.calls) == 2
+    await app.state.review_worker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['attest', 'review'])
+async def test_expiry_during_final_full_hash_produces_no_signature(monkeypatch, kind):
+    clock = [1000.0]
+    monkeypatch.setattr('skeleton.context.review_envelope.time.time', lambda: clock[0])
+    policy, evaluator, signer, app, transport = await _recording_fixture()
+    evaluator.assert_identity = lambda: clock.__setitem__(0, 1031.0)
+    raw = _custody_fixture(policy) if kind == 'attest' else evidence('postflight').canonical_bytes
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=transport), base_url='https://local-reviewer') as client:
+        result = await client.post('/v2/' + kind, content=raw)
+        assert result.status_code in (400, 403)
+        assert signer.calls == [], 'a pre-hash freshness check cannot authorize a later signature'
+        assert 'signature' not in result.json()
+    await app.state.review_worker.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_fresh_identity_never_emits_health_ready_or_signature():
+    policy, evaluator, signer, app, transport = await _recording_fixture()
+    def broken():
+        raise RuntimeError('synthetic changed artifact identity')
+    evaluator.assert_identity = broken
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=transport), base_url='https://local-reviewer') as client:
+        health = await client.get('/health')
+        assert health.status_code == 503 and 'ready' not in health.json()
+        attest = await client.post('/v2/attest', content=_custody_fixture(policy))
+        assert attest.status_code == 403 and signer.calls == []
+    await app.state.review_worker.close()

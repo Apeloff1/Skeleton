@@ -19,6 +19,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 _ATTEST_TIMEOUT_SECONDS = 2.0
+_BOUND_ATTEST_TIMEOUT_SECONDS = 10.0
 _DOMAIN = "skeleton.guard.reviewer-custody.v1"
 
 
@@ -89,7 +90,7 @@ class ReviewerCustodyVerifier:
     async def verify(
         self, *, tenant_id: str, actor_id: str, context_id: str, epoch: int,
         model_digest: str, runtime_digest: str, tokenizer_digest: str,
-    ) -> None:
+    ) -> int | None:
         if type(epoch) is not int or epoch < 2 or epoch % 2:
             raise ReviewerCustodyError("reviewer epoch invalid")
         for scope in (tenant_id, actor_id, context_id):
@@ -130,7 +131,9 @@ class ReviewerCustodyVerifier:
         if len(payload) > 4096:
             raise ReviewerCustodyError("reviewer challenge exceeds bound")
         try:
-            async with asyncio.timeout(_ATTEST_TIMEOUT_SECONDS):
+            timeout = (_BOUND_ATTEST_TIMEOUT_SECONDS
+                       if self._anchor.review_policy_sha256 is not None else _ATTEST_TIMEOUT_SECONDS)
+            async with asyncio.timeout(timeout):
                 signature = await self._reviewer.attest_challenge(payload)
         except Exception:
             raise ReviewerCustodyError("reviewer attestation unavailable") from None
@@ -140,6 +143,14 @@ class ReviewerCustodyVerifier:
             self._public_key.verify(signature, payload)
         except (InvalidSignature, ValueError, TypeError):
             raise ReviewerCustodyError("reviewer signature not trusted") from None
+        if self._anchor.review_policy_sha256 is not None:
+            # A valid signature cannot extend the original challenge lifetime.
+            try:
+                observed = validate_custody_challenge(payload)
+            except ValueError:
+                raise ReviewerCustodyError("bound reviewer challenge expired or invalid") from None
+            return observed["expires_at"]
+        return None
 
 
 __all__ = [
