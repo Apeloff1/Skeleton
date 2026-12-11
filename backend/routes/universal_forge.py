@@ -290,7 +290,16 @@ def save_gamefiles(req: MountReq):
 
 @router.get("/extract/{build_id}")
 def extract(build_id: str, into_library: bool = True):
-    return cf.extract_from_build(build_id, into_library)
+    try:
+        return cf.extract_from_build(build_id, into_library)
+    except HTTPException:
+        raise
+    except Exception:
+        # A failed read or partial library write has no successful count.
+        # Keep private storage details out of the consumer response.
+        raise HTTPException(
+            503, "Asset extraction could not be confirmed. Refresh the library before retrying."
+        ) from None
 
 
 @router.post("/compose")
