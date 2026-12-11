@@ -15,6 +15,25 @@ function smallLock(name, versions) {
     name + '@fixture' + i + ':\n  version "' + v + '"\n').join('\n');
 }
 
+function reviewedMinimatch(installationRoot = root) {
+  // Yarn legitimately hoists the unaffected legacy 3.x API. Exercise the
+  // patched 11.x copy used by Expo's real fingerprint consumer instead.
+  const expo = require.resolve('expo/package.json', { paths: [installationRoot] });
+  const consumer = require.resolve('@expo/fingerprint/package.json', { paths: [path.dirname(expo)] });
+  const search = { paths: [path.dirname(consumer)] };
+  const metadata = require.resolve('minimatch/package.json', search);
+  assert.equal(JSON.parse(fs.readFileSync(metadata, 'utf8')).version, '11.0.8',
+    'Expo fingerprint must resolve the reviewed minimatch 11.0.8');
+  const entry = require.resolve('minimatch', search);
+  const relative = path.relative(path.dirname(metadata), entry);
+  assert.ok(relative && !path.isAbsolute(relative) && !relative.startsWith('..'),
+    'minimatch implementation must belong to the reviewed consumer package');
+  const implementation = require(entry);
+  assert.equal(typeof implementation.escape, 'function');
+  assert.equal(typeof implementation.Minimatch, 'function');
+  return { implementation, entry, consumer, metadata };
+}
+
 test('December advisory policy rejects every affected major and mixed vulnerable copy', () => {
   for (const [name, bad, fixed] of [
     ['ws', ['5.2.7', '6.2.6', '7.5.13', '8.22.1'], ['5.2.8', '6.2.7', '7.5.14', '8.23.0']],
@@ -48,8 +67,10 @@ test('frozen pins cover all ws majors and minimatch copies; unused tar is absent
   }
 });
 
-test('minimatch escapes literal negation, comments, braces and backslashes without widening', () => {
-  const { minimatch, escape } = require('minimatch');
+test('minimatch escapes literal negation, comments, braces and backslashes without widening', t => {
+  const selected = reviewedMinimatch();
+  t.diagnostic('reviewed minimatch consumer: ' + selected.consumer + '; implementation: ' + selected.entry);
+  const { minimatch, escape } = selected.implementation;
   for (const options of [{}, { windowsPathsNoEscape: true }, { magicalBraces: true },
     { windowsPathsNoEscape: true, magicalBraces: true }]) {
     for (const literal of ['!secret.txt', '#notes.md', '[a]*?.txt']) {
@@ -71,12 +92,13 @@ test('minimatch escapes literal negation, comments, braces and backslashes witho
 });
 
 test('large wildcard patterns compile in a bounded child without quadratic blocking', () => {
+  const selected = reviewedMinimatch();
   const result = spawnSync(process.execPath, ['-e', [
-    "const {Minimatch}=require('minimatch');",
+    'const {Minimatch}=require(process.argv[1]);',
     "const pattern=Array(24000).fill('*').join('/');",
     'const matcher=new Minimatch(pattern);',
     "if(!matcher.match(Array(24000).fill('a').join('/'))) process.exit(2);",
-  ].join('\n')], { cwd: root, encoding: 'utf8', timeout: 5000, maxBuffer: 16384 });
+  ].join('\n'), selected.entry], { cwd: root, encoding: 'utf8', timeout: 5000, maxBuffer: 16384 });
   assert.equal(result.error, undefined, 'wildcard compile exceeded bounded child budget');
   assert.equal(result.status, 0, result.stderr);
 });
