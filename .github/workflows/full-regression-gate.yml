@@ -88,6 +88,7 @@ jobs:
             requirements-dev.txt
             requirements.txt
             pyproject.toml
+            setup.cfg
             backend/requirements.txt
       - name: Install dependencies from the repository requirements files
         run: |
@@ -95,6 +96,8 @@ jobs:
           python -m pip install --disable-pip-version-check --upgrade pip
           python -m pip install --disable-pip-version-check -r requirements-dev.txt
           python -m pip install --disable-pip-version-check -r backend/requirements.txt
+          # The full suite collects training modules backed by this optional extra.
+          python -m pip install --disable-pip-version-check ".[jeeves-production-training]"
           python -m pip install --disable-pip-version-check "ruff==0.17.2" "pytest>=8,<9" "pytest-asyncio>=0.24,<2"
       - name: Ruff on skeleton, tests, and backend
         run: python -m ruff check skeleton tests backend
