@@ -59,3 +59,44 @@ def test_replay_journal_durable(tmp_path):
     assert j2.replay({"n": 0}, lambda s, e: {"n": s["n"] + e["d"]}) == {"n": 6}
     assert [e["d"] for e in j2.ai_context()] == [2, 3]
     assert SqliteReplayJournal(conn, "other").frames() == []
+
+
+def test_stale_handles_cannot_replace_newer_rows(tmp_path):
+    from skeleton.kernel.checkpoint import CheckpointSequenceError
+
+    a = open_game_save_db(str(tmp_path / "two.db"))
+    b = open_game_save_db(str(tmp_path / "two.db"))
+    try:
+        first = GameSavePlane(store=SqliteCheckpointStore(a))
+        stale = GameSavePlane(store=SqliteCheckpointStore(b))
+        first.save("slot", 3, {"n": {"value": 3}})
+        with pytest.raises(CheckpointSequenceError):
+            stale.save("slot", 2, {"n": {"value": 2}})
+        assert stale.restore("slot")[0]["n"]["value"] == 3
+        one, two = SqliteReplayJournal(a, "run"), SqliteReplayJournal(b, "run")
+        one.append(1, {"score": 1})
+        with pytest.raises(ReplayConflictError):
+            two.append(1, {"score": 2})
+        assert two.append(1, {"score": 1}) == one.append(1, {"score": 1})
+    finally:
+        a.close()
+        b.close()
+
+
+def test_failed_checkpoint_sql_rolls_back_retention_and_sequence():
+    import sqlite3
+
+    conn = open_game_save_db(":memory:")
+    try:
+        plane = GameSavePlane(store=SqliteCheckpointStore(conn, retain=1))
+        plane.save("slot", 1, {"n": {"value": 1}})
+        conn.execute("CREATE TRIGGER reject BEFORE INSERT ON gf_save_checkpoints "
+                     "BEGIN SELECT RAISE(ABORT, 'full'); END")
+        with pytest.raises(sqlite3.IntegrityError):
+            plane.save("slot", 2, {"n": {"value": 2}})
+        assert plane.backups("slot") == (1,)
+        assert plane.restore("slot")[0] == {"n": {"value": 1}}
+        conn.execute("DROP TRIGGER reject")
+        assert plane.save("slot", 2, {"n": {"value": 2}}).sequence == 2
+    finally:
+        conn.close()

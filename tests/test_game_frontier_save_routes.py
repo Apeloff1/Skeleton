@@ -60,3 +60,45 @@ def test_replay_routes(client):
     out = client.get(f"{BASE}/replays/run", params={"after": 0, "upto": 2}).json()
     assert [f["frame"] for f in out["frames"]] == [1, 2]
     assert client.post(f"{BASE}/replays/run", json={"extra": 1}).status_code == 422
+
+
+def test_viewer_reads_only_owned_progress_and_cannot_change_scope(client):
+    body = {"sequence": 7, "sections": {"weather": {"wind": 4}}}
+    saved = client.post(f"{BASE}/saves/main", json=body).json()
+    assert client.post(f"{BASE}/replays/run", json={"frames": [{"frame": 0, "event": {}}]}).status_code == 200
+    client.user["u"] = VIEWER
+    assert client.get(f"{BASE}/saves/main").json()["seal"] == saved["seal"]
+    assert len(client.get(f"{BASE}/replays/run").json()["frames"]) == 1
+    client.user["u"] = {**VIEWER, "email": "different@example.invalid"}
+    assert client.get(f"{BASE}/saves/main").status_code == 409
+    assert client.get(f"{BASE}/replays/run").json()["frames"] == []
+    client.user["u"] = {**EDITOR, "dev_mode": True}
+    assert client.get(f"{BASE}/saves/main").status_code == 401
+    assert client.post(f"{BASE}/saves/main", json=body).status_code == 401
+
+
+def test_closed_payloads_and_invalid_windows_never_commit(client):
+    body = {"sequence": 0, "sections": {"quest": {}}}
+    for bad in ({**body, "owner_id": "somebody"}, {**body, "sequence": True},
+                {**body, "receipts": [{"chunk_id": "id", "owner_id": "other"}]}):
+        assert client.post(f"{BASE}/saves/main", json=bad).status_code == 422
+    huge = {**body, "sections": {"quest": {"name": "x" * 1048576}}}
+    assert client.post(f"{BASE}/saves/main", json=huge).status_code == 413
+    assert client.post(f"{BASE}/saves/main", json=body).status_code == 200
+    for bad in ({"after": -2}, {"after": 4, "upto": 2}, {"context_upto": -2}, {"limit": 513}):
+        assert client.get(f"{BASE}/replays/run", params=bad).status_code == 422
+    assert client.get(f"{BASE}/saves/main", params={"sequence": -1}).status_code == 422
+
+
+def test_sparse_replay_cursor_and_context_bound(client):
+    frames = [{"frame": 2 * i, "event": {"score": i}} for i in range(72)]
+    path = f"{BASE}/replays/run"
+    write = client.post(path, json={"frames": frames}).json()
+    first = client.get(path, params={"limit": 3, "upto": 10}).json()
+    assert first["frames"] == frames[:3] and first["next_after"] == 4
+    second = client.get(path, params={"limit": 3, "after": first["next_after"], "upto": 10}).json()
+    assert second["frames"] == frames[3:6] and second["next_after"] is None
+    assert second["ai_context"][-1] == frames[5]["event"]
+    full = client.get(path).json()
+    assert full["head_digest"] == write["head_digest"]
+    assert full["ai_context"] == [f["event"] for f in frames[-64:]]
