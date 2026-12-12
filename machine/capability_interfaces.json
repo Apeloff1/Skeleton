@@ -4118,6 +4118,24 @@
       "authority": "derived game-local records contain no consent, credentials, execution grants, model policy or proof flags; no new app store, provider or promotion authority"
     }
   },
+  "frontier_game_saves_2026_12_12": {
+    "status": "implementation-candidate",
+    "canonical_owner": "backend/core/game_frontier_authoring.py",
+    "http_owner": "backend/routes/game_frontier_authoring.py",
+    "gameplay_owner": "skeleton/kernel/game_save_plane.py",
+    "persistence_owner": "skeleton/persistence/game_save_sqlite.py",
+    "interface": "Authenticated GET and POST under /api/game-frontier-authoring/projects/{project_id}/saves/{slot} and /replays/{stream}. Reads page existing receipts or frames. Writes validate closed payloads, increasing checkpoint sequences and replay identity.",
+    "authority": "The existing project source check and role gate precede access. Viewers read, editors write. Partition records by tenant, actor, project and slot or stream. A checkpoint or replay cannot grant project access or commit source revisions.",
+    "storage": "Use the existing GF-B SQLite adapter in the backend data directory. SKELETON_GAME_SAVE_DB is a server-side path override. Keep checkpoint and replay state separate from editor revisions, memory and model authority.",
+    "limits": "Bound submitted sections, receipts, frames and page sizes. Reject conflicting retries, corrupt state and invalid ranges. No inference, additional provider, automatic job submission or new service.",
+    "recovery": "Commit durably before acknowledging writes. Roll back failed transactions, verify stored content on read, and preserve prior SQLite records on restart or application rollback.",
+    "acceptance": [
+      "authenticated save and paged restore",
+      "replay conflict and range checks",
+      "closed body, role and cross-project denial",
+      "restart, integrity and failed-write recovery"
+    ]
+  },
   "frontier_authoring_retry_2026_11_27": {
     "status": "implementation-candidate",
     "canonical_owner": "backend/core/game_frontier_authoring.py",
