@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 # An updated PR may supersede only its own prior checks. Main SHA runs keep
-# independent immutable evidence: cancelling one must never erase a main
-# verification required for provenance and rollback.
+# independent evidence, preserving one canonical result for every main head SHA.
+# Secret/malware/provenance checks remain mandatory for their applicable events.
 concurrency:
   group: merge-readiness-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -97,7 +97,7 @@ jobs:
       - name: Install canonical domain-test runtime
         run: >-
           python -m pip install --disable-pip-version-check
-          "PyYAML>=6,<7" "pytest>=8,<9" "pytest-asyncio>=0.24,<2" "httpx>=0.28.1,<1" "motor==3.7.1" "pymongo==4.19.0" "fastapi>=0.142.2,<1" "uvicorn[standard]>=0.54.0"
+          "PyYAML>=6,<7" "pytest>=8,<9" "pytest-asyncio>=0.24,<2" "httpx>=0.28.1,<1" "motor==3.7.1" "pymongo==4.20.2" "fastapi>=0.142.2,<1" "uvicorn[standard]>=0.54.0"
           "pydantic>=2.14.1,<3" "pydantic-settings>=2.15.0,<3" "cryptography>=50.0.2" "numpy>=2,<3" "Pillow>=13.0.0,<14" "regex>=2026.9.29,<2027"
       - name: Execute exact partition of canonical domain suite
         env:
@@ -123,7 +123,7 @@ jobs:
       - name: Install focused unit-test runtime
         run: >-
           python -m pip install --disable-pip-version-check
-          "PyYAML>=6,<7" "pytest>=8,<9" "pytest-asyncio>=0.24,<2" "httpx>=0.28.1,<1" "motor==3.7.1" "pymongo==4.19.0" "fastapi>=0.142.2,<1" "uvicorn[standard]>=0.54.0"
+          "PyYAML>=6,<7" "pytest>=8,<9" "pytest-asyncio>=0.24,<2" "httpx>=0.28.1,<1" "motor==3.7.1" "pymongo==4.20.2" "fastapi>=0.142.2,<1" "uvicorn[standard]>=0.54.0"
           "pydantic>=2.14.1,<3" "pydantic-settings>=2.15.0,<3" "cryptography>=50.0.2" "numpy>=2,<3" "Pillow>=13.0.0,<14" "regex>=2026.9.29,<2027"
       - name: Compile canonical Python package
         run: python -m compileall -q skeleton
@@ -163,7 +163,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -211,7 +211,7 @@ jobs:
         with:
           python-version: "${{ env.PYTHON_VERSION }}"
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "${{ env.NODE_VERSION }}"
           cache: yarn
@@ -221,7 +221,7 @@ jobs:
           python -m pip install --disable-pip-version-check
           "ruff==0.17.2" "pytest>=8,<9" "pytest-asyncio>=0.24,<2" "fastapi==0.161.1"
           "httpx>=0.28.1,<1" "pydantic-settings>=2.15.0,<3" "pymongo>=4,<5" "motor>=3,<4"
-          "bcrypt>=5.0.0,<6" "PyJWT>=2,<3" "email-validator>=2,<3" "python-dotenv>=1,<2" "cryptography>=50.0.2" "requests==2.32.5"
+          "bcrypt>=5.0.0,<6" "PyJWT>=2,<3" "email-validator>=2,<3" "python-dotenv>=1,<2" "cryptography>=50.0.2" "requests==2.34.2"
       # Required source qualifications are in the protected aggregate rather
       # than subscribing as two extra automatic workflows. Any source test
       # failure blocks Lint Type Security and therefore Merge Readiness.
@@ -264,7 +264,8 @@ jobs:
             git cat-file -e "$CANDIDATE_SHA^{commit}"
             git cat-file -e "$BASE_SHA^{commit}"
             # Download the native engine only when creator code changed.
-            if ! git diff --name-only "$BASE_SHA" "$CANDIDATE_SHA" | grep -Eq '^(skeleton/(forge/(archetype_content|playable_tuning|playable_provenance|godot_emit)\.py|ai/game_builder/|testing/test_(multi|native_quest|native_godot|gameforge|galaxy|historical)|context/(pipeline|galaxy_profile)\.py)|frontend/src/skeletonForge/|frontend/scripts/skeleton-forge/|backend/routes/skeleton_gameforge\.py|\.github/workflows/merge-readiness\.yml)'; then
+            git diff --name-only "$BASE_SHA" "$CANDIDATE_SHA" > "$RUNNER_TEMP/creator-changes.txt"
+            if ! grep -Eq '^(skeleton/(forge/(archetype_content|playable_tuning|playable_provenance|godot_emit)\.py|ai/game_builder/|testing/test_(multi|native_quest|native_godot|gameforge|galaxy|historical)|context/(pipeline|galaxy_profile)\.py)|frontend/src/skeletonForge/|frontend/scripts/skeleton-forge/|backend/routes/skeleton_gameforge\.py|\.github/workflows/merge-readiness\.yml)' "$RUNNER_TEMP/creator-changes.txt"; then
               echo "No changed creator contracts; generic quality gates still apply"
               exit 0
             fi
@@ -359,8 +360,8 @@ jobs:
           python-version: "${{ env.PYTHON_VERSION }}"
       - name: Install focused test dependency
         run: >-
-          python -m pip install --disable-pip-version-check
-          "pytest>=8,<9" "pytest-asyncio>=0.24,<2" "httpx>=0.28.1,<1" "motor==3.7.1" "pymongo==4.19.0" "fastapi>=0.142.2,<1" "pydantic>=2.14.1,<3" "pydantic-settings>=2.15.0,<3" "cryptography>=50.0.2"
+          python -m pip install --disable-pip-version-check "PyYAML>=6.0.4,<7"
+          "pytest>=8,<9" "pytest-asyncio>=0.24,<2" "httpx>=0.28.1,<1" "motor==3.7.1" "pymongo==4.20.2" "fastapi>=0.142.2,<1" "pydantic>=2.14.1,<3" "pydantic-settings>=2.15.0,<3" "cryptography>=50.0.2"
       - name: Compile automation package
         run: >-
           python -m compileall -q
@@ -403,6 +404,7 @@ jobs:
           skeleton/testing/test_runner_v2_transaction_report.py
           skeleton/testing/test_runner_v2_engine.py
           tests/test_required_checks_policy.py
+          tests/test_ci_qualification_paths.py
           tests/test_repo_machine.py
           tests/test_repo_machine_advanced.py
           tests/test_repo_machine_growth.py
@@ -676,7 +678,7 @@ jobs:
 
   source_qualification_gate:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.action != 'converted_to_draft' && github.event.action != 'closed')) }}
-    name: Required source qualification
+    name: Consolidated Source Qualification Gate
     needs:
       - source_01
       - source_02
@@ -728,7 +730,6 @@ jobs:
           PY
 
   ci:
-    needs: source_qualification_gate
     # Restored CI/CD gates (#4104): Frontend, Backend Lint/Test/Import Smoke,
     # Skeleton GameForge, Java/Assembly accelerators, Jeeves, Cockpit Smoke and
     # Docker Build. Called here so they run once per head under this
@@ -758,7 +759,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install runtime
         run: >-
           uv venv --python "${{ env.PYTHON_VERSION }}" .advisory &&
@@ -796,7 +797,6 @@ jobs:
           INTEGRATION_RESULT: ${{ needs.integration_smoke.result }}
           QUALITY_RESULT: ${{ needs.quality_security.result }}
           PR_AUTOMATION_RESULT: ${{ needs.pr_automation.result }}
-          SOURCE_RESULT: ${{ needs.source_qualification_gate.result }}
           CI_RESULT: ${{ needs.ci.result }}
           SOURCE_QUALIFICATION_RESULT: ${{ needs.source_qualification_gate.result }}
           SOURCE_EVENT: ${{ github.event_name }}
@@ -811,14 +811,9 @@ jobs:
               "integration_smoke": os.environ["INTEGRATION_RESULT"],
               "quality_security": os.environ["QUALITY_RESULT"],
               "pr_automation": os.environ["PR_AUTOMATION_RESULT"],
-              "source_qualification_gate": os.environ["SOURCE_RESULT"],
+              "source_qualification_gate": os.environ["SOURCE_QUALIFICATION_RESULT"],
               "ci": os.environ["CI_RESULT"],
           }
-          # The source caller is PR-specific; non-PR runs must not claim its evidence.
-          if os.environ["SOURCE_EVENT"] == "pull_request":
-              results["source_qualification_gate"] = os.environ["SOURCE_QUALIFICATION_RESULT"]
-          elif os.environ["SOURCE_QUALIFICATION_RESULT"] != "skipped":
-              raise SystemExit("unexpected non-PR source qualification status")
           failures = {
               name: result
               for name, result in results.items()
@@ -837,7 +832,7 @@ jobs:
               "",
           ]
           if os.environ["SOURCE_EVENT"] != "pull_request":
-              summary.append("PR-only source qualification not run; this run is not PR source evidence.")
+              summary.append("This run qualifies its own revision and cannot substitute for a PR head check.")
           if failures:
               summary.append(
                   "**NOT READY:** "

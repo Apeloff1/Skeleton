@@ -1,0 +1,330 @@
+{
+  "aift_source_identity_qualification": {
+    "branches": [
+      "main"
+    ],
+    "paths": [
+      "machine/ai_file_tree.json",
+      "tests/test_repository_integration.py",
+      ".github/workflows/aift-source-identity-qualification.yml"
+    ]
+  },
+  "draft19_gguf_source_qualification": {
+    "branches": [],
+    "paths": [
+      "skeleton/local_ai/model_loader.py",
+      "backend/core/lazy_registry.py",
+      "skeleton/app/offline_delivery_archive.py",
+      "skeleton/testing/test_app_offline_delivery_archive.py",
+      "skeleton/testing/test_app_offline_archive_schema_parity.py",
+      "skeleton/testing/test_repo_machine_inventory_budget.py",
+      ".machine/repository.toml",
+      "tests/test_repo_machine_budget_20261108.py",
+      "skeleton/testing/test_ai_next_model.py",
+      "skeleton/testing/test_app_offline_mixed_game_library_continuity.py",
+      "skeleton/testing/dialogue_sessions_v1/**",
+      "skeleton/testing/questflows_v1/**",
+      "skeleton/testing/test_local_ai_model_loader_custody.py",
+      "tests/test_local_ai_gguf_custody_v6.py",
+      "tests/test_gguf_artifact_qualification_reconciliation.py",
+      "scripts/check_draft19_ci_paths.py",
+      "tests/test_draft19_ci_paths.py",
+      "machine/draft19_reconciliation.json",
+      "scripts/check_draft19_reconciliation.py",
+      "tests/test_draft19_reconciliation.py",
+      ".github/workflows/draft19-gguf-source-qualification.yml"
+    ]
+  },
+  "dragon_hoarder_qualification": {
+    "branches": [],
+    "paths": [
+      "skeleton/ai/webcrawler/**",
+      "backend/core/dragon_crawler.py",
+      "backend/core/dragon_vault.py",
+      "backend/core/dragon_deep_archive.py",
+      "tests/test_ai_webcrawler_dragon_archive_scale.py",
+      "backend/tests/test_dragon_deep_archive.py",
+      "backend/core/dragon_checkpoint_replica.py",
+      "backend/tests/test_dragon_checkpoint_replica.py",
+      "frontend/scripts/test-dragon-vault-scan.cjs",
+      "backend/tests/test_dragon_vault_boundary.py",
+      "tests/test_ai_webcrawler_dragon_vault.py",
+      "backend/routes/dragon_academy.py",
+      "backend/tests/test_dragon_treasury_boundary.py",
+      "tests/test_ai_webcrawler_dragon_treasury.py",
+      "tests/test_ai_webcrawler_dragon_archive_grant.py",
+      "tests/test_ai_webcrawler_dragon_temporal_expansion.py",
+      "tests/test_ai_webcrawler_dragon_legacy_archive.py",
+      "scripts/benchmark_dragon_revisit.py",
+      "frontend/src/features/Jeeves/**",
+      "frontend/src/product/crawlerClient.ts",
+      "frontend/scripts/test-dragon-hoarder-motion.cjs",
+      "frontend/scripts/test-dragon-treasury-wire.cjs",
+      "scripts/dragon_treasury_wire_fixture.py",
+      ".github/workflows/dragon-hoarder-qualification.yml"
+    ]
+  },
+  "dragon_pilot_source_qualification": {
+    "branches": [],
+    "paths": [
+      "backend/core/dragon_campaign_pilot_qualification.py",
+      "backend/core/dragon_crawler.py",
+      "backend/tests/test_dragon_campaign_pilot_qualification.py",
+      "backend/tests/test_dragon_atlas_bridge.py",
+      "frontend/src/product/crawlerClient.ts",
+      "frontend/src/features/Jeeves/CrawlerResearchAtlasPanel.tsx",
+      ".github/workflows/dragon-pilot-source-qualification.yml",
+      ".github/workflows/malware-gate.yml",
+      ".github/workflows/artifact-policy.yml",
+      "tests/test_dragon_pilot_release_gate_admission.py",
+      "tests/test_dragon_e2e_editor_admission.py",
+      "scripts/qualify_e2e_dragon_editor.py",
+      "tests/e2e/app-foundation/dragon-crawler-pilot.spec.mjs",
+      "frontend/src/features/Jeeves/dragonResearchDecisionEngine.ts",
+      "frontend/src/features/Jeeves/DragonResearchDecisionCockpit.tsx",
+      "frontend/scripts/test-dragon-advanced-decision.mjs"
+    ]
+  },
+  "engine_transport_source_qualification": {
+    "branches": [],
+    "paths": [
+      "backend/core/engine_client.py",
+      "backend/tests/test_engine_client.py",
+      "backend/tests/test_engine_transport_origin_custody.py",
+      ".github/workflows/engine-transport-source-qualification.yml",
+      "backend/routes/forge_gateway.py",
+      "backend/tests/test_forge_gateway.py"
+    ]
+  },
+  "foundation_cache_realtime_qualification": {
+    "branches": [
+      "main"
+    ],
+    "paths": [
+      ".github/workflows/foundation-cache-realtime-qualification.yml",
+      "frontend/src/foundation/**",
+      "frontend/scripts/app-foundation/**"
+    ]
+  },
+  "game_frontier_native_smoke": {
+    "branches": [
+      "main"
+    ],
+    "paths": [
+      "scripts/build_game_frontier_smoke.py",
+      "scripts/build_game_frontier_quest_smoke_approvals.py",
+      "scripts/run_game_frontier_quest_tools.py",
+      "scripts/run_game_frontier_godot_dispatch.py",
+      "scripts/run_game_frontier_endurance.py",
+      "scripts/verify_game_frontier_instruments.py",
+      "scripts/verify_game_frontier_dash.py",
+      "scripts/qualify_game_frontier_godot.py",
+      "scripts/run_game_frontier_capture.py",
+      "scripts/validate_game_frontier_native_smoke.py",
+      "skeleton/forge/game_frontier_godot.py",
+      "skeleton/jeeves/game_frontier*.py",
+      "scripts/build_original_expedition.py",
+      "scripts/build_original_campaign.py",
+      "tests/test_original_expedition_cli.py",
+      "skeleton/game/production_native_quality.py",
+      ".github/workflows/game-frontier-native-smoke.yml"
+    ]
+  },
+  "game_frontier_recovered_source_qualification": {
+    "branches": [],
+    "paths": [
+      "skeleton/jeeves/game_frontier*.py",
+      "skeleton/ai/agents/jeeves/game_frontier*.py",
+      "skeleton/forge/game_frontier*.py",
+      "skeleton/ai/forge/game_frontier*.py",
+      "tests/test_game_frontier*.py",
+      "scripts/*game_frontier*.py",
+      ".github/workflows/game-frontier-recovered-source-qualification.yml"
+    ]
+  },
+  "game_frontier_validation": {
+    "branches": [
+      "main",
+      "feat/game-production-seven-quality-gates-20261020"
+    ],
+    "paths": [
+      "skeleton/jeeves/game_frontier*.py",
+      "skeleton/forge/game_frontier_godot.py",
+      "skeleton/forge/game_frontier_studio.py",
+      "skeleton/forge/game_frontier_rpg_events.py",
+      "tests/test_game_frontier*.py",
+      "scripts/run_game_frontier_capture.py",
+      "scripts/qualify_game_frontier_godot.py",
+      "scripts/build_game_frontier_smoke.py",
+      "scripts/validate_game_frontier_native_smoke.py",
+      "skeleton/game/production_*.py",
+      "skeleton/jeeves/game_production_quality_tools.py",
+      "skeleton/jeeves/game_complete_studio_quality_tools.py",
+      "skeleton/jeeves/game_advanced_studio_quality_tools.py",
+      "skeleton/jeeves/game_expanded_studio_quality_tools.py",
+      "skeleton/jeeves/game_studio_tools.py",
+      "skeleton/jeeves/game_frontier_studio_authoring_tools.py",
+      "skeleton/forge/game_frontier_studio*.py",
+      "skeleton/testing/test_game_production_*.py",
+      "skeleton/testing/test_game_frontier_studio_authoring.py",
+      "skeleton/testing/test_game_frontier_studio_second_fifty.py",
+      "skeleton/testing/test_game_frontier_studio_authoring_next50.py",
+      "skeleton/testing/test_game_frontier_studio_authoring_hundred.py",
+      "skeleton/testing/test_game_frontier_studio_authoring_500.py",
+      "skeleton/testing/test_game_frontier_studio_production_5000.py",
+      "skeleton/testing/test_game_frontier_studio_production_50000.py",
+      "skeleton/testing/test_game_frontier_studio_production_500000.py",
+      "skeleton/testing/test_game_frontier_studio_production_5000000.py",
+      "skeleton/testing/test_game_frontier_studio_production_50000000.py",
+      "skeleton/testing/test_game_frontier_studio_production_500000000.py",
+      "skeleton/testing/test_game_frontier_studio_production_5000000000.py",
+      "skeleton/testing/test_game_frontier_studio_production_50000000000.py",
+      "skeleton/testing/test_game_frontier_studio_route_assurance.py",
+      "skeleton/testing/test_game_frontier_studio_production_500000000000.py",
+      "skeleton/testing/test_game_frontier_studio_production_5000000000000.py",
+      "skeleton/forge/game_frontier_studio_epoch_*.py",
+      "skeleton/forge/game_frontier_studio_continuity_*.py",
+      "scripts/export_game_studio_epoch_handbooks.py",
+      "scripts/export_game_studio_continuity_handbooks.py",
+      "skeleton/forge/game_frontier_studio_chronicle_*.py",
+      "skeleton/forge/game_frontier_studio_route_assurance.py",
+      "scripts/export_game_studio_chronicle_handbooks.py",
+      ".github/workflows/game-frontier-validation.yml",
+      "backend/core/game_frontier_authoring.py",
+      "backend/routes/game_frontier_authoring.py",
+      "skeleton/persistence/game_save_sqlite.py",
+      "skeleton/kernel/game_save_plane.py"
+    ]
+  },
+  "gameforge_creator_quest_convergence": {
+    "branches": [],
+    "paths": [
+      "frontend/src/skeletonForge/**",
+      "frontend/scripts/skeleton-forge/**",
+      "frontend/app/galaxy.tsx",
+      "frontend/app/skeleton-forge.tsx",
+      "frontend/src/features/GalaxyStudioFactory/draftCustody.ts",
+      "frontend/src/features/GalaxyStudioFactory/galaxyDraftCodec.ts",
+      "frontend/src/features/GalaxyStudioFactory/genreRegistry.ts",
+      "frontend/src/features/GalaxyStudioFactory/GalaxyStudioFactoryModal.tsx",
+      "backend/routes/skeleton_gameforge.py",
+      "skeleton/context/**",
+      "skeleton/ai/game_builder/godot_quest_bridge.py",
+      "skeleton/testing/test_creator_quest_convergence.py",
+      "skeleton/testing/test_gameforge_playable_quest_convergence.py",
+      "skeleton/testing/test_gameforge_archetype_playtest.py",
+      "skeleton/forge/playtest.py",
+      "skeleton/forge/archetype_content.py",
+      "skeleton/ai/forge/archetype_content.py",
+      "skeleton/forge/playable_portal.py",
+      "skeleton/testing/test_gameforge_playable_portal.py",
+      "skeleton/testing/test_archetype_playable_e2e.py",
+      "skeleton/testing/test_gameforge_native_archive_custody.py",
+      "scripts/qualify_gameforge_godot_native.py",
+      "skeleton/testing/test_gameforge_source_archive.py",
+      "frontend/src/skeletonForge/sourceArchive.ts",
+      "frontend/src/skeletonForge/shareSourceArchive.ts",
+      ".github/workflows/gameforge-creator-quest-convergence.yml",
+      "skeleton/testing/test_multigenre_playable_slices.py",
+      "skeleton/testing/test_expanded_playable_hud_contract.py",
+      "skeleton/forge/playable_tuning.py",
+      "skeleton/forge/playable_provenance.py",
+      "skeleton/ai/forge/playable_*.py",
+      "skeleton/ai/runtime/context/pipeline.py"
+    ]
+  },
+  "local_admission_ledger_qualification": {
+    "branches": [
+      "main"
+    ],
+    "paths": [
+      ".github/workflows/local-admission-ledger-qualification.yml",
+      "skeleton/admission/**",
+      "skeleton/testing/test_admission_lease.py"
+    ]
+  },
+  "local_first_engine_source_qualification": {
+    "branches": [],
+    "paths": [
+      "backend/core/engine_client.py",
+      "backend/core/engine_text.py",
+      "backend/routes/llm_router.py",
+      "backend/tests/test_engine_origin_admission.py",
+      "backend/tests/test_engine_text_identity_framing.py",
+      "backend/tests/test_llm_router_boot_admission.py",
+      "backend/tests/test_engine_client.py",
+      "backend/tests/test_engine_text.py",
+      "backend/tests/test_llm_router.py",
+      ".github/workflows/local-first-engine-source-qualification.yml"
+    ]
+  },
+  "native_ai_recovery_source_qualification": {
+    "branches": [
+      "main"
+    ],
+    "paths": [
+      ".github/workflows/native-ai-recovery-source-qualification.yml",
+      "skeleton/ai/runtime/operational_ai/durable_jobs/**",
+      "skeleton/ai/runtime/operational_ai/guarded_request/**",
+      "skeleton/testing/test_durable_jobs_guarded_transaction_recovery.py"
+    ]
+  },
+  "quarantine_flight_preflight_regression": {
+    "branches": [],
+    "paths": [
+      "skeleton/ai/runtime/operational_ai/transport/flight/http_sota.py",
+      "skeleton/ai/runtime/operational_ai/transport/flight/event_stream/service_sota.py",
+      "skeleton/ai/runtime/operational_ai/offline_cognition/first_laptop_preflight_sota.py",
+      "skeleton/testing/test_flight_sota_quarantine.py",
+      "skeleton/testing/test_first_laptop_preflight_quarantine.py",
+      "skeleton/ai/runtime/operational_ai/context/knowledge_plane/ingest.py",
+      "skeleton/testing/test_knowledge_quarantine_restoration.py",
+      ".github/workflows/quarantine-flight-preflight-regression.yml"
+    ]
+  },
+  "source_bound_custody_qualification": {
+    "branches": [],
+    "paths": [
+      "scripts/windows/check_payload_zip.py",
+      "scripts/windows/test_payload_zip.py",
+      "scripts/windows/build_installer.ps1",
+      "scripts/windows/test_installer_source_ref_preflight.py",
+      "skeleton/local_ai/model_loader.py",
+      "skeleton/testing/test_local_ai_model_loader_custody.py",
+      "skeleton/inference/flgb_runtime.py",
+      "skeleton/ai/runtime/inference/core/flgb_runtime.py",
+      "skeleton/testing/test_inference_stream_event_type_fencing.py",
+      "skeleton/app/studio_readiness.py",
+      "skeleton/testing/test_app_studio_private_token_custody.py",
+      "skeleton/testing/test_app_compose_loopback_contract.py",
+      "machine/ai_file_tree.json",
+      ".github/workflows/source-bound-custody-qualification.yml"
+    ]
+  },
+  "storage_lazy_flagged_qualification": {
+    "branches": [
+      "main"
+    ],
+    "paths": [
+      ".github/workflows/storage-lazy-flagged-qualification.yml",
+      "backend/core/lazy_registry.py",
+      "backend/tests/test_storage_lazy_registry.py",
+      "backend/core/unbulk.py",
+      "backend/routes/storage.py"
+    ]
+  },
+  "studio_forge_return_qualification": {
+    "branches": [
+      "main"
+    ],
+    "paths": [
+      "frontend/src/skeletonForge/foundation/**",
+      "frontend/src/skeletonForge/components/foundation/**",
+      "frontend/src/skeletonForge/creatorBridge.ts",
+      "frontend/src/skeletonForge/creatorBridgeStorage.ts",
+      "frontend/src/skeletonForge/creatorStorageScope.ts",
+      "frontend/scripts/skeleton-forge/**",
+      ".github/workflows/studio-forge-return-qualification.yml"
+    ]
+  }
+}
