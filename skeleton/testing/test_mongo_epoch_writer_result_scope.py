@@ -2,18 +2,16 @@
 from __future__ import annotations
 
 import unittest
-from contextvars import ContextVar
 
 from skeleton.persistence.mongo_source_epoch import MongoCanonicalSourceEpoch, MongoSourceEpochError
-from skeleton.testing.test_mongo_epoch_revocation import FakeMajorityCollection
+from skeleton.testing.test_mongo_epoch_revocation import majority_database
 
 
 class WriterResultScopeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.collection = FakeMajorityCollection()
-        self.epoch = object.__new__(MongoCanonicalSourceEpoch)
-        self.epoch._collection = self.collection
-        self.epoch._active = ContextVar("scope-test-writer", default=None)
+        database = majority_database()
+        self.collection = database.collection
+        self.epoch = MongoCanonicalSourceEpoch(database)
 
     async def test_admission_rejects_forged_actor_scope(self):
         original = self.collection.find_one_and_update
@@ -35,9 +33,12 @@ class WriterResultScopeTests(unittest.IsolatedAsyncioTestCase):
                 result["tenant_id"] = "other-tenant"
             return result
         self.collection.find_one_and_update = forged
-        with self.assertRaisesRegex(MongoSourceEpochError, "quarantined"):
+        with self.assertRaisesRegex(MongoSourceEpochError, "CAS lost; epoch quarantined"):
             async with self.epoch.writer(tenant_id="tenant", actor_id="owner"):
                 self.epoch.require_actor_writer(tenant_id="tenant", actor_id="owner")
+        self.assertEqual(self.collection.calls, 2)
+        with self.assertRaisesRegex(MongoSourceEpochError, "owner-scoped"):
+            self.epoch.require_actor_writer(tenant_id="tenant", actor_id="owner")
 
     async def test_phase_subclass_cannot_fake_admission(self):
         original = self.collection.find_one_and_update
@@ -51,6 +52,8 @@ class WriterResultScopeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(MongoSourceEpochError, "not owned"):
             async with self.epoch.writer(tenant_id="tenant", actor_id="owner"):
                 self.fail("subclass admitted")
+        self.assertEqual(self.collection.calls, 1)
+        self.assertEqual(self.collection.doc["phase"], "writing")
 
 
     async def test_admission_rejects_executable_document_id_subclass(self):
@@ -89,9 +92,12 @@ class WriterResultScopeTests(unittest.IsolatedAsyncioTestCase):
             return result
 
         self.collection.find_one_and_update = forged
-        with self.assertRaisesRegex(MongoSourceEpochError, "quarantined"):
+        with self.assertRaisesRegex(MongoSourceEpochError, "CAS lost; epoch quarantined"):
             async with self.epoch.writer(tenant_id="tenant", actor_id="owner"):
                 self.epoch.require_actor_writer(tenant_id="tenant", actor_id="owner")
+        self.assertEqual(self.collection.calls, 2)
+        with self.assertRaisesRegex(MongoSourceEpochError, "owner-scoped"):
+            self.epoch.require_actor_writer(tenant_id="tenant", actor_id="owner")
 
 
 if __name__ == "__main__":
