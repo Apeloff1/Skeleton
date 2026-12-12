@@ -328,7 +328,9 @@ export class ThermalGuard {
     this.cache = new DeduplicationCache(100);
     this.activity = new ActivityTracker();
 
-    // Periodic cache purge every 30s
+    // During Expo static rendering hooks read the initial state, but no
+    // mounted application owns a periodic device maintenance loop.
+    if (process.env.EXPO_SERVER) return;
     this._purgeTimer = setInterval(() => {
       this.cache.purge();
       this._recalculate();
