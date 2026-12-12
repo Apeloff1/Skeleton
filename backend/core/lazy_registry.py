@@ -207,6 +207,7 @@ _LOADERS = {
     'core.forge_quality': lambda: importlib.import_module('core.forge_quality'),
     'core.forge_quality_contract': lambda: importlib.import_module('core.forge_quality_contract'),
     'core.forge_registry': lambda: importlib.import_module('core.forge_registry'),
+    'core.forge_source_export': lambda: importlib.import_module('core.forge_source_export'),
     'core.forge_validator': lambda: importlib.import_module('core.forge_validator'),
     'core.frontier_cockpit': lambda: importlib.import_module('core.frontier_cockpit'),
     'core.full_roster': lambda: importlib.import_module('core.full_roster'),
