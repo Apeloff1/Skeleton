@@ -88,3 +88,23 @@ test('operator Godot controls suppress export for a sealed direct call or failed
   assert.doesNotMatch(render(h(Report, { ...props, sealAttached: true })), /operator-godot-download/);
   assert.doesNotMatch(render(h(Report, { ...props, payload: { ...payload, succeeded: false } })), /operator-godot-download/);
 });
+
+test('blueprints report data verification without claiming Godot script checks', () => {
+  const Report = load('src/forgeOperator/components/RunReportPanel.tsx').default;
+  for (const target of ['json', 'yaml']) {
+    const request = { target, playtest: 'off', include_files: true };
+    const path = 'blueprint.' + target;
+    const payload = { succeeded: true, files: { [path]: '{}' }, structured_export: { target, path, bytes: 2, sha256: 'a'.repeat(64) } };
+    const result = render(h(Report, { payload, request }));
+    assert.match(result, /operator-report-data/);
+    assert.match(text(result), /Review the blueprint/);
+    assert.doesNotMatch(result, /operator-report-playtest|GDScript|operator-godot-download/);
+  }
+});
+
+test('successful downloads lead with play instructions and keep every reported limitation visible', () => {
+  const summary = summarise({ status: 'succeeded', result: { ok: true, stubbed: ['Original sprites', 'Audio'] } });
+  const state = { kind: 'done', executionId: 'exec-2', summary, view: {} };
+  const copy = text(render(h(NewGameView, { ...base, state, download: { onExport: noop } })));
+  assert.match(copy, /No engine playtest.*Play on your computer.*project.godot.*F5.*Build details.*exec-2.*Original sprites.*Audio/);
+});

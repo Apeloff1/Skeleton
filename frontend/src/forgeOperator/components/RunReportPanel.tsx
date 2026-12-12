@@ -81,6 +81,7 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
   const blueprint = request?.include_files && payload.succeeded && payload.structured_export?.target === request.target
     ? payload.structured_export : undefined;
   const content = blueprint && payload.files?.[blueprint.path];
+  const dataOnly = request?.target === 'json' || request?.target === 'yaml';
   const sealStage = stages.find((s) => s.name === 'seal');
   const sealOk = sealStage?.state === 'ok' || sealStage?.state === 'retried';
 
@@ -128,7 +129,7 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
             <>
               <Text style={st.cardTitle}>Godot source ZIP · {payload.source_export.file_count} files</Text>
               <Text selectable style={st.muted}>Source manifest SHA-256 {payload.source_export.manifest_sha256}</Text>
-              <Text style={st.detail}>Extract the ZIP, import project.godot into Godot 4 and press F5 to play locally.</Text>
+              <Text style={st.detail}>Extract the ZIP, import project.godot into Godot 4.4 or later and press F5 to play locally.</Text>
               <Button label="Save or share Godot ZIP" onPress={download.onExport}
                 busy={download.exportBusy} disabled={download.exportBusy} testID="operator-godot-download" />
               {download.exportError ? <Banner tone="bad">{download.exportError}</Banner> : null}
@@ -166,22 +167,29 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
         </Card>
       ) : null}
 
-      <Card label="Playtest" testID="operator-report-playtest">
-        <View style={st.head}>
-          <Text style={st.cardTitle}>Playtest</Text>
-          <StatusPill tone={playtestTone(playtest.state)} label={playtest.label} testID="operator-playtest-status" />
-        </View>
-        <Text style={st.detail}>{playtest.detail}</Text>
-        <View style={st.facts}>
-          <Fact k="Mode" v={String(playtest.mode)} />
-          <Fact k="Gating" v={playtest.gating ? 'yes' : 'no'} />
-          <Fact k="Frames" v={playtest.frames == null ? '—' : String(playtest.frames)} />
-          <Fact k="Binary" v={playtest.binarySource ?? '—'} />
-        </View>
-        {playtest.errors.length ? (
-          <Banner tone="bad">{playtest.errors.slice(0, 3).join('\n')}</Banner>
-        ) : null}
-      </Card>
+      {dataOnly ? (
+        <Card label="Blueprint format" testID="operator-report-data">
+          <Text style={st.cardTitle}>{request.target?.toUpperCase()} blueprint</Text>
+          <Text style={st.detail}>This format stores design data. Choose Godot in Compose / Run to build and play a project.</Text>
+        </Card>
+      ) : (
+        <Card label="Playtest" testID="operator-report-playtest">
+          <View style={st.head}>
+            <Text style={st.cardTitle}>Playtest</Text>
+            <StatusPill tone={playtestTone(playtest.state)} label={playtest.label} testID="operator-playtest-status" />
+          </View>
+          <Text style={st.detail}>{playtest.detail}</Text>
+          <View style={st.facts}>
+            <Fact k="Mode" v={String(playtest.mode)} />
+            <Fact k="Gating" v={playtest.gating ? 'yes' : 'no'} />
+            <Fact k="Frames" v={playtest.frames == null ? '—' : String(playtest.frames)} />
+            <Fact k="Binary" v={playtest.binarySource ?? '—'} />
+          </View>
+          {playtest.errors.length ? (
+            <Banner tone="bad">{playtest.errors.slice(0, 3).join('\n')}</Banner>
+          ) : null}
+        </Card>
+      )}
 
       <Card label="Repair" testID="operator-report-repair">
         <View style={st.head}>

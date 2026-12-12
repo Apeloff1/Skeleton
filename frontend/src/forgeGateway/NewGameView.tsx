@@ -77,9 +77,12 @@ export function NewGameView(props: NewGameViewProps) {
     const succeeded = state.kind === 'done' && s.phase === 'succeeded';
     const failed = state.kind === 'done' && s.phase !== 'succeeded';
     return (
-      <Stack gap="lg" testID="new-game-build">
+      <Stack gap="md" testID="new-game-build">
+        {succeeded && props.download?.onExport ? (
+          <AppText variant="label" color="success">GODOT 4  /  SOURCE PROJECT</AppText>
+        ) : null}
         <AppText variant="h1">{succeeded ? `${s.title ?? 'Your game'} is ready` : failed ? 'Build failed' : 'Building your game'}</AppText>
-        <AppText color="textMuted">Build receipt · {state.executionId}</AppText>
+        {!succeeded ? <AppText color="textMuted" selectable>Build receipt · {state.executionId}</AppText> : null}
         {props.historyError ? <AppText color="warning">Could not save this receipt on this device. Keep this page link to check the original build.</AppText> : null}
         <Progress percent={s.percent} label={s.stage} />
         <View accessibilityLiveRegion="polite" aria-live="polite">
@@ -89,23 +92,29 @@ export function NewGameView(props: NewGameViewProps) {
         {succeeded ? (
           <Stack gap="sm" testID="new-game-success">
             {s.genre ? <AppText>{`Genre: ${s.genre}`}</AppText> : null}
-            <AppText>{`Proof: ${s.proof ?? 'not playtested'}`}</AppText>
-            {s.playtest ? <AppText>{`Playtest: ${s.playtest}`}</AppText> : null}
-            {s.stubbed.length ? <AppText color="textMuted">{`Not generated yet: ${s.stubbed.join('; ')}.`}</AppText> : null}
+            <AppText color="textMuted">{s.playtest ? `Playtest: ${s.playtest}` : 'No engine playtest was recorded for this build.'}</AppText>
             {props.download?.onExport ? (
-              <Stack gap="sm">
-                <AppText>Extract the source ZIP, import project.godot in Godot 4 and press F5 to play locally.</AppText>
+              <View style={styles.download}>
+                <AppText variant="h3">Play on your computer</AppText>
+                <AppText>Extract the ZIP and import project.godot in Godot 4.4 or later. Press F5 to play.</AppText>
                 <ActionButton label="Save or share Godot ZIP" onPress={props.download.onExport}
                   disabled={props.download.exportBusy} busy={props.download.exportBusy} testID="new-game-source-download" />
                 {props.download.exportError ? <View accessibilityRole="alert"><AppText color="danger">{props.download.exportError}</AppText></View> : null}
-              </Stack>
+              </View>
             ) : (
               <AppText color="warning">Source unavailable for this receipt. It may predate ZIP support or exceed the safe export limits.</AppText>
             )}
             <Row gap="sm" wrap>
-              {props.onOpenBuilds ? <ActionButton label="Open my builds" onPress={props.onOpenBuilds} /> : null}
+              {props.onOpenBuilds ? <ActionButton label="Open my builds" variant="secondary" onPress={props.onOpenBuilds} /> : null}
               <ActionButton label="Build another game" variant="secondary" onPress={props.onReset} />
             </Row>
+            <View style={styles.receipt}>
+              <AppText variant="label">Build details</AppText>
+              <AppText variant="caption" color="textMuted" selectable>Build receipt · {state.executionId}</AppText>
+              <AppText variant="caption" color="textMuted" selectable>{`Proof: ${s.proof ?? 'not recorded'}`}</AppText>
+              {s.stubbed.length ? <AppText variant="label">Outside this prototype</AppText> : null}
+              {s.stubbed.map((item, index) => <AppText variant="caption" color="textMuted" key={index}>• {item}</AppText>)}
+            </View>
           </Stack>
         ) : null}
         {state.kind === 'tracking' && props.onOpenBuilds ? <ActionButton label="Open my builds" variant="secondary" onPress={props.onOpenBuilds} /> : null}
@@ -223,6 +232,8 @@ const styles = StyleSheet.create({
   dot: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: color.textMuted },
   dotOn: { borderColor: color.primary, backgroundColor: color.primary },
   flex: { flex: 1 },
+  download: { gap: 12, borderRadius: 14, padding: 16, backgroundColor: color.surfaceRaised, borderWidth: 1, borderColor: color.border },
+  receipt: { gap: 6, borderTopWidth: 1, borderColor: color.border, marginTop: 12, paddingTop: 16 },
   notice: { padding: 12, borderRadius: 10, borderWidth: 1, borderColor: color.border, backgroundColor: color.surfaceRaised },
 });
 
