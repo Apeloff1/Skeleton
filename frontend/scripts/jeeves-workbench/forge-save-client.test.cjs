@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const ts = require('typescript');
 
-const root = path.resolve(__dirname, '../..');
+const root = path.dirname(require.resolve('../../package.json'));
 const clone = value => JSON.parse(JSON.stringify(value));
 function compiled(relative) {
   const filename = path.join(root, relative);
