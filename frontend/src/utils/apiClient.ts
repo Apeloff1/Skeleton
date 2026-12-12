@@ -168,6 +168,8 @@ interface RequestOpts {
   cacheKey?: string;
   cacheTtlMs?: number;
   maxResponseChars?: number;
+  /** Never forward a one-shot operation or its custom credentials to a redirect. */
+  rejectRedirects?: boolean;
   /** Parse bounded plain text without interpreting JSON-looking HTML. */
   responseType?: 'json' | 'text';
   /** Explicit opt-in only when server-side idempotent replay is verified. */
@@ -470,7 +472,7 @@ async function fetchInSession<T>(
       const { res, text, oversized } = await Promise.race([
         (async () => {
           const res = await fetch(url, {
-            method, headers, signal, redirect: session.redirect,
+            method, headers, signal, redirect: opts.rejectRedirects ? 'error' : session.redirect,
             body: body == null ? undefined : JSON.stringify(body),
           });
           const bounded = await readBoundedResponseText(res, maxResponseChars);

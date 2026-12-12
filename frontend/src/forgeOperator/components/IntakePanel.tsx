@@ -7,7 +7,6 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { Banner, Button, Card, Chip, SectionTitle, StatusPill } from '../../skeletonForge/components/primitives';
 import { C } from '../../skeletonForge/components/theme';
 import type { OperatorError } from '../errors';
-import { isTransient } from '../errors';
 import type { RunPhase, RunSource } from '../hooks';
 import {
   intakeA11yLabel,
@@ -75,12 +74,11 @@ export default function IntakePanel({
   );
   const busy = phase === 'running' && source === 'intake';
   const canSubmit = readiness.canSubmit && !busy && phase !== 'running';
-  const transient = operatorError ? isTransient(operatorError) : false;
   const readinessTone = !readiness.canSubmit ? 'idle' : readiness.complete ? 'ok' : 'warn';
 
   return (
     <View testID={testID} accessibilityLabel={intakeA11yLabel(readiness)}>
-      <SectionTitle hint="Sealed POST /api/v1/gameforge/intake · answers → ballot → forge">
+      <SectionTitle hint={seal.trim() ? 'Use your direct operator seal' : 'Build from answers with your signed-in account'}>
         📥 GameForge intake
       </SectionTitle>
 
@@ -178,13 +176,13 @@ export default function IntakePanel({
         </View>
 
         <Text style={st.label} nativeID="operator-intake-seal-label">
-          Seal (x-gf-seal · optional)
+          Direct engine seal (optional)
         </Text>
         <TextInput
           testID="operator-intake-seal-input"
           value={seal}
           onChangeText={onChangeSeal}
-          placeholder="Paste minted seal — never stored in source"
+          placeholder="Leave blank to use your account"
           placeholderTextColor={C.dim}
           accessibilityLabel="GameForge seal for intake"
           accessibilityLabelledBy="operator-intake-seal-label"
@@ -195,7 +193,7 @@ export default function IntakePanel({
           editable={!busy}
         />
         <Text style={st.label} nativeID="operator-intake-weight-label">
-          Actor weight (optional)
+          Actor weight (direct only)
         </Text>
         <TextInput
           testID="operator-intake-weight-input"
@@ -207,7 +205,7 @@ export default function IntakePanel({
           accessibilityLabelledBy="operator-intake-weight-label"
           keyboardType="numeric"
           style={st.input}
-          editable={!busy}
+          editable={!busy && !!seal.trim()}
         />
 
         <View style={st.actions}>
@@ -217,7 +215,7 @@ export default function IntakePanel({
             onPress={onIntake}
             disabled={!canSubmit}
             busy={busy}
-            a11yHint="POST /api/v1/gameforge/intake with applied answers"
+            a11yHint={seal.trim() ? 'Submit answers with an operator seal' : 'Submit answers through the Forge gateway'}
             testID="operator-run-intake"
           />
           {busy ? (
@@ -231,12 +229,12 @@ export default function IntakePanel({
         {phase === 'error' && source === 'intake' && error ? (
           <Banner tone="bad" testID="operator-intake-error">
             {error}
-            {transient ? ' · transient — safe to retry' : ''}
+            {operatorError?.requestId ? ` · Request ${operatorError.requestId}` : ''}
           </Banner>
         ) : null}
         {phase === 'done' && source === 'intake' ? (
-          <Banner tone="ok" testID="operator-intake-done">
-            Intake forge finished — ballot, tensor and stages are below; open Run report for playtest / repair.
+          <Banner tone={payload?.succeeded ? 'ok' : 'bad'} testID="operator-intake-done">
+            {payload?.succeeded ? 'Intake build completed.' : 'Intake build failed.'} Open the report for details.
           </Banner>
         ) : null}
       </Card>

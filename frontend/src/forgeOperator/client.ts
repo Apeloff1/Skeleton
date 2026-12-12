@@ -1,16 +1,12 @@
 /**
- * Typed forge-operator client over two backends:
- *   • application (`API_BASE` via shared apiClient) — `/api/skeleton/*`
- *   • Skeleton engine (`SKELETON_API_BASE`) — sealed `/api/v1/gameforge/*`
- *
- * Pure URL/body/header helpers stay free of RN so node:test can load them
- * (with thin stubs for apiClient / apiBase). Network calls reuse apiClient
- * retries, timeouts and circuit breaker; absolute engine URLs are fine
- * because apiClient already accepts paths that start with `http`.
+ * App routes and authenticated Forge gateway calls share the app session.
+ * A caller-supplied request seal selects the engine directly for that call.
  */
 import api, { type ApiResult } from '../utils/apiClient';
+import { GATEWAY_PREFIX } from '../forgeGateway/client';
+import { newIdempotencyKey } from '../forgeGateway/model';
 import { SKELETON_API_BASE } from '../utils/apiBase';
-import { toOperatorError, type OperatorError } from './errors';
+import { toOperatorError, type OperatorError, type OperatorErrorOptions } from './errors';
 import type {
   Beat,
   BuildPlan,
@@ -117,7 +113,7 @@ export function buildIntakeBody(req: EngineIntakeRequest): Record<string, unknow
 /** Fold an ApiResult failure into an OperatorError (sealed routes by default). */
 export function operatorErrorFromApi(
   result: Pick<ApiResult<unknown>, 'ok' | 'status' | 'error' | 'data' | 'rid'> | null | undefined,
-  opts: { sealed?: boolean; sealPresent?: boolean; ops?: boolean } = {},
+  opts: OperatorErrorOptions = {},
 ): OperatorError | null {
   if (!result || result.ok) return null;
   return toOperatorError(
@@ -198,24 +194,60 @@ export function sendAppCockpit(command: string, opts: ClientOpts = {}): Promise<
   );
 }
 
-// ── Skeleton engine (`SKELETON_API_BASE` /api/v1/gameforge/*) ───────────
+// Pick the destination once, before dispatch. A timeout, 401 or server error
+// never permits retrying the build against the other authority.
+async function postOperatorBuild(
+  operation: 'run' | 'intake',
+  body: Record<string, unknown>,
+  seal: SealHeaders | null | undefined,
+  opts: ClientOpts,
+): Promise<ApiResult<EngineRunPayload>> {
+  const token = seal?.seal?.trim();
+  let path = `${GATEWAY_PREFIX}/gameforge/${operation}`;
+  if (token) {
+    // A missing engine base would turn enginePath into an app-relative URL.
+    // Never send an operator credential to that implicit fallback.
+    try {
+      const base = new URL(SKELETON_API_BASE);
+      if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
+          base.pathname !== '/' || base.search || base.hash) throw new Error();
+      path = enginePath(base.origin, `gameforge/${operation}`);
+    } catch {
+      return { ok: false, status: 0, data: null, error: 'engine_unconfigured', rid: null };
+    }
+  }
+
+  // Only the app session can supply app credentials. Likewise, a custom
+  // options header must never select the engine or override caller identity.
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(opts.headers ?? {})) {
+    if (name.toLowerCase() === 'x-request-id') headers['X-Request-Id'] = value;
+    if (name.toLowerCase() === 'idempotency-key') headers['Idempotency-Key'] = value;
+  }
+  const result = await api.post<EngineRunPayload>(path, body, {
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs ?? 30_000,
+    headers: token ? mergeSealHeaders(seal, headers) : headers,
+    idempotencyKey: headers['Idempotency-Key'] || newIdempotencyKey(),
+    retries: 0,
+    rejectRedirects: true,
+  });
+  // A misconfigured web proxy can return a 200 HTML shell. Accept only an
+  // actual operator report, retaining explicit pipeline failures for review.
+  if (result.ok && (result.status !== 200 || typeof result.data?.succeeded !== 'boolean' ||
+      (!token && result.data.gateway?.schema !== 'skeleton.forge_gateway.v1') ||
+      (operation === 'intake' && typeof result.data.intake?.vision !== 'string'))) {
+    return { ...result, ok: false, data: null, error: 'invalid_forge_report' };
+  }
+  return result;
+}
 
 export function engineRun(
   req: EngineRunRequest,
   seal?: SealHeaders | null,
   opts: ClientOpts = {},
 ): Promise<ApiResult<EngineRunPayload>> {
-  const headers = mergeSealHeaders(seal, opts.headers);
-  return api.post(
-    enginePath(SKELETON_API_BASE, '/api/v1/gameforge/run'),
-    buildRunBody(req),
-    {
-      signal: opts.signal,
-      timeoutMs: opts.timeoutMs ?? 180000,
-      headers,
-      retries: opts.retries ?? 0,
-    },
-  );
+  return postOperatorBuild('run', buildRunBody(req), seal, opts);
 }
 
 export function engineIntake(
@@ -223,15 +255,5 @@ export function engineIntake(
   seal?: SealHeaders | null,
   opts: ClientOpts = {},
 ): Promise<ApiResult<EngineRunPayload>> {
-  const headers = mergeSealHeaders(seal, opts.headers);
-  return api.post(
-    enginePath(SKELETON_API_BASE, '/api/v1/gameforge/intake'),
-    buildIntakeBody(req),
-    {
-      signal: opts.signal,
-      timeoutMs: opts.timeoutMs ?? 180000,
-      headers,
-      retries: opts.retries ?? 0,
-    },
-  );
+  return postOperatorBuild('intake', buildIntakeBody(req), seal, opts);
 }

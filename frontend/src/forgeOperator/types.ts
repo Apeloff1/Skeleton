@@ -286,6 +286,7 @@ export interface IntakeSummary {
 
 /** `POST /api/v1/gameforge/run` / `/intake` body (GameForgeRun.execute()). */
 export interface EngineRunPayload {
+  gateway?: { schema: string; request_id: string };
   succeeded?: boolean;
   era?: string | null;
   generation?: string | null;

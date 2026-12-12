@@ -14,6 +14,12 @@
  */
 
 export type OperatorErrorKind =
+  | 'sign_in'
+  | 'editor_required'
+  | 'rate_limited'
+  | 'engine_unconfigured'
+  | 'gateway_unavailable'
+  | 'outcome_unknown'
   | 'seal_missing'
   | 'seal_invalid'
   | 'seal_unavailable'
@@ -40,10 +46,16 @@ export interface OperatorError {
 }
 
 const HINTS: Record<OperatorErrorKind, string> = {
+  sign_in: 'Sign in to GameForge to start a build.',
+  editor_required: 'Ask a workspace administrator for editor access.',
+  rate_limited: 'Wait a minute before starting another build.',
+  engine_unconfigured: 'Clear the operator seal to use your account, or configure the engine origin.',
+  gateway_unavailable: 'Check the local Forge services and gateway configuration.',
+  outcome_unknown: 'The build may have started. Check its status before submitting again.',
   seal_missing: 'This action is sealed. Paste an x-gf-seal minted for this engine in Connection.',
   seal_invalid: 'The engine rejected the seal (expired, wrong key or malformed). Mint a fresh one.',
   seal_unavailable: 'The engine has no GF_SEAL_SECRET / keyring configured, so sealed routes are closed.',
-  charter_denied: 'Governance denied this action for the current actor weight. Raise x-gf-actor-weight or amend the charter.',
+  charter_denied: 'The workspace charter denied this action. Ask the workspace administrator to review it.',
   ops_unauthorized: 'The ops token does not match OPS_TOKEN on the application backend.',
   cockpit: 'The cockpit rejected the command. Check the verb grammar below.',
   validation: 'The request was rejected by input validation.',
@@ -120,11 +132,18 @@ export interface TransportFailure {
   rid?: string | null;
 }
 
+export interface OperatorErrorOptions {
+  sealed?: boolean;
+  sealPresent?: boolean;
+  ops?: boolean;
+  gateway?: boolean;
+}
+
 /**
  * Normalise an apiClient failure. `sealed` marks routes behind require_seal /
  * require_charter so a 401 is explained as a seal problem rather than login.
  */
-export function toOperatorError(failure: TransportFailure, opts: { sealed?: boolean; sealPresent?: boolean; ops?: boolean } = {}): OperatorError {
+export function toOperatorError(failure: TransportFailure, opts: OperatorErrorOptions = {}): OperatorError {
   const { status } = failure;
   const fromBody = extractMessage(failure.data);
   const transport = typeof failure.error === 'string' ? failure.error : extractMessage(failure.error).message;
@@ -133,6 +152,25 @@ export function toOperatorError(failure: TransportFailure, opts: { sealed?: bool
   const lower = message.toLowerCase();
 
   let kind: OperatorErrorKind;
+  if (opts.gateway || opts.sealed) {
+    // A synchronous POST may already have changed engine state. Suppress
+    // proxy diagnostics and never describe an ambiguous reply as retry-safe.
+    const rejected = (kind: OperatorErrorKind, message: string): OperatorError => ({
+      kind, status, message, hint: HINTS[kind], requestId: failure.rid ?? null,
+    });
+    if (status === 0 && transport === 'engine_unconfigured') return rejected('engine_unconfigured', 'No usable engine address.');
+    if (status === 0 && transport === 'auth_unavailable') return rejected('sign_in', 'Account unavailable.');
+    if (status === 429) return rejected('rate_limited', 'Build limit reached.');
+    if (opts.gateway) {
+      if (status === 401) return rejected('sign_in', 'Sign-in required.');
+      if (status === 403 && fromBody.code !== 'charter_denied') return rejected('editor_required', 'Editor access required.');
+      if (status === 503) return rejected('gateway_unavailable', 'Game building is unavailable.');
+    }
+    if ((status >= 500 && status !== 503) || status === 408 || (status >= 200 && status < 300) ||
+        (status === 0 && ['timeout', 'network_error', 'aborted'].includes(transport))) {
+      return rejected('outcome_unknown', 'No confirmed build report.');
+    }
+  }
   if (status === 0) {
     if (transport === 'timeout') kind = 'timeout';
     else if (transport === 'circuit_open') kind = 'circuit_open';

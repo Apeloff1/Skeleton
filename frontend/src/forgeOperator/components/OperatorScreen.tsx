@@ -3,6 +3,7 @@
  * walk, cockpit, report and recovery into OperatorView.
  */
 import React from 'react';
+import { getAuthEpoch, subscribeAuthChanges } from '../../auth/gameforgeAuth';
 import type { MaterialiseTarget, PlaytestMode, RepairMode } from '../types';
 import { useOperatorCatalog, useOperatorCockpit, useOperatorCompose, useOperatorPlan, useOperatorRun, useOperatorWalk, useNow } from '../hooks';
 import { type OperatorTab } from '../operatorTabs';
@@ -12,7 +13,13 @@ export interface OperatorScreenProps {
   initialTab?: OperatorTab | null;
 }
 
-export default function OperatorScreen({ initialTab = null }: OperatorScreenProps) {
+export default function OperatorScreen(props: OperatorScreenProps) {
+  // Account changes retire the previous actor's drafts, seal and report.
+  const epoch = React.useSyncExternalStore(subscribeAuthChanges, getAuthEpoch, getAuthEpoch);
+  return <OperatorSession key={epoch} {...props} />;
+}
+
+function OperatorSession({ initialTab = null }: OperatorScreenProps) {
   const [tab, setTab] = React.useState<OperatorTab>(initialTab ?? 'compose');
   const [vision, setVision] = React.useState('');
   const [era, setEra] = React.useState('');
@@ -41,9 +48,9 @@ export default function OperatorScreen({ initialTab = null }: OperatorScreenProp
   const sealHeaders = React.useMemo(() => {
     const token = seal.trim();
     const weight = actorWeight.trim();
-    if (!token && !weight) return null;
+    if (!token) return null;
     return {
-      seal: token || null,
+      seal: token,
       actorWeight: weight || null,
     };
   }, [seal, actorWeight]);
@@ -190,7 +197,7 @@ export default function OperatorScreen({ initialTab = null }: OperatorScreenProp
       report={{
         payload: run.enginePayload,
         request: run.engineRequest,
-        sealAttached: !!(sealHeaders?.seal && String(sealHeaders.seal).trim()),
+        sealAttached: run.sealAttached,
       }}
       recovery={{
         phase: run.phase,

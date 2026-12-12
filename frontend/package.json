@@ -31,6 +31,7 @@
     "test:creator-identity": "node --test scripts/test-creator-account-identity.cjs scripts/test-creator-dashboard-identity.cjs",
     "test:dragon-companion": "node scripts/test-dragon-companion.cjs && node scripts/test-dragon-living-motion.cjs && node scripts/test-dragon-progression.cjs && node scripts/test-dragon-journal-chain.cjs",
     "test:dragon-pilot": "node --experimental-strip-types --test scripts/test-crawler-pilot-journey.mjs",
+    "test:emerald-integration": "node --test scripts/test-emerald-capture.cjs",
     "test:dragon-advanced": "node --experimental-strip-types --test scripts/test-dragon-advanced-decision.mjs",
     "test:node-forge-custody": "node --test scripts/test-node-forge-rsa-custody.cjs scripts/test-node-forge-private-key-security.cjs scripts/test-node-forge-patch-contract.cjs scripts/test-node-forge-rsa-verifier.cjs scripts/test-node-forge-digest-info-patch.cjs",
     "test:skeleton-forge": "node --test scripts/skeleton-forge/*.test.cjs",

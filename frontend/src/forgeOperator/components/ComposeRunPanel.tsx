@@ -73,7 +73,7 @@ export default function ComposeRunPanel({
         testID="operator-compose"
       />
 
-      <SectionTitle hint="App /api/skeleton/run · sealed /api/v1/gameforge/run">⚒ Run controls</SectionTitle>
+      <SectionTitle hint={seal.trim() ? 'Engine builds use your operator seal' : 'Engine builds use your signed-in account'}>⚒ Run controls</SectionTitle>
       <Card testID="operator-run-controls">
         <Text style={st.label} nativeID="operator-era-label">Era (optional)</Text>
         <TextInput
@@ -130,23 +130,23 @@ export default function ComposeRunPanel({
           ))}
         </View>
 
-        <Text style={st.label} nativeID="operator-seal-label">Seal (x-gf-seal · optional for engine)</Text>
+        <Text style={st.label} nativeID="operator-seal-label">Direct engine seal (optional)</Text>
         <TextInput
           testID="operator-seal-input"
           value={seal}
           onChangeText={onChangeSeal}
-          placeholder="Paste minted seal — never stored in source"
+          placeholder="Leave blank to use your account"
           placeholderTextColor={C.dim}
           accessibilityLabel="GameForge seal header"
           accessibilityLabelledBy="operator-seal-label"
-          accessibilityHint="Required only for sealed engine runs"
+          accessibilityHint="Leave blank for the signed-in Forge gateway"
           autoCapitalize="none"
           autoCorrect={false}
           secureTextEntry
           style={st.input}
           editable={!busy}
         />
-        <Text style={st.label} nativeID="operator-weight-label">Actor weight (optional)</Text>
+        <Text style={st.label} nativeID="operator-weight-label">Actor weight (direct only)</Text>
         <TextInput
           testID="operator-weight-input"
           value={actorWeight}
@@ -157,7 +157,7 @@ export default function ComposeRunPanel({
           accessibilityLabelledBy="operator-weight-label"
           keyboardType="numeric"
           style={st.input}
-          editable={!busy}
+          editable={!busy && !!seal.trim()}
         />
 
         <View style={st.actions}>
@@ -176,7 +176,7 @@ export default function ComposeRunPanel({
             onPress={onRunEngine}
             disabled={!canForge}
             busy={busy && run.source === 'engine'}
-            a11yHint="POST /api/v1/gameforge/run with optional seal"
+            a11yHint={seal.trim() ? 'Build with a direct operator seal' : 'Build through the Forge gateway'}
             testID="operator-run-engine"
           />
           {busy ? (
@@ -190,7 +190,9 @@ export default function ComposeRunPanel({
           <Banner tone="bad" testID="operator-run-error">{run.error}</Banner>
         ) : null}
         {run.phase === 'done' && run.source === 'engine' ? (
-          <Banner tone="ok" testID="operator-engine-done">Engine run finished — see Run report for seal / playtest / repair.</Banner>
+          <Banner tone={run.enginePayload?.succeeded ? 'ok' : 'bad'} testID="operator-engine-done">
+            {run.enginePayload?.succeeded ? 'Engine build completed.' : 'Engine build failed.'} Open the report for details.
+          </Banner>
         ) : null}
       </Card>
 

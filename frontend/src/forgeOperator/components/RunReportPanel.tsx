@@ -109,7 +109,7 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
           />
         </View>
         <Text style={st.detail}>
-          Request seal header: {sealAttached ? 'attached (caller-supplied)' : 'not attached'}
+          Request authorization · {sealAttached ? 'Direct operator seal' : 'Signed-in Forge gateway'}
           {payload.ledger
             ? ` · ledger ${payload.ledger.valid ? 'valid' : 'INVALID'} @ height ${payload.ledger.height}`
             : ''}
