@@ -18,6 +18,7 @@ import binascii
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -162,9 +163,9 @@ def _positive_float(value: object, field: str, *, maximum: float) -> float:
         raise EngineProtocolError(f"{field} must be numeric")
     try:
         result = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise EngineProtocolError(f"{field} must be numeric") from exc
-    if result <= 0 or result > maximum or result != result:
+    if not math.isfinite(result) or result <= 0 or result > maximum:
         raise EngineProtocolError(f"{field} is outside allowed range")
     return result
 
@@ -191,6 +192,50 @@ def _json_object(value: object, field: str) -> dict[str, Any]:
     return dict(value)
 
 
+def _header_text(value: object, field: str, *, minimum: int = 1, maximum: int = 512) -> str:
+    """Allow only bounded, visible ASCII in delegated authority fields."""
+    if (
+        not isinstance(value, str)
+        or not minimum <= len(value) <= maximum
+        or not re.fullmatch(r"[!-~]+", value)
+    ):
+        raise EngineProtocolError(f"{field} must contain {minimum} to {maximum} visible ASCII characters")
+    return value
+
+
+def normalise_engine_origin(raw: str) -> str:
+    """Admit a single HTTP(S) authority before any URL or header normalization."""
+    # Match the entire original spelling. Generic URL parsers can discard
+    # controls, empty query delimiters and text after an IPv6 closing bracket.
+    error = "engine base_url must be an HTTP(S) origin without credentials or paths"
+    if not isinstance(raw, str) or len(raw) > 4096:
+        raise EngineProtocolError(error)
+    match = re.fullmatch(
+        r"(https?)://(\[[0-9a-f:.]+\]|[a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?/?",
+        raw, re.ASCII | re.IGNORECASE,
+    )
+    if not match:
+        raise EngineProtocolError(error)
+    scheme, host, port = match.groups()
+    if port is not None and int(port) > 65535:
+        raise EngineProtocolError(error)
+    host = host.lower()
+    try:
+        if host.startswith("["):
+            host = f"[{ipaddress.IPv6Address(host[1:-1]).compressed}]"
+        elif all(re.fullmatch(r"[0-9]+|0x[0-9a-f]+", label) for label in host.split(".")):
+            # Never delegate ambiguous short, octal or hex forms to the resolver.
+            host = str(ipaddress.IPv4Address(host))
+        elif any(
+            not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in host.split(".")
+        ):
+            raise EngineProtocolError(error)
+    except ipaddress.AddressValueError:
+        raise EngineProtocolError(error) from None
+    return f"{scheme.lower()}://{host}" + (f":{port}" if port else "")
+
+
 @dataclass(frozen=True, slots=True)
 class EngineClientConfig:
     """Bounded application-side engine transport configuration."""
@@ -206,22 +251,10 @@ class EngineClientConfig:
     max_poll_attempts: int = 2400
 
     def __post_init__(self) -> None:
-        base = _text(self.base_url.rstrip("/"), "base_url", maximum=4096)
-        if not (base.startswith("http://") or base.startswith("https://")):
-            raise EngineProtocolError("engine base_url must use http or https")
-        object.__setattr__(self, "base_url", base)
-        token = self.service_token
-        if token is not None:
-            if not isinstance(token, str) or token != token.strip() or len(token) < 32 or len(token) > 4096:
-                raise EngineProtocolError(
-                    "engine service token must be normalized and at least 32 characters"
-                )
-            object.__setattr__(self, "service_token", token)
-        object.__setattr__(
-            self,
-            "service_principal",
-            _text(self.service_principal, "service_principal", maximum=512),
-        )
+        object.__setattr__(self, "base_url", normalise_engine_origin(self.base_url))
+        if self.service_token is not None:
+            _header_text(self.service_token, "engine service token", minimum=32, maximum=4096)
+        _header_text(self.service_principal, "service_principal")
         object.__setattr__(
             self,
             "request_timeout_s",
@@ -280,22 +313,16 @@ class EngineClientConfig:
     @classmethod
     def from_env(cls) -> "EngineClientConfig | None":
         raw_url = os.getenv("SKELETON_INTERNAL_URL")
-        if raw_url is None or not raw_url.strip():
+        if not raw_url:
             return None
         raw_token = os.getenv("SKL_ENGINE_SERVICE_TOKEN")
         if raw_token is None or not raw_token.strip():
             raise EngineProtocolError("engine service token is required when engine URL is configured")
         try:
             return cls(
-                base_url=raw_url.strip(),
-                service_token=raw_token.strip(),
-                service_principal=(
-                    os.getenv(
-                        "SKL_ENGINE_SERVICE_PRINCIPAL",
-                        "codedock-backend",
-                    ).strip()
-                    or "codedock-backend"
-                ),
+                base_url=raw_url,
+                service_token=raw_token,
+                service_principal=os.getenv("SKL_ENGINE_SERVICE_PRINCIPAL", "codedock-backend"),
                 request_timeout_s=float(os.getenv("SKELETON_ENGINE_REQUEST_TIMEOUT_S", "15")),
                 poll_interval_s=float(os.getenv("SKELETON_ENGINE_POLL_INTERVAL_S", "0.05")),
                 execution_timeout_s=float(os.getenv("SKELETON_ENGINE_EXECUTION_TIMEOUT_S", "120")),
@@ -1099,12 +1126,8 @@ class EngineClient:
             # expand before the application can apply its response ceiling.
             "accept-encoding": "identity",
         }
-        if trace_id:
-            headers["x-trace-id"] = _text(
-                trace_id,
-                "trace_id",
-                maximum=512,
-            )
+        if trace_id is not None:
+            headers["x-trace-id"] = _header_text(trace_id, "trace_id")
         return headers
 
     async def _request(
@@ -1137,6 +1160,7 @@ class EngineClient:
                     timeout=timeout,
                     transport=self._transport,
                     follow_redirects=False,
+                    trust_env=False,
                 ) as client:
                     async with client.stream(
                         method,
@@ -2994,4 +3018,5 @@ __all__ = [
     "EngineTerminalResult",
     "EngineUnavailableError",
     "command_from_context",
+    "normalise_engine_origin",
 ]

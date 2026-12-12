@@ -39,13 +39,13 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, Literal, Mapping, Optional
-from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from core.engine_client import EngineProtocolError, normalise_engine_origin
 from routes.gameforge_auth import require_role
 
 log = logging.getLogger("forge_gateway")
@@ -82,7 +82,7 @@ class GatewayConfig:
 
     @classmethod
     def from_env(cls) -> "GatewayConfig":
-        raw = (os.getenv("FORGE_GATEWAY_ENGINE_URL") or os.getenv("SKELETON_INTERNAL_URL") or "").strip()
+        raw = os.getenv("FORGE_GATEWAY_ENGINE_URL") or os.getenv("SKELETON_INTERNAL_URL")
         if not raw:
             raise GatewayConfigError("engine url is not configured")
         try:
@@ -90,9 +90,10 @@ class GatewayConfig:
             timeout_s = float(os.getenv("FORGE_GATEWAY_TIMEOUT_S", "30"))
         except ValueError as exc:
             raise GatewayConfigError("gateway limits are invalid") from exc
-        return cls(engine_url=normalise_engine_url(raw), builds_per_minute=per_minute, timeout_s=timeout_s)
+        return cls(engine_url=raw, builds_per_minute=per_minute, timeout_s=timeout_s)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "engine_url", normalise_engine_url(self.engine_url))
         if not 1 <= self.builds_per_minute <= 600:
             raise GatewayConfigError("FORGE_GATEWAY_BUILDS_PER_MINUTE must be 1..600")
         if not 1.0 <= self.timeout_s <= 300.0:
@@ -100,20 +101,11 @@ class GatewayConfig:
 
 
 def normalise_engine_url(raw: str) -> str:
-    """Accept one plain http(s) origin; refuse userinfo, paths, queries and fragments."""
-    parts = urlsplit(raw)
-    if (
-        parts.scheme not in {"http", "https"}
-        or not parts.hostname
-        or parts.username is not None
-        or parts.password is not None
-        or parts.path not in {"", "/"}
-        or parts.query
-        or parts.fragment
-        or any(ord(ch) <= 32 or ord(ch) > 126 for ch in raw)
-    ):
-        raise GatewayConfigError("engine url must be a plain http(s) origin")
-    return f"{parts.scheme}://{parts.netloc}"
+    """Confine the Forge seal to the same origins as delegated engine credentials."""
+    try:
+        return normalise_engine_origin(raw)
+    except EngineProtocolError as exc:
+        raise GatewayConfigError("engine url must be a plain http(s) origin") from exc
 
 
 # --------------------------------------------------------------------------- identity
@@ -333,7 +325,7 @@ async def _call_engine(
         payload = json.loads(raw) if raw else {}
     except ValueError as exc:
         raise HTTPException(status_code=502, detail="The game engine returned an invalid response.") from exc
-    if status < 400:
+    if 200 <= status < 300:
         if isinstance(payload, dict):
             payload.setdefault("gateway", {"schema": SCHEMA, "request_id": request_id})
         return JSONResponse(status_code=status, content=payload, headers={"x-request-id": request_id})

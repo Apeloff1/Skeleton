@@ -178,6 +178,25 @@ def test_engine_errors_are_mapped(monkeypatch: pytest.MonkeyPatch, upstream_stat
         gw.configure_for_tests(config=None, transport=None)
 
 
+def test_sealed_request_never_follows_or_returns_an_engine_redirect(monkeypatch):
+    calls = []
+
+    def redirect(request):
+        calls.append(request.url.host)
+        return httpx.Response(307, headers={"location": "https://other.test/build"}, json={"status": "queued"})
+
+    monkeypatch.setenv("GF_SEAL_SECRET", SECRET)
+    gw.configure_for_tests(config=gw.GatewayConfig(engine_url="http://ENGINE.internal/"),
+                           transport=httpx.MockTransport(redirect))
+    try:
+        response = TestClient(_app(ALICE)).post("/api/forge-gateway/game/build", json={"brief": "b"})
+        assert response.status_code == 502
+        assert "queued" not in response.text and "location" not in response.headers
+        assert calls == ["engine.internal"]
+    finally:
+        gw.configure_for_tests(config=None, transport=None)
+
+
 def test_engine_unreachable_and_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GF_SEAL_SECRET", SECRET)
 
@@ -209,10 +228,38 @@ def test_missing_seal_secret_fails_closed(monkeypatch: pytest.MonkeyPatch) -> No
         gw.configure_for_tests(config=None, transport=None)
 
 
-@pytest.mark.parametrize("url", ["ftp://x", "http://u:p@x", "http://x/path", "http://x?q=1", "http://x#f", "not a url"])
+@pytest.mark.parametrize("url", [
+    "ftp://x", "http://u:p@x", "http://x/path", "http://x?q=1", "http://x#f", "not a url",
+    "http://x?", "http://x#", "http://[::1]suffix", "http://x:65536", "http://x:0",
+    "http://127.1", "http://x\n", " http://x", "http://[broken",
+])
 def test_engine_url_must_be_plain_origin(url: str) -> None:
     with pytest.raises(gw.GatewayConfigError):
         gw.normalise_engine_url(url)
+    with pytest.raises(gw.GatewayConfigError):
+        gw.GatewayConfig(engine_url=url)
+
+
+@pytest.mark.parametrize("source", ["FORGE_GATEWAY_ENGINE_URL", "SKELETON_INTERNAL_URL"])
+def test_malformed_config_stops_before_seal_and_keeps_status_private(monkeypatch, source):
+    monkeypatch.delenv("FORGE_GATEWAY_ENGINE_URL", raising=False)
+    monkeypatch.setenv("SKELETON_INTERNAL_URL", "http://skeleton:8001")
+    monkeypatch.setenv(source, "https://private-engine.internal\n")
+    monkeypatch.setattr(gw, "_mint", lambda *_: pytest.fail("invalid origin reached seal minting"))
+    client = TestClient(_app(ALICE))
+    status = client.get("/api/forge-gateway/status")
+    assert status.status_code == 200 and status.json()["engine_configured"] is False
+    response = client.post("/api/forge-gateway/game/build", json={"brief": "b"})
+    assert response.status_code == 503
+    assert "private-engine" not in status.text + response.text
+
+
+def test_canonical_engine_fallback_and_explicit_override(monkeypatch):
+    monkeypatch.delenv("FORGE_GATEWAY_ENGINE_URL", raising=False)
+    monkeypatch.setenv("SKELETON_INTERNAL_URL", "http://SKELETON:8001/")
+    assert gw.GatewayConfig.from_env().engine_url == "http://skeleton:8001"
+    monkeypatch.setenv("FORGE_GATEWAY_ENGINE_URL", "https://[::1]:8443/")
+    assert gw.GatewayConfig.from_env().engine_url == "https://[::1]:8443"
 
 
 def test_actor_is_stable_pseudonymous_and_tenant_scoped() -> None:
