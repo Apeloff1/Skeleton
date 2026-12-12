@@ -271,6 +271,9 @@ class GameForgeRun:
                 "repair": run.context.get("repair"),
                 "composition": run.context.get("composition"),
                 "playable_archetype": run.context.get("playable_archetype"),
+                **({key: run.context.get(key) for key in (
+                    "playable_scene", "playable_launch_scene", "playable_launcher",
+                )} if playable_content else {}),
             },
             "jeeves": run.context.get("jeeves_advice"),
             "cortex": run.context.get("cortex"),
@@ -295,6 +298,8 @@ class GameForgeRun:
             }
             if run.context.get("galaxy_mechanics") is not None:
                 payload["galaxy_mechanics"] = run.context["galaxy_mechanics"]
+        if playable_content and run.succeeded and emitted_manifest is not None:
+            payload["playable_prototype"] = run.context["playable_receipt"]
         if playable_content and run.context.get("playable_mechanics_receipt") is not None:
             payload["playable_mechanics"] = run.context["playable_mechanics_receipt"]
         if playable_content and run.context.get("playable_tuning_receipt") is not None:
@@ -559,7 +564,7 @@ def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
     files = ctx.get("files") or {}
     if ctx.get("playable_content"):
         from skeleton.forge.archetype_content import (
-            content_archetypes, attach_archetype_content, verify_archetype_content,
+            content_archetypes, attach_archetype_content,
         )
         requested = ctx.get("playable_archetype_selection") or ctx.get("archetype") or "extraction"
         axes = ctx.get("operator_axes") or {}
@@ -579,30 +584,6 @@ def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
         ctx["file_count"] = len(files)
         ctx["playable_archetype"] = archetype_name
         ctx["playable_portal_receipt"] = portal_receipt
-        # New modes expose their actual sparse native effects; existing modes
-        # retain the established source-verified mechanics receipt.
-        from skeleton.forge.playable_tuning import SOURCE_PATH
-        import json
-        expanded_tuning = json.loads(files[SOURCE_PATH]) if SOURCE_PATH in files else None
-        if expanded_tuning is not None:
-            ctx["playable_tuning_receipt"] = expanded_tuning
-        ctx["playable_mechanics_receipt"] = {
-            "schema": "skeleton.forge.playable_mechanics.v1",
-            "archetype": archetype_name,
-            "applied_axes": {
-                name: value for name, value in axes.items()
-                if name in (set(expanded_tuning["mapped_axes"]) if expanded_tuning is not None else {
-                    "tempo",
-                    *({"agency"} if archetype_name in {"extraction", "combat_loop", "pipeline"} else set()),
-                    *({"risk", "scarcity"} if archetype_name == "extraction" else set()),
-                    *({"lethality", "grind"} if archetype_name == "combat_loop" else set()),
-                    *({"risk", "grind"} if archetype_name == "pipeline" else set()),
-                })
-            },
-            "source_verified": verify_archetype_content(
-                files, archetype_name, operator_axes=axes,
-            ),
-        }
     if ctx.get("quest_content"):
         from skeleton.ai.game_builder.godot_quest_bridge import attach_native_quest
         files, receipt = attach_native_quest(
@@ -618,13 +599,31 @@ def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
     # Verify *after both* feature writers run. Source-attested add-ons
     # cannot receive a pass based only on their pre-composition versions.
     if ctx.get("playable_content"):
-        from skeleton.forge.playable_portal import verify_playable_portal
-        from skeleton.forge.archetype_content import verify_archetype_content
-        active = str(ctx.get("playable_archetype") or "extraction")
-        if not verify_playable_portal(files, active, start_in_prototype=ctx.get("playable_main_scene") is True):
-            raise RuntimeError("final in-game playable portal verification failed")
-        if not verify_archetype_content(files, active, operator_axes=ctx.get("operator_axes")):
-            raise RuntimeError("final native playable mechanics verification failed")
+        from skeleton.forge.playable_provenance import playable_source_receipt
+
+        active = ctx["playable_archetype"]
+        try:
+            prototype = playable_source_receipt(
+                files, active, operator_axes=ctx.get("operator_axes"),
+                start_in_prototype=ctx.get("playable_main_scene") is True,
+            )
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        ctx["playable_receipt"] = prototype
+        ctx["playable_scene"] = prototype["scene"]
+        ctx["playable_launch_scene"] = prototype["launch_scene"]
+        ctx["playable_launcher"] = prototype["launcher"]
+        tuning = prototype.get("tuning")
+        if tuning is not None:
+            ctx["playable_tuning"] = ctx["playable_tuning_receipt"] = tuning
+        ctx["playable_mechanics_receipt"] = {
+            "schema": "skeleton.forge.playable_mechanics.v1",
+            "archetype": active,
+            "applied_axes": {
+                axis: tuning["axes"][axis] for axis in tuning["mapped_axes"]
+            } if tuning is not None else {},
+            "source_verified": True,
+        }
     if ctx.get("quest_content"):
         from skeleton.ai.game_builder.godot_quest_bridge import verify_native_quest
         if not verify_native_quest(files):
@@ -686,6 +685,7 @@ def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
     }
     if ctx.get("playable_portal_receipt"):
         details["playable_portal_sha256"] = ctx["playable_portal_receipt"]["source_sha256"]
+        details["playable_source_sha256"] = ctx["playable_receipt"]["source_sha256"]
     if scene_played is not None:
         details["playable_scene_playtest"] = scene_played.get("status")
     if ctx.get("galaxy_receipt") is not None:

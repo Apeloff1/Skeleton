@@ -223,6 +223,16 @@ async def recover_forge_build(project_id: str, job_id: str, user: User):
     return {"job": await _call(resume_forge_build(_write_scope(user), project_id, job_id))}
 
 
+@router.get("/playable/archetypes")
+def playable_archetypes() -> Dict[str, Any]:
+    """Expose the compiler's actual native modes separately from design genres."""
+    from skeleton.forge.archetype_content import content_archetypes
+
+    modes = content_archetypes()
+    return {"archetypes": list(modes), "count": len(modes),
+            "kind": "original_self_contained_godot_2d_mini_game"}
+
+
 @router.get("/eras")
 def eras() -> Dict[str, Any]:
     from skeleton.forge.eras import compile_era, list_eras

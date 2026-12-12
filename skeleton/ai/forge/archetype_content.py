@@ -17,10 +17,7 @@ Content is additive: no emitted file is overwritten.
 """
 from __future__ import annotations
 
-import math
 from typing import Dict, Mapping, Optional, Tuple
-
-from skeleton.context.tensor import AXES
 
 ARCHETYPE_CONTENT_VERSION = 3
 COMPLETE_MARKER = "ARCHETYPE_LOOP_COMPLETE"
@@ -586,8 +583,7 @@ func _hud_status() -> String:
 	return "Materials %d/3 | Gather the ringed part" % collected
 '''
 
-# These modes add an interaction button and use the receipt-backed tuning
-# compiler. All eight modes share one input owner and one visible HUD.
+# All eight modes share a single HUD. These five also use an interaction button.
 _EXPANDED_SPECS: Dict[str, Tuple[str, float, int]] = {
     "puzzle": (_PUZZLE, 300.0, 1800),
     "racing": (_RACING, 420.0, 3600),
@@ -601,20 +597,36 @@ def content_archetypes() -> Tuple[str, ...]:
     return tuple(sorted(set(_SPECS) | set(_EXPANDED_SPECS)))
 
 
-def _expanded_files(name: str, axes: Mapping[str, float]) -> Dict[str, str]:
+def archetype_files(
+    name: str, *, operator_axes: Optional[Mapping[str, float]] = None,
+    tuning: Optional[Mapping[str, float]] = None,
+) -> Dict[str, str]:
+    """Generate a bounded, deterministic native slice.
+
+    GameForge runs use operator_axes. The older Python tuning API retains the
+    documented cockpit v1 curves for replay. Never combine the two inputs.
+    """
     from skeleton.forge.playable_tuning import SOURCE_PATH, compile_playable_tuning, tuning_source
 
-    body, speed, max_frames = _EXPANDED_SPECS[name]
+    if type(name) is not str or name not in content_archetypes():
+        raise KeyError("unsupported original playable archetype")
+    if operator_axes is not None and tuning is not None:
+        raise ValueError("choose either operator_axes or tuning")
+    expanded = name in _EXPANDED_SPECS
+    body, speed, max_frames = (_EXPANDED_SPECS if expanded else _SPECS)[name]
     fmt = {"name": name, "version": ARCHETYPE_CONTENT_VERSION}
     title = "".join(part.capitalize() for part in name.split("_")) + "Main"
     player = _CONTROLLER.format(speed=speed, **fmt)
     loop = _LOOP_HEADER.format(
         max_frames=max_frames, complete=COMPLETE_MARKER, failed=FAILED_MARKER,
         instruction=_INSTRUCTIONS[name],
-        interaction='\n\t_add_direction(controls, "ui_accept", "USE", Vector2(-84.0, -130.0))',
+        interaction='\n\t_add_direction(controls, "ui_accept", "USE", Vector2(-84.0, -130.0))' if expanded else "",
         **fmt
     ) + body
-    player, loop, receipt = compile_playable_tuning(name, axes or None, speed=speed, player=player, loop=loop)
+    player, loop, receipt = compile_playable_tuning(
+        name, tuning if tuning is not None else operator_axes,
+        speed=speed, player=player, loop=loop, operator=tuning is None,
+    )
     emitted = {
         f"scenes/archetypes/{name}/main.tscn": _SCENE.format(name=name, title=title),
         f"scripts/archetypes/{name}/player_controller.gd": player,
@@ -625,125 +637,29 @@ def _expanded_files(name: str, axes: Mapping[str, float]) -> Dict[str, str]:
     return emitted
 
 
+def verified_archetype_files(
+    files: Mapping[str, str], name: str, *, operator_axes: Optional[Mapping[str, float]] = None,
+) -> Optional[Dict[str, str]]:
+    """Reconstruct and compare the complete slice after all independent writers."""
+    from skeleton.forge.playable_tuning import SOURCE_PATH
 
-def _admit_axes(raw: Optional[Mapping[str, float]]) -> Dict[str, float]:
-    """No implicit defaults: only *explicit* operator overrides change loops."""
-    if raw is None:
-        return {}
-    if not isinstance(raw, Mapping) or len(raw) > len(AXES):
-        raise ValueError("playable mechanics require at most ten creator axes")
-    for axis, value in raw.items():
-        if type(axis) is not str or axis not in AXES:
-            raise ValueError("unknown playable creator axis")
-        if type(value) not in (float, int) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
-            raise ValueError("playable creator axes must be finite unit-interval values")
-    return {axis: float(raw[axis]) for axis in AXES if axis in raw}
-
-
-def _swap_constant(script: str, before: str, after: str) -> str:
-    """Fail when canonical generated script templates change unexpectedly."""
-    if script.count(before) != 1:
-        raise RuntimeError("playable tuning template drift: " + before[:100])
-    return script.replace(before, after)
-
-
-def _number(value: float) -> str:
-    return f"{value:.2f}"
-
-
-def archetype_files(
-    name: str, *, operator_axes: Optional[Mapping[str, float]] = None,
-) -> Dict[str, str]:
-    """Deterministic Godot playable slice with optional *mechanical* knobs.
-
-    Tempo controls movement in all three archetypes. Risk adjusts extraction
-    heat and the pipeline time budget; lethality changes combat contact damage;
-    scarcity changes extraction heat budget; agency changes interaction range;
-    grind controls combat wave count and pipeline delivery quota. Remaining
-    creative-only axes stay in the tensor/blueprint, never falsely advertised
-    as live native gameplay settings.
-    """
-    if type(name) is not str or name not in content_archetypes():
-        raise KeyError("unsupported original playable archetype")
-    axes = _admit_axes(operator_axes)
-    if name in _EXPANDED_SPECS:
-        return _expanded_files(name, axes)
-    body, speed, max_frames = _SPECS[name]
-    if "tempo" in axes:
-        speed = round(speed * (0.75 + 0.5 * axes["tempo"]), 2)
-    if name == "extraction":
-        if "risk" in axes:
-            body = _swap_constant(
-                body, "const HEAT_PER_SECOND := 6.0",
-                "const HEAT_PER_SECOND := " + _number(3.0 + 7.0 * axes["risk"]),
-            )
-        if "scarcity" in axes:
-            body = _swap_constant(
-                body, "const HEAT_LIMIT := 100.0",
-                "const HEAT_LIMIT := " + _number(120.0 - 50.0 * axes["scarcity"]),
-            )
-        if "agency" in axes:
-            body = _swap_constant(
-                body, "const PICKUP_RADIUS := 12.0",
-                "const PICKUP_RADIUS := " + _number(8.0 + 12.0 * axes["agency"]),
-            )
-    elif name == "combat_loop":
-        if "lethality" in axes:
-            body = _swap_constant(
-                body, "const CONTACT_DAMAGE := 1",
-                "const CONTACT_DAMAGE := " + str(1 + int(4.0 * axes["lethality"] + 0.5)),
-            )
-        if "grind" in axes:
-            body = _swap_constant(
-                body, "const WAVES := 3",
-                "const WAVES := " + str(2 + int(3.0 * axes["grind"] + 0.5)),
-            )
-        if "agency" in axes:
-            body = _swap_constant(
-                body, "const ATTACK_RANGE := 24.0",
-                "const ATTACK_RANGE := " + _number(16.0 + 24.0 * axes["agency"]),
-            )
-    elif name == "pipeline":
-        if "grind" in axes:
-            body = _swap_constant(
-                body, "const QUOTA := 4",
-                "const QUOTA := " + str(2 + int(6.0 * axes["grind"] + 0.5)),
-            )
-        if "agency" in axes:
-            body = _swap_constant(
-                body, "const RADIUS := 12.0",
-                "const RADIUS := " + _number(8.0 + 12.0 * axes["agency"]),
-            )
-        if "risk" in axes:
-            # High risk shortens the completion window but never removes
-            # enough time for a low-end machine to finish the 4-load demo.
-            max_frames = round(max_frames * (1.5 - 0.5 * axes["risk"]))
-
-    fmt = {"name": name, "version": ARCHETYPE_CONTENT_VERSION}
-    title = "".join(part.capitalize() for part in name.split("_")) + "Main"
-    return {
-        f"scenes/archetypes/{name}/main.tscn": _SCENE.format(name=name, title=title),
-        f"scripts/archetypes/{name}/player_controller.gd": _CONTROLLER.format(speed=speed, **fmt),
-        f"scripts/archetypes/{name}/core_loop.gd": _LOOP_HEADER.format(
-            max_frames=max_frames, complete=COMPLETE_MARKER, failed=FAILED_MARKER,
-            instruction=_INSTRUCTIONS[name], interaction="", **fmt
-        ) + body,
-    }
+    expected = archetype_files(name, operator_axes=operator_axes)
+    if not isinstance(files, Mapping) or (SOURCE_PATH in files) != (SOURCE_PATH in expected):
+        return None
+    return expected if all(files.get(path) == body for path, body in expected.items()) else None
 
 
 def verify_archetype_content(
     files: Mapping[str, str], name: str, *, operator_axes: Optional[Mapping[str, float]] = None,
 ) -> bool:
-    """Source-verification after all independent Godot/quest file writers."""
-    return isinstance(files, Mapping) and all(
-        files.get(path) == body
-        for path, body in archetype_files(name, operator_axes=operator_axes).items()
-    )
+    """Validate the emitted prototype against the canonical operator settings."""
+    return verified_archetype_files(files, name, operator_axes=operator_axes) is not None
 
 
 def attach_archetype_content(
     files: Mapping[str, str], name: str, *,
     operator_axes: Optional[Mapping[str, float]] = None,
+    tuning: Optional[Mapping[str, float]] = None,
 ) -> Dict[str, str]:
     """Layer ``name``'s playable slice onto an emitted project (additive only).
 
@@ -759,7 +675,7 @@ def attach_archetype_content(
         raise ValueError("playable project file identity or source is invalid")
     key = name if name in content_archetypes() else "extraction"
     out = dict(files)
-    for path, body in archetype_files(key, operator_axes=operator_axes).items():
+    for path, body in archetype_files(key, operator_axes=operator_axes, tuning=tuning).items():
         if path in out and out[path] != body:
             raise ValueError("playable archetype output collides with existing source: " + path)
         out[path] = body
