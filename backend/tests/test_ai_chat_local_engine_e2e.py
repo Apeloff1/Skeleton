@@ -36,14 +36,10 @@ from skeleton.api.engine_service import (
 from skeleton.contracts.conversation import (
     ConversationAuthorType,
     ConversationMessage,
+    ConversationThreadState,
 )
 from skeleton.intelligence.execution_runtime import ExecutionVerificationDecision
-from skeleton.persistence.conversation_repository import (
-    ConversationConflict,
-    ConversationNotFound,
-    ConversationRepositoryError,
-    SQLiteConversationRepository,
-)
+from skeleton.persistence.conversation_repository import SQLiteConversationRepository
 from skeleton.persistence.execution_repository import SQLiteExecutionRepository
 from skeleton.provider_runtime import ProviderRegistry
 from skeleton.skills.tool_runtime import AsyncToolRuntime
@@ -82,17 +78,47 @@ def test_isolated_auth_fixture_preserves_missing_dev_and_anonymous_identity_deni
 
 @pytest.fixture(autouse=True)
 def _isolate_backend_route_imports(monkeypatch):
-    """A route imported against test modules must not leak into later HTTP tests."""
+    """Use one real route and an isolated SQLite turn journal per scenario."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    if "routes.gameforge_auth" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "routes.gameforge_auth", _fixture_gameforge_auth())
+
+    # core.conversations loads without Mongo I/O. Keep its production
+    # thread-readability checks in place when injecting SQLite storage.
+    from core.chat_turn_lifecycle import ChatTurnLifecycle
+    from skeleton.persistence.chat_turn_repository import SQLiteChatTurnRepository
+
+    class AsyncChatTurnAuthority:
+        def __init__(self, repository):
+            self.repository = repository
+
+        def __getattr__(self, name):
+            target = getattr(self.repository, name)
+
+            async def invoke(*args, **kwargs):
+                return target(*args, **kwargs)
+
+            return invoke
+
+    routes = importlib.import_module("routes")
     previous = sys.modules.get("routes.ai")
-    yield
-    if previous is None:
-        sys.modules.pop("routes.ai", None)
-    else:
-        sys.modules["routes.ai"] = previous
-
-
-class ConversationStorageUnavailable(ConversationRepositoryError):
-    pass
+    previous_attr = vars(routes).get("ai")
+    journal = SQLiteChatTurnRepository()
+    try:
+        route = importlib.import_module("routes.ai")
+        monkeypatch.setattr(route, "chat_turn_lifecycle", ChatTurnLifecycle(AsyncChatTurnAuthority(journal)))
+        yield
+    finally:
+        journal.close()
+        # from routes import ai may resolve the package attribute directly.
+        if previous is None:
+            sys.modules.pop("routes.ai", None)
+        else:
+            sys.modules["routes.ai"] = previous
+        if previous_attr is None:
+            vars(routes).pop("ai", None)
+        else:
+            routes.ai = previous_attr
 
 
 class SQLiteAsyncConversationAuthority:
@@ -292,24 +318,41 @@ class FailAssistantCommitOnceAuthority(SQLiteAsyncConversationAuthority):
         return await super().commit_assistant_message(*args, **kwargs)
 
 
-def _load_backend_ai_route(monkeypatch):
-    """Load the route without requiring the production Mongo adapter."""
-
-    backend_root = Path(__file__).resolve().parents[1]
-    monkeypatch.syspath_prepend(str(backend_root))
-
-    if "core.conversations" not in sys.modules:
-        conversations = ModuleType("core.conversations")
-        conversations.ConversationStorageUnavailable = ConversationStorageUnavailable
-        conversations.ConversationConflict = ConversationConflict
-        conversations.conversation_authority = object()
-        monkeypatch.setitem(sys.modules, "core.conversations", conversations)
-
-    if "routes.gameforge_auth" not in sys.modules:
-        auth = _fixture_gameforge_auth()
-        monkeypatch.setitem(sys.modules, "routes.gameforge_auth", auth)
-
+def _sqlite_chat_route(monkeypatch, authority_type, *, consumer=False):
     route = importlib.import_module("routes.ai")
+
+    async def verify_reference_storage_indexes():
+        """Check the real SQLite schema and owner before starting a turn."""
+        owner = route.conversation_authority
+        if not isinstance(owner, authority_type):
+            raise RuntimeError("SQLite conversation authority is not bound")
+        conversation = owner.repository
+        turn = route.chat_turn_lifecycle.authority.repository
+        conversation_schema = {
+            "conversation_thread", "conversation_message", "conversation_chat_execution",
+            "idx_conversation_thread_owner", "idx_conversation_message_thread",
+        }
+        if consumer:
+            conversation_schema.add("fixture_chat_execution")
+        turn_schema = {
+            "ai_chat_turn_operation", "ai_chat_turn_event", "ai_chat_turn_ownership_audit",
+            "idx_ai_chat_turn_owner", "idx_ai_chat_turn_event_order",
+        }
+        for store, required in ((conversation, conversation_schema), (turn, turn_schema)):
+            with store._lock:
+                found = {row[0] for row in store._connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type IN ('table', 'index')"
+                ).fetchall()}
+                foreign_keys = store._connection.execute("PRAGMA foreign_keys").fetchone()[0]
+            if not required.issubset(found) or foreign_keys != 1:
+                raise RuntimeError("canonical test storage and event custody indexes are unavailable")
+
+    monkeypatch.setattr(route, "initialize_chat_runtime", verify_reference_storage_indexes)
+    return route
+
+
+def _load_backend_ai_route(monkeypatch):
+    route = _sqlite_chat_route(monkeypatch, SQLiteAsyncConversationAuthority)
 
     # This fixture uses an in-process operator callable, not an on-disk model.
     # Only the model-selection projection is synthetic: read the real engine
@@ -356,32 +399,6 @@ def _load_backend_ai_route(monkeypatch):
 
     monkeypatch.setattr(route, "model_catalog", fixture_callable_catalog)
 
-    # Product chat now journals every turn through a durable authority. These
-    # tests deliberately replace production Mongo conversation storage with
-    # SQLite, so isolate the turn journal as well; otherwise the module-global
-    # Motor authority can retain an event loop from a previous pytest case.
-    from core.chat_turn_lifecycle import ChatTurnLifecycle
-    from skeleton.persistence.chat_turn_repository import SQLiteChatTurnRepository
-
-    class _AsyncChatTurnAuthority:
-        def __init__(self, repository):
-            self.repository = repository
-
-        def __getattr__(self, name):
-            target = getattr(self.repository, name)
-
-            async def invoke(*args, **kwargs):
-                return target(*args, **kwargs)
-
-            return invoke
-
-    monkeypatch.setattr(
-        route,
-        "chat_turn_lifecycle",
-        ChatTurnLifecycle(
-            _AsyncChatTurnAuthority(SQLiteChatTurnRepository())
-        ),
-    )
     return route
 
 
@@ -1389,7 +1406,6 @@ async def test_cancelled_deferred_turn_closes_lineage_and_does_not_poison_next_h
 import json
 from backend.tests.chat_runtime_fixtures import SQLiteAsyncConversationAuthority as _consumer_SQLiteAsyncConversationAuthority
 from skeleton.ai.runtime.inference import CallableLocalModel, LocalInferenceCancelled, LocalInferenceEngine, LocalInferenceRequest, LocalInferenceResult, LocalModelAdapter, ReferenceNGramModel
-from skeleton.persistence.conversation_repository import ConversationRepositoryError, SQLiteConversationRepository
 from skeleton.testing.local_inference_fixtures import local_serving_resources as local_serving_resources
 
 class _consumer_FailAssistantCommitOnceAuthority(_consumer_SQLiteAsyncConversationAuthority):
@@ -1406,66 +1422,7 @@ class _consumer_FailAssistantCommitOnceAuthority(_consumer_SQLiteAsyncConversati
 
 
 def _consumer_load_backend_ai_route(monkeypatch):
-    """Load the route without requiring the production Mongo adapter."""
-    backend_root = Path(__file__).resolve().parents[1]
-    monkeypatch.syspath_prepend(str(backend_root))
-    if 'core.conversations' not in sys.modules:
-        conversations = ModuleType('core.conversations')
-        conversations.ConversationStorageUnavailable = ConversationStorageUnavailable
-        conversations.ConversationConflict = ConversationConflict
-        conversations.conversation_authority = object()
-        monkeypatch.setitem(sys.modules, 'core.conversations', conversations)
-    if 'routes.gameforge_auth' not in sys.modules:
-        auth = _fixture_gameforge_auth()
-        monkeypatch.setitem(sys.modules, 'routes.gameforge_auth', auth)
-    route = importlib.import_module('routes.ai')
-    from skeleton.persistence.chat_turn_repository import SQLiteChatTurnRepository
-    from core.chat_turn_lifecycle import ChatTurnLifecycle
-
-    class _AsyncChatTurnAuthority:
-
-        def __init__(self, repository):
-            self.repository = repository
-
-        def __getattr__(self, name):
-            target = getattr(self.repository, name)
-
-            async def invoke(*args, **kwargs):
-                return target(*args, **kwargs)
-            return invoke
-    monkeypatch.setattr(route, 'chat_turn_lifecycle', ChatTurnLifecycle(_AsyncChatTurnAuthority(SQLiteChatTurnRepository())))
-
-    async def verify_reference_storage_indexes():
-        """Check actual fixture SQLite custody, not production Mongo substitutes.
-
-        A consumer HTTP test intentionally uses SQLite reference stores. The
-        production initializer depends on live Motor indexes; asserting those
-        against a placeholder would test nothing. Verify real SQLite schema
-        and owner identity before any chat request can start.
-        """
-        owner = route.conversation_authority
-        if not isinstance(owner, _consumer_SQLiteAsyncConversationAuthority):
-            raise RuntimeError('consumer conversation authority is not bound')
-        conversation = owner.repository
-        turn = route.chat_turn_lifecycle.authority.repository
-        expected = (
-            (conversation, {'conversation_thread', 'conversation_message', 'fixture_chat_execution',
-                            'idx_conversation_thread_owner', 'idx_conversation_message_thread'}),
-            (turn, {'ai_chat_turn_operation', 'ai_chat_turn_event',
-                    'ai_chat_turn_ownership_audit', 'idx_ai_chat_turn_owner',
-                    'idx_ai_chat_turn_event_order'}),
-        )
-        for store, required in expected:
-            with store._lock:
-                found = {row[0] for row in store._connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type IN ('table', 'index')"
-                ).fetchall()}
-                foreign_keys = store._connection.execute('PRAGMA foreign_keys').fetchone()[0]
-            if not required.issubset(found) or foreign_keys != 1:
-                raise RuntimeError('canonical test storage and event custody indexes are unavailable')
-
-    monkeypatch.setattr(route, 'initialize_chat_runtime', verify_reference_storage_indexes)
-    return route
+    return _sqlite_chat_route(monkeypatch, _consumer_SQLiteAsyncConversationAuthority, consumer=True)
 
 
 def _local_fixture_identity(model_id, corpus):
@@ -1764,6 +1721,31 @@ async def test_deferred_chat_reconnect_finalizes_from_engine_handoff_without_ori
     assert replay['terminal'] is True
     assert replay['replayed'] is True
     assert replay['assistant_message']['message_id'] == finalized['assistant_message']['message_id']
+    assert len(local_calls) == 1
+
+    # Lose read permission after the committed response is selected, before
+    # the caller can see it. A stale replay must not disclose the old answer.
+    original_projection = route._replayed_cooperation
+
+    async def retire_during_replay(**kwargs):
+        result = await original_projection(**kwargs)
+        assert kwargs["tenant_id"] == TENANT and kwargs["owner_id"] == OWNER
+        reopened.set_state(
+            thread.thread_id, tenant_id=TENANT, owner_id=OWNER,
+            expected_version=kwargs["thread"].version, state=ConversationThreadState.DELETING,
+        )
+        return result
+
+    # Only activate the read-side recheck. This SQLite test does not issue
+    # source proofs or exercise a production Mongo epoch.
+    monkeypatch.setattr(reopened_authority, "canonical_source_epoch", object(), raising=False)
+    monkeypatch.setattr(route, "_replayed_cooperation", retire_during_replay)
+    with pytest.raises(HTTPException) as denied:
+        await route.get_ai_chat_turn(
+            thread.thread_id, "deferred-1", user={"email": OWNER, "tenant_id": TENANT}
+        )
+    assert denied.value.status_code == 404
+    assert denied.value.detail == "Conversation not found"
     assert len(local_calls) == 1
     await coordinator.shutdown()
     reopened.close()
