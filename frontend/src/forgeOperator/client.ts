@@ -102,6 +102,7 @@ export function buildRunBody(req: EngineRunRequest): Record<string, unknown> {
 export function buildIntakeBody(req: EngineIntakeRequest): Record<string, unknown> {
   const body: Record<string, unknown> = {
     answers: req.answers && typeof req.answers === 'object' ? req.answers : {},
+    ...(req.include_files === true ? { include_files: true } : {}),
     target: req.target,
     playtest: req.playtest,
     repair_mode: req.repair_mode,
@@ -194,6 +195,26 @@ export function sendAppCockpit(command: string, opts: ClientOpts = {}): Promise<
   );
 }
 
+/** Structured targets return one text document. A Godot ZIP is never inferred
+ * from a successful JSON/YAML run or from an arbitrary server-supplied path. */
+async function verifiedBlueprint(data: EngineRunPayload, target: 'json' | 'yaml'): Promise<boolean> {
+  const receipt = data.structured_export;
+  const path = `blueprint.${target}`;
+  const text = data.files?.[path];
+  if (!receipt || receipt.target !== target || receipt.path !== path ||
+      data.ledger?.valid !== true || data.forge?.verification?.accepted !== true ||
+      data.run?.succeeded !== true || !Array.isArray(data.run.stages) ||
+      !data.run.stages.some(row => row?.name === 'seal' && row.status === 'SUCCEEDED') ||
+      !data.files || Object.keys(data.files).length !== 1 || data.file_names?.length !== 1 || data.file_names[0] !== path ||
+      typeof text !== 'string' || !text.length || text.length > 262144 || receipt.bytes > 262144 ||
+      !/^[0-9a-f]{64}$/.test(receipt.sha256)) return false;
+  try {
+    if (new TextEncoder().encode(text).length !== receipt.bytes) return false;
+    const { CryptoDigestAlgorithm, digestStringAsync } = await import('expo-crypto');
+    return await digestStringAsync(CryptoDigestAlgorithm.SHA256, text) === receipt.sha256;
+  } catch { return false; }
+}
+
 // Pick the destination once, before dispatch. A timeout, 401 or server error
 // never permits retrying the build against the other authority.
 async function postOperatorBuild(
@@ -238,6 +259,12 @@ async function postOperatorBuild(
       (!token && result.data.gateway?.schema !== 'skeleton.forge_gateway.v1') ||
       (operation === 'intake' && typeof result.data.intake?.vision !== 'string'))) {
     return { ...result, ok: false, data: null, error: 'invalid_forge_report' };
+  }
+  if (result.ok && result.data?.succeeded && body.include_files === true &&
+      (body.target === 'json' || body.target === 'yaml')) {
+    const verified = await verifiedBlueprint(result.data, body.target);
+    if (opts.signal?.aborted) return { ok: false, status: 0, data: null, error: 'aborted', rid: result.rid };
+    if (!verified) return { ...result, ok: false, data: null, error: 'invalid_blueprint' };
   }
   return result;
 }

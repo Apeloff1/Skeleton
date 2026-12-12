@@ -271,7 +271,7 @@ export function useOperatorRun() {
       playtest: opts.playtest,
       repair_mode: opts.repair_mode,
       answers: opts.answers,
-      include_files: false,
+      include_files: opts.target !== 'godot',
     };
     const seal = opts.seal ?? null;
     const sealPresent = !!(seal?.seal && String(seal.seal).trim());
@@ -318,6 +318,7 @@ export function useOperatorRun() {
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     const req: EngineIntakeRequest = {
+      include_files: opts.target !== 'godot',
       answers: opts.answers && typeof opts.answers === 'object' ? opts.answers : {},
       archetype: opts.archetype,
       target: opts.target,
@@ -332,7 +333,7 @@ export function useOperatorRun() {
       playtest: opts.playtest,
       repair_mode: opts.repair_mode,
       answers: req.answers,
-      include_files: false,
+      include_files: opts.target !== 'godot',
     };
     const seal = opts.seal ?? null;
     const sealPresent = !!(seal?.seal && String(seal.seal).trim());

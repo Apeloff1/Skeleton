@@ -24,7 +24,8 @@ function OperatorSession({ initialTab = null }: OperatorScreenProps) {
   const [vision, setVision] = React.useState('');
   const [era, setEra] = React.useState('');
   const [target, setTarget] = React.useState<MaterialiseTarget>('godot');
-  const [playtest, setPlaytest] = React.useState<PlaytestMode>('auto');
+  const [godotPlaytest, setPlaytest] = React.useState<PlaytestMode>('auto');
+  const playtest = target === 'godot' ? godotPlaytest : 'off';
   const [repairMode, setRepairMode] = React.useState<RepairMode>('suggest');
   /** Caller-supplied seal — never hardcoded; lives only in component state. */
   const [seal, setSeal] = React.useState('');

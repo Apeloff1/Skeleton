@@ -20,6 +20,7 @@ export type OperatorErrorKind =
   | 'engine_unconfigured'
   | 'gateway_unavailable'
   | 'outcome_unknown'
+  | 'invalid_blueprint'
   | 'seal_missing'
   | 'seal_invalid'
   | 'seal_unavailable'
@@ -51,6 +52,7 @@ const HINTS: Record<OperatorErrorKind, string> = {
   rate_limited: 'Wait a minute before starting another build.',
   engine_unconfigured: 'Clear the operator seal to use your account, or configure the engine origin.',
   gateway_unavailable: 'Check the local Forge services and gateway configuration.',
+  invalid_blueprint: 'The file or its verification record is missing, oversized or inconsistent. The download is blocked.',
   outcome_unknown: 'The build may have started. Check its status before submitting again.',
   seal_missing: 'This action is sealed. Paste an x-gf-seal minted for this engine in Connection.',
   seal_invalid: 'The engine rejected the seal (expired, wrong key or malformed). Mint a fresh one.',
@@ -160,6 +162,7 @@ export function toOperatorError(failure: TransportFailure, opts: OperatorErrorOp
     });
     if (status === 0 && transport === 'engine_unconfigured') return rejected('engine_unconfigured', 'No usable engine address.');
     if (status === 0 && transport === 'auth_unavailable') return rejected('sign_in', 'Account unavailable.');
+    if (transport === 'invalid_blueprint') return rejected('invalid_blueprint', 'Blueprint verification failed.');
     if (status === 429) return rejected('rate_limited', 'Build limit reached.');
     if (opts.gateway) {
       if (status === 401) return rejected('sign_in', 'Sign-in required.');

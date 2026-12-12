@@ -8,6 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { compileFunction } = require('node:vm');
 const ts = require('typescript');
+const { Buffer } = require('node:buffer');
+const { createHash } = require('node:crypto');
 
 function load(relative, imports = {}) {
   const source = fs.readFileSync(path.resolve(__dirname, '../../src', relative), 'utf8');
@@ -48,6 +50,10 @@ function fixture(t, handler, engine = 'https://engine.test') {
   const client = load('forgeOperator/client.ts', {
     '../utils/apiClient': api, '../utils/apiBase': base, '../forgeGateway/client': gateway,
     '../forgeGateway/model': model, './errors': errors,
+    'expo-crypto': {
+      CryptoDigestAlgorithm: { SHA256: 'sha256' },
+      digestStringAsync: async (algo, value) => createHash(algo).update(value).digest('hex'),
+    },
   });
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     calls.push({ url, ...init });
@@ -179,13 +185,14 @@ test('one dispatch owns the run slot until settlement and cancelled reports cann
     './client': client, './errors': errors, './commands': {}, './cockpitSummary': {},
   });
   const run = hooks.useOperatorRun();
-  const first = run.startEngine(request);
+  const input = { ...request, target: 'godot' };
+  const first = run.startEngine(input);
   const duplicate = run.startIntake(request);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 1);
   await duplicate;
   run.cancel();
-  const second = run.startIntake(request);
+  const second = run.startIntake(input);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 2);
   pending[0](Response.json({ ...report, succeeded: false }));
@@ -197,11 +204,50 @@ test('one dispatch owns the run slot until settlement and cancelled reports cann
   assert.equal(state.phase, 'done');
   assert.equal(state.enginePayload.succeeded, true);
   assert.equal(state.sealAttached, false);
-  const third = run.startEngine({ ...request, seal: { seal: 'operator-fixture' } });
+  const third = run.startEngine({ ...input, seal: { seal: 'operator-fixture' } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 3);
   pending[2](Response.json(report));
   await third;
   assert.equal(state.sealAttached, true);
   assert.doesNotMatch(JSON.stringify(state), /operator-fixture/);
+});
+
+test('JSON and YAML are available only as one bounded verified data file for this target', async t => {
+  let result;
+  const { client, calls } = fixture(t, () => Response.json(result));
+  for (const target of ['json', 'yaml']) {
+    const path = 'blueprint.' + target;
+    const text = target === 'json' ? '{"name":"星"}' : 'name: 星\n';
+    const data = {
+      ...report, files: { [path]: text }, file_names: [path],
+      structured_export: { target, path, bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') },
+      run: { succeeded: true, stages: [{ name: 'seal', status: 'SUCCEEDED' }] },
+      ledger: { valid: true }, forge: { verification: { accepted: true } },
+    };
+    result = data;
+    const input = { ...request, target, include_files: true };
+    for (const method of ['engineRun', 'engineIntake']) {
+      assert.equal((await client[method](input)).data.files[path], text);
+      assert.equal(JSON.parse(calls.at(-1).body).include_files, true);
+    }
+    for (const corrupt of [
+      row => { row.files[path] += ' '; },
+      row => { row.files['other.json'] = '{}'; },
+      row => { row.structured_export.sha256 = 'f'.repeat(64); },
+      row => { row.structured_export.bytes++; },
+      row => { row.structured_export.path = '../' + path; },
+      row => { row.structured_export.target = 'godot'; },
+      row => { row.forge.verification.accepted = false; },
+      row => { row.ledger.valid = false; },
+      row => { row.run.stages = []; },
+      row => { row.run.stages = 'untrusted'; },
+    ]) {
+      result = structuredClone(data);
+      corrupt(result);
+      const failed = await client.engineRun(input);
+      assert.equal(failed.error, 'invalid_blueprint');
+      assert.equal(failed.data, null);
+    }
+  }
 });

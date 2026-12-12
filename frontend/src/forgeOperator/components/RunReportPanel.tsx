@@ -3,8 +3,8 @@
  * forgeOperator/runReport helpers over the last EngineRunPayload.
  */
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { Banner, Card, Meter, SectionTitle, StatusPill } from '../../skeletonForge/components/primitives';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Banner, Button, Card, Meter, SectionTitle, StatusPill } from '../../skeletonForge/components/primitives';
 import { C, TONE_COLOR } from '../../skeletonForge/components/theme';
 import type { Tone } from '../../skeletonForge/run';
 import type { EngineRunPayload, EngineRunRequest } from '../types';
@@ -76,6 +76,9 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
   }
 
   const runId = payload.run?.run_id;
+  const blueprint = request?.include_files && payload.succeeded && payload.structured_export?.target === request.target
+    ? payload.structured_export : undefined;
+  const content = blueprint && payload.files?.[blueprint.path];
   const sealStage = stages.find((s) => s.name === 'seal');
   const sealOk = sealStage?.state === 'ok' || sealStage?.state === 'retried';
 
@@ -116,6 +119,32 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
         </Text>
         {sealStage?.error ? <Banner tone="bad">{sealStage.error}</Banner> : null}
       </Card>
+
+      {blueprint && content ? (
+        <Card label="Verified blueprint" testID="operator-report-blueprint">
+          <Text style={st.cardTitle}>{blueprint.path} · {blueprint.bytes} bytes</Text>
+          <Text style={st.detail}>Data only. The checksum matches the emitted blueprint.</Text>
+          <Text selectable style={st.muted}>SHA-256 {blueprint.sha256}</Text>
+          {Platform.OS === 'web' ? (
+            <Button label="Download blueprint" tone="secondary" onPress={() => {
+              const blob = new Blob([content], { type: blueprint.target === 'json' ? 'application/json' : 'application/yaml' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              try {
+                link.href = url;
+                link.download = blueprint.path;
+                document.body.appendChild(link);
+                link.click();
+              } finally {
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
+              }
+            }} testID="operator-blueprint-download" />
+          ) : (
+            <Text selectable style={st.detail} accessibilityLabel="Select blueprint text to copy">{content}</Text>
+          )}
+        </Card>
+      ) : null}
 
       <Card label="Playtest" testID="operator-report-playtest">
         <View style={st.head}>

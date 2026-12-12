@@ -147,7 +147,7 @@ export default function IntakePanel({
           ))}
         </View>
 
-        <Text style={st.label}>Playtest</Text>
+        <Text style={st.label}>{target === 'godot' ? 'Playtest' : 'Blueprint only · playtest requires Godot'}</Text>
         <View style={st.row} accessibilityRole="radiogroup" accessibilityLabel="Intake playtest mode">
           {PLAYTEST_MODES.map((m) => (
             <Chip
@@ -155,7 +155,7 @@ export default function IntakePanel({
               label={m}
               selected={playtest === m}
               onPress={() => onChangePlaytest(m)}
-              disabled={busy}
+              disabled={busy || target !== 'godot'}
               testID={`operator-intake-playtest-${m}`}
             />
           ))}
