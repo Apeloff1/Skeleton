@@ -9,6 +9,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from core.forge_source_export import project_source, safe_export_path as _safe_export_path
 from core.game_console_build import (
     get_forge_build, get_forge_project, list_forge_builds, list_forge_projects,
     register_forge_source_handler, resume_forge_build,
@@ -21,28 +22,6 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 router = APIRouter(prefix="/api/skeleton", tags=["skeleton-gameforge"])
-
-_EXPORT_SEGMENT = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
-_EXPORT_DEVICES = {"con", "nul", "aux", "prn"} | {
-    f"{prefix}{index}" for prefix in ("com", "lpt") for index in range(1, 10)
-}
-
-
-def _safe_export_path(name: str) -> bool:
-    """Match the limited portable ZIP path contract before returning files."""
-    if not isinstance(name, str) or not name or len(name) > 240:
-        return False
-    if "\\" in name or ":" in name or name.startswith("/"):
-        return False
-    parts = name.split("/")
-    return all(
-        part and part not in {".", ".."} and not part.startswith(".")
-        and part.rstrip(" .") == part
-        and _EXPORT_SEGMENT.fullmatch(part) is not None
-        and part.split(".")[0].casefold() not in _EXPORT_DEVICES
-        for part in parts
-    )
-
 
 class RunRequest(BaseModel):
     vision: str = Field(default="", max_length=4000)
@@ -301,55 +280,7 @@ def run(req: RunRequest) -> Dict[str, Any]:
     payload = dict(payload)
     payload["file_names"] = sorted(files)
     if req.include_files:
-        manifest = payload.get("source_manifest")
-        ready = (
-            req.target == "godot"
-            and payload.get("succeeded") is True
-            and isinstance(manifest, dict)
-            and manifest.get("schema") == "skeleton.forge.source_manifest.v1"
-            and isinstance(manifest.get("sha256"), str)
-            and len(manifest["sha256"]) == 64
-            and manifest.get("file_count") == len(files)
-            and isinstance(files, dict)
-            and 0 < len(files) <= 256
-        )
-        source_bytes = 0
-        if ready:
-            for name, body in files.items():
-                if not _safe_export_path(name) or not isinstance(body, str):
-                    ready = False
-                    break
-                try:
-                    source_bytes += len(body.encode("utf-8"))
-                except UnicodeEncodeError:
-                    ready = False
-                    break
-                if source_bytes > 8 * 1024 * 1024:
-                    ready = False
-                    break
-        if ready:
-            # The build's manifest is evidence, not authority by assertion.
-            # Recompute against the exact source returned to this caller.
-            # Size limits run first, then the source projector validates all
-            # paths and content, then the full SHA-256 inventory must match.
-            from skeleton.forge.source_manifest import source_manifest
-            try:
-                ready = source_manifest(files) == manifest
-            except (ValueError, TypeError, UnicodeError):
-                ready = False
-        if ready:
-            payload["source_export"] = {
-                "status": "ready",
-                "bytes": source_bytes,
-                "file_count": len(files),
-                "manifest_sha256": manifest["sha256"],
-            }
-        else:
-            payload["source_export"] = {
-                "status": "unavailable",
-                "reason": "Godot source export unavailable (build failed, unsealed, or exceeds 256 files / 8 MiB)",
-            }
-            payload.pop("files", None)
+        project_source(payload, admitted=req.target == "godot" and payload.get("succeeded") is True)
     else:
         payload.pop("files", None)
     return payload

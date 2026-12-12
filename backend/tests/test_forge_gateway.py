@@ -369,3 +369,110 @@ def test_bff_producer_and_actual_engine_charter_consumer_require_same_role_secre
     assert reached == ([caller.actor] if expected_status == 200 else [])
     assert SECRET not in response.text
     assert "authorization" not in headers
+
+
+@pytest.mark.parametrize("operation,brief", [
+    ("run", {"vision": "A small platformer. Jump across three ledges to the flag."}),
+    ("intake", {"answers": {"genre": "platformer", "goal": "reach the flag"}}),
+])
+def test_godot_operator_export_is_bound_to_original_result(engine, operation, brief):
+    from skeleton.forge.source_manifest import source_manifest
+
+    response = TestClient(_app(ALICE)).post(
+        f"/api/forge-gateway/gameforge/{operation}",
+        json={**brief, "target": "godot", "playtest": "off", "include_files": True},
+    )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    payload = response.json()
+    assert payload["succeeded"] and "project.godot" in payload["files"], payload.get("source_export")
+    assert payload["source_manifest"] == source_manifest(payload["files"])
+    assert payload["source_export"]["manifest_sha256"] == payload["source_manifest"]["sha256"]
+    assert len(engine.requests) == 1
+
+
+def test_queued_source_resume_uses_original_actor_result_without_rebuilding(engine):
+    from skeleton.forge.source_manifest import source_manifest
+
+    client = TestClient(_app(ALICE))
+    ack = client.post("/api/forge-gateway/game/build", json={
+        "brief": "A small platformer. Core loop: jump over a gap.", "playtest": "off", "include_files": True,
+    }).json()
+    view = _poll(client, ack["status_ref"])
+    assert view["status"] == "succeeded"
+    result = view["result"]
+    assert result["source_manifest"] == source_manifest(result["files"])
+    assert result["source_export"]["origin"] == "gateway_transport"
+    assert result["source_export"]["manifest_sha256"] == result["source_manifest"]["sha256"]
+    assert TestClient(_app(BOB)).get(ack["status_ref"]).status_code == 404
+    resumed = client.get(ack["status_ref"])
+    assert resumed.headers["cache-control"] == "private, no-store"
+    assert resumed.json()["result"] == result
+    assert sum(r.method == "POST" for r in engine.requests) == 1
+
+
+@pytest.mark.parametrize("fault", [
+    "ledger", "seal", "duplicate_seal", "verification", "failed", "digest", "same_size_tamper",
+    "extra", "oversize", "unsafe", "no_manifest", "case_alias", "omitted", "unsolicited",
+])
+def test_operator_gateway_denies_unverified_or_unsolicited_archive(fault):
+    from skeleton.forge.source_manifest import source_manifest
+
+    files = {"project.godot": "original"}
+    report = {
+        "succeeded": True, "ledger": {"valid": True}, "forge": {"verification": {"accepted": True}},
+        "run": {"succeeded": True, "stages": [{"name": "seal", "status": "SUCCEEDED"}]},
+        "files": files, "file_names": sorted(files), "source_manifest": source_manifest(files),
+        "source_export": {"status": "ready"},
+    }
+    if fault == "ledger":
+        report["ledger"]["valid"] = False
+    elif fault == "seal":
+        report["run"]["stages"][0]["status"] = "FAILED"
+    elif fault == "duplicate_seal":
+        report["run"]["stages"] *= 2
+    elif fault == "verification":
+        report["forge"]["verification"]["accepted"] = False
+    elif fault == "failed":
+        report["succeeded"] = False
+    elif fault == "digest":
+        report["source_manifest"]["sha256"] = "0" * 64
+    elif fault == "same_size_tamper":
+        files["project.godot"] = "tampered"
+    elif fault == "extra":
+        files["extra.gd"] = ""
+    elif fault == "oversize":
+        files["project.godot"] = "x" * (8 * 1024 * 1024 + 1)
+    elif fault == "unsafe":
+        files["../bad"] = ""
+    elif fault == "no_manifest":
+        report.pop("source_manifest")
+    elif fault == "case_alias":
+        files["PROJECT.godot"] = ""
+    elif fault == "omitted":
+        report["files_omitted"] = True
+    gw._project_sources("gameforge.run", report, gw.caller_from_user(ALICE), "",
+                        {"target": "godot", "include_files": fault != "unsolicited"})
+    assert "files" not in report
+    assert report.get("source_export", {}).get("status") != "ready"
+
+
+@pytest.mark.parametrize("target", ["json", "yaml", "unexpected"])
+def test_only_the_bound_structured_document_may_leave_gateway(target):
+    import hashlib
+
+    name = f"blueprint.{target}"
+    content = "example"
+    base = {
+        "succeeded": True, "ledger": {"valid": True}, "forge": {"verification": {"accepted": True}},
+        "run": {"succeeded": True, "stages": [{"name": "seal", "status": "SUCCEEDED"}]},
+        "file_names": [name], "structured_export": {
+            "target": target, "path": name, "bytes": len(content), "sha256": hashlib.sha256(content.encode()).hexdigest(),
+        },
+    }
+    for files in ({name: content}, {name: "changed"}, {name: content, "project.godot": ""}):
+        report = {**base, "files": files}
+        gw._project_sources("gameforge.intake", report, gw.caller_from_user(ALICE), "",
+                            {"target": target, "include_files": True})
+        assert ("files" in report) == (target in ("json", "yaml") and files == {name: content})
+        assert "source_export" not in report
