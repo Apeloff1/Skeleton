@@ -37,16 +37,16 @@ _LAZY_EXPORTS = {
 __all__ = ["__version__", "__codename__"]
 __all__ += list(_LAZY_EXPORTS)
 
-# Eagerly bind common subpackages so dotted-path tools (unittest.mock.patch,
-# pytest collection) can resolve skeleton.ai, skeleton.forge, etc. without
-# relying on __getattr__ timing. These imports are lightweight package
-# markers; heavy dependencies remain lazy inside the packages.
-for _sub in ("ai", "forge", "api", "app", "application", "kernel"):
-    try:
-        globals()[_sub] = import_module(f"{__name__}.{_sub}")
-    except Exception:
-        pass
-del _sub
+# Keep dotted-path tooling compatible without importing application services,
+# the provider runtime or the game builder into disposable parser processes.
+_SUBPACKAGES = {
+    "ai": lambda: import_module("skeleton.ai"),
+    "forge": lambda: import_module("skeleton.forge"),
+    "api": lambda: import_module("skeleton.api"),
+    "app": lambda: import_module("skeleton.app"),
+    "application": lambda: import_module("skeleton.application"),
+    "kernel": lambda: import_module("skeleton.kernel"),
+}
 
 
 def _load_reviewed_export_owner(module_name: str):
@@ -77,16 +77,13 @@ def _load_reviewed_export_owner(module_name: str):
 
 
 def __getattr__(name: str) -> Any:
+    load_package = _SUBPACKAGES.get(name)
+    if load_package is not None:
+        module = load_package()
+        globals()[name] = module
+        return module
     target = _LAZY_EXPORTS.get(name)
     if target is None:
-        # Bind existing subpackages on first access so tools such as
-        # unittest.mock.patch can resolve dotted paths like skeleton.ai.*
-        import importlib.util
-        spec = importlib.util.find_spec(f"{__name__}.{name}")
-        if spec is not None and spec.submodule_search_locations is not None:
-            module = import_module(f"{__name__}.{name}")
-            globals()[name] = module
-            return module
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module_name, attribute = target
     value = getattr(_load_reviewed_export_owner(module_name), attribute)
@@ -95,4 +92,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(__all__) | set(_SUBPACKAGES))
