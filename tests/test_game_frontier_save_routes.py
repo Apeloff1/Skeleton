@@ -102,3 +102,36 @@ def test_sparse_replay_cursor_and_context_bound(client):
     full = client.get(path).json()
     assert full["head_digest"] == write["head_digest"]
     assert full["ai_context"] == [f["event"] for f in frames[-64:]]
+
+
+def test_restore_recomputes_real_simulation_receipt_on_unchanged_source(client, monkeypatch):
+    from skeleton.forge.game_frontier_studio_document import create_authoring_project, authored_document
+
+    project = create_authoring_project("p1", width=7, height=7)
+    original = authored_document(project)
+
+    async def source(scope, project_id):
+        assert scope == {"tenant_id": "t1", "owner_id": "e@x"} and project_id == "p1"
+        return {"version": 3}, project
+
+    monkeypatch.setattr(gfa, "_source", source)
+    probe = {"position_xyz_m": [2, 1, 4], "current_signals": {"altitude_m": 3},
+             "flags": {}, "now_ms": 50000, "mass_kg": 75}
+    simulate = f"{BASE}/gameplay/simulate"
+    slot = f"{BASE}/saves/forge-simulation"
+    first = client.post(simulate, json=probe)
+    assert first.status_code == 200, first.text
+    result = first.json()
+    assert result["source_version"] == 3 and result["native_engine_executed"] is False
+    simulation = {key: result[key] for key in ("project_id", "source_version", "source_sha256", "receipt_sha256")}
+    simulation["input"] = probe
+    saved = client.post(slot, json={"sequence": 1, "sections": {"simulation": simulation}})
+    assert saved.status_code == 200, saved.text
+    gfa._reset_save_plane()
+    client.user["u"] = VIEWER
+    restored = client.get(slot, params={"sequence": 1}).json()
+    assert restored["seal"] == saved.json()["seal"]
+    state = restored["sections"]["simulation"]
+    replayed = client.post(simulate, json=state["input"]).json()
+    assert replayed["receipt_sha256"] == state["receipt_sha256"] == result["receipt_sha256"]
+    assert authored_document(project) == original

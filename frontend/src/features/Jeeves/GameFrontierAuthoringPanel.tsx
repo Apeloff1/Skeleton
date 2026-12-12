@@ -9,7 +9,7 @@ import { ActivityIndicator, ScrollView, Text, TextInput, TouchableOpacity, View 
 import {
   buildForge, copyForgeTiles, editForge, exportForge, inspectForge,
   searchForgeRecipes, isForgeRecipeOperation, type ForgeRecipeGeneration, type ForgeRecipeResults, type ForgeRecipe,
-  previewForgeGameplay, type ForgeGameplayProbe,
+  previewForgeGameplay, readForgeProbe, replayForgeProbe, saveForgeProbe, type ForgeGameplayProbe,
   auditForgeRoutes, type ForgeRouteAudit, type ForgeRouteScenario,
   ForgeEditError, type ForgeDocument, type ForgeBuild,
 } from '../../product/gameFrontierAuthoringClient';
@@ -482,10 +482,20 @@ export default function GameFrontierAuthoringPanel({ project, disabled = false, 
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<ForgeBuild | null>(null);
   const [gameplayProbe, setGameplayProbe] = useState<ForgeGameplayProbe | null>(null);
+  const [probeBackups, setProbeBackups] = useState<number[]>([]);
+  const [probeStatus, setProbeStatus] = useState('');
+  const sourceKey = project.project_id + '/' + project.version + '/' + doc?.expected_version + '/' + doc?.source_sha256;
+  const activeSource = useRef(sourceKey);
+  activeSource.current = sourceKey;
+  useEffect(() => { setGameplayProbe(null); setProbeStatus(''); }, [sourceKey]);
   const [probePosition, setProbePosition] = useState('[1,1,0]');
   const [probeSignals, setProbeSignals] = useState('{"altitude_m":0}');
   const [routeScenarios, setRouteScenarios] = useState('[{"scenario_id":"VillageToPort","layer":"ground","start":[0,0],"goal":[15,15],"require_alternate":false}]');
   const [routeAudit, setRouteAudit] = useState<ForgeRouteAudit | null>(null);
+  const resetProbes = useCallback(() => {
+    setProbeBackups([]); setProbeStatus(''); setGameplayProbe(null);
+    setProbePosition('[1,1,0]'); setProbeSignals('{"altitude_m":0}');
+  }, []);
   const pending = disabled || busy;
   const replaceQueue = useCallback((next: QueuedForgeStep[]) => { stepsRef.current = next; setSteps(next); }, []);
   const replaceAttempt = useCallback((next: ForgePendingSave | null) => { saveAttemptRef.current = next; setSaveAttempt(next); }, []);
@@ -501,18 +511,18 @@ export default function GameFrontierAuthoringPanel({ project, disabled = false, 
     alive.current = true;
     const unsubscribe = subscribeAuthChanges(() => {
       viewEpoch.current += 1; flight.current = null; replaceAttempt(null); replaceQueue([]);
-      setDoc(null); setReport(null); setGameplayProbe(null); setRouteAudit(null); setEpicLayers([]); setTilePixels([]);
+      setDoc(null); setReport(null); resetProbes(); setRouteAudit(null); setEpicLayers([]); setTilePixels([]);
       setParameters('{"layer":"ground","x":0,"y":0,"tile":1}'); setParameterIssue(null); setAction('tile_set');
       setBusy(false); setNotice(''); setError('Your account changed. Open this account’s project to continue.');
     });
     return () => { alive.current = false; viewEpoch.current += 1; flight.current = null; saveAttemptRef.current = null; unsubscribe(); };
-  }, [replaceAttempt, replaceQueue]);
+  }, [replaceAttempt, replaceQueue, resetProbes]);
   useEffect(() => {
     viewEpoch.current += 1; flight.current = null; replaceAttempt(null); replaceQueue([]);
-    setDoc(null); setReport(null); setGameplayProbe(null); setRouteAudit(null); setEpicLayers([]); setTilePixels([]);
+    setDoc(null); setReport(null); resetProbes(); setRouteAudit(null); setEpicLayers([]); setTilePixels([]);
     setParameters('{"layer":"ground","x":0,"y":0,"tile":1}'); setParameterIssue(null); setAction('tile_set');
     setBusy(false); setNotice(''); setError('');
-  }, [project.project_id, replaceAttempt, replaceQueue]);
+  }, [project.project_id, replaceAttempt, replaceQueue, resetProbes]);
   const load = useCallback(async () => {
     const scope = currentScope();
     const current = await inspectForge(scope.projectId);
@@ -741,8 +751,9 @@ export default function GameFrontierAuthoringPanel({ project, disabled = false, 
     finally { if (flight.current === work) { flight.current = null; if (scopeCurrent(scope)) setBusy(false); } }
   };
   const probe = async () => {
-    if (disabled || flight.current) return;
+    if (!doc || disabled || flight.current || doc.project_id !== project.project_id) return;
     const scope = currentScope(), work = {}; flight.current = work; setBusy(true); setError('');
+    setGameplayProbe(null); setProbeStatus('');
     try {
       const coords: unknown = JSON.parse(probePosition);
       const signals: unknown = JSON.parse(probeSignals);
@@ -754,11 +765,48 @@ export default function GameFrontierAuthoringPanel({ project, disabled = false, 
       }
       const result = await previewForgeGameplay(scope.projectId, coords as number[],
         signals as Record<string, number>);
-      if (!scopeCurrent(scope)) return;
+      if (!scopeCurrent(scope) || activeSource.current !== sourceKey) return;
+      if (doc.source_sha256 !== result.source_sha256 || doc.expected_version !== result.source_version)
+        throw new Error('Source changed. Refresh the project before simulating.');
       setGameplayProbe(result);
       setNotice('Real RPG/physics reference simulation evaluated from saved source.');
     } catch (reason: any) { if (scopeCurrent(scope)) setError(String(reason?.message || reason)); }
     finally { if (flight.current === work) { flight.current = null; if (scopeCurrent(scope)) setBusy(false); } }
+  };
+  const checkpoint = async (intent: 'save' | 'refresh' | 'replay', sequence?: number) => {
+    if (!doc || pending || flight.current || doc.project_id !== project.project_id) return;
+    const scope = currentScope(), work = {};
+    const current = () => scopeCurrent(scope) && activeSource.current === sourceKey && flight.current === work;
+    flight.current = work; setBusy(true); setProbeStatus('');
+    try {
+      if (intent === 'save') {
+        if (!gameplayProbe) return;
+        const next = (probeBackups[probeBackups.length - 1] ?? 0) + 1;
+        const saved = await saveForgeProbe(doc, gameplayProbe, next);
+        if (!current()) return;
+        setProbeBackups([...probeBackups, saved.sequence].slice(-8));
+        setProbeStatus('Saved checkpoint #' + saved.sequence + ' · ' + saved.seal.slice(0, 12));
+        return;
+      }
+      const restored = await readForgeProbe(doc, sequence);
+      if (!current()) return;
+      setProbeBackups(restored.backups);
+      if (intent === 'refresh') {
+        setProbeStatus('Latest readable checkpoint #' + restored.sequence + ' · source revision '
+          + restored.snapshot.source_version + '. Select a checkpoint to rerun its inputs.');
+        return;
+      }
+      const fresh = await replayForgeProbe(doc, restored.snapshot);
+      if (!current()) return;
+      setProbePosition(JSON.stringify(fresh.input.position_xyz_m));
+      setProbeSignals(JSON.stringify(fresh.input.current_signals));
+      setGameplayProbe(fresh);
+      setProbeStatus('Restored #' + restored.sequence + '. The new simulation matched the saved receipt.');
+    } catch (reason) {
+      if (current()) setProbeStatus(reason instanceof Error ? reason.message : 'Refresh checkpoints and retry.');
+    } finally {
+      if (flight.current === work) { flight.current = null; if (scopeCurrent(scope)) setBusy(false); }
+    }
   };
   const inspectWalkableRoutes = async () => {
     if (!doc || disabled || flight.current) return;
@@ -1074,11 +1122,11 @@ export default function GameFrontierAuthoringPanel({ project, disabled = false, 
       environment sensors. Results use real source-based equations; no native hardware
       execution is implied.</Text>
     <TextInput accessibilityLabel="Reference game position source XYZ JSON"
-      value={probePosition} onChangeText={setProbePosition} editable={!pending}
+      value={probePosition} onChangeText={value => { setProbePosition(value); setGameplayProbe(null); setProbeStatus(''); }} editable={!pending}
       autoCapitalize="none" style={{ color: '#eef6ff', backgroundColor: '#202936', padding: 10,
         borderRadius: 7 }} />
     <TextInput accessibilityLabel="Game environment sensor observations JSON"
-      value={probeSignals} onChangeText={setProbeSignals} editable={!pending}
+      value={probeSignals} onChangeText={value => { setProbeSignals(value); setGameplayProbe(null); setProbeStatus(''); }} editable={!pending}
       autoCapitalize="none" style={{ color: '#eef6ff', backgroundColor: '#202936', padding: 10,
         borderRadius: 7 }} />
     <Button title="Simulate physics, zones and RPG events" disabled={pending || !doc}
@@ -1097,6 +1145,22 @@ export default function GameFrontierAuthoringPanel({ project, disabled = false, 
           {gameplayProbe.missing_sensor_signals.join(', ')}</Text>}
       <Text selectable style={{ color: '#829db0', fontSize: 11 }}>{gameplayProbe.receipt_sha256}</Text>
     </View>}
+    <View testID="forge-simulation-checkpoints" style={{ padding: 12, gap: 6, backgroundColor: '#162331', borderRadius: 9 }}>
+      <Text style={{ color: '#dbe6f4', fontWeight: '700' }}>Simulation checkpoints</Text>
+      <Text style={{ color: '#a7bacf' }}>Save the last eight positions and sensor readings separately from source edits.
+        Restoring reruns the simulation on its original project revision and verifies the result.</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+        <Button title="Save simulation" disabled={pending || !gameplayProbe || !doc}
+          press={() => { void checkpoint('save'); }} />
+        <Button title="Refresh checkpoints" disabled={pending || !doc}
+          press={() => { void checkpoint('refresh'); }} />
+      </View>
+      {!!probeStatus && <Text accessibilityLiveRegion="polite" style={{ color: '#c3e4ee' }}>{probeStatus}</Text>}
+      {probeBackups.length > 0 && <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+        {probeBackups.slice().reverse().map(sequence => <Button key={sequence} title={'Restore #' + sequence}
+          disabled={pending || !doc} press={() => { void checkpoint('replay', sequence); }} />)}
+      </View>}
+    </View>
     <Text style={{ color: '#dbe6f4', fontWeight: '700' }}>Compile & export real game</Text>
     <View style={{ flexDirection: 'row', gap: 10 }}>
       <TextInput value={seed} onChangeText={setSeed} keyboardType="numeric" accessibilityLabel="Procedural world seed"

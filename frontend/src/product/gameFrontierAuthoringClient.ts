@@ -574,7 +574,13 @@ export async function exportForge(projectId: string, doc: ForgeDocument,
 }
 
 
+type ProbeInput = {
+  position_xyz_m: number[]; current_signals: Record<string, number>; flags: Record<string, boolean>;
+  mass_kg: 75; now_ms: 50000;
+};
 export type ForgeGameplayProbe = {
+  schema: 'skeleton.game.frontier_studio_gameplay_reference.v1';
+  project_id: string; source_version: number; input: ProbeInput;
   source_sha256: string; occupied_zones: { zone_id: string; action_kind: string }[];
   field_forces: { field_id: string; force_xyz_n: number[] }[];
   net_force_xyz_n: number[];
@@ -582,12 +588,112 @@ export type ForgeGameplayProbe = {
   missing_sensor_signals: string[]; native_engine_executed: false;
   receipt_sha256: string;
 };
+type ProbeCheckpoint = Pick<ForgeGameplayProbe,
+  'project_id' | 'source_version' | 'source_sha256' | 'input' | 'receipt_sha256'>;
+type ProbeSource = Pick<ForgeDocument, 'project_id' | 'source_sha256' | 'expected_version'>;
+const PROBE_SLOT = 'forge-simulation';
+const validDigest = (value: unknown): value is string => typeof value === 'string' && SHA.test(value);
+const xyz = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+function validInput(value: unknown): value is ProbeInput {
+  return object(value) && xyz(value.position_xyz_m) && value.position_xyz_m.every(v => Math.abs(v) <= 1e7)
+    && value.mass_kg === 75 && value.now_ms === 50000 && object(value.current_signals)
+    && Object.keys(value.current_signals).length <= 128 && Object.values(value.current_signals).every(Number.isFinite)
+    && object(value.flags) && Object.keys(value.flags).length <= 512
+    && Object.values(value.flags).every(flag => typeof flag === 'boolean');
+}
+function probeSession() {
+  const token = getAuthToken(), epoch = getAuthEpoch();
+  if (!token) throw new ChatClientError('Sign in to use project simulations.', { kind: 'authorization' });
+  return () => {
+    if (getAuthToken() !== token || getAuthEpoch() !== epoch) throw new ChatClientError(
+      'Account changed. Reopen your project before continuing.', { kind: 'authorization' });
+  };
+}
+function matchProbeSource(doc: ProbeSource, snapshot: ProbeCheckpoint) {
+  if (snapshot.project_id !== doc.project_id || snapshot.source_sha256 !== doc.source_sha256
+      || snapshot.source_version !== doc.expected_version) throw new ChatClientError(
+    'This simulation belongs to a different source revision. Refresh the project and simulate again.',
+    { kind: 'conflict' });
+}
 export async function previewForgeGameplay(projectId: string, position_xyz_m: number[],
                                           current_signals: Record<string, number>,
                                           flags: Record<string, boolean> = {}): Promise<ForgeGameplayProbe> {
-  return data(api.post<ForgeGameplayProbe>(route(projectId) + '/gameplay/simulate', {
-    position_xyz_m, mass_kg: 75, now_ms: 50000, current_signals, flags,
-  }, options()), 'Could not evaluate authored gameplay at this position.');
+  const checkAccount = probeSession();
+  const input: ProbeInput = { position_xyz_m: [...position_xyz_m], current_signals: { ...current_signals },
+    flags: { ...flags }, mass_kg: 75, now_ms: 50000 };
+  if (!validInput(input)) throw new ChatClientError('Check position and sensor values.', { kind: 'validation' });
+  const value = await data(api.post<unknown>(route(projectId) + '/gameplay/simulate', input, options()),
+    'Could not evaluate authored gameplay at this position.');
+  checkAccount();
+  if (!object(value) || value.schema !== 'skeleton.game.frontier_studio_gameplay_reference.v1'
+      || value.project_id !== projectId || !Number.isSafeInteger(value.source_version) || Number(value.source_version) < 1
+      || !validDigest(value.source_sha256) || !validDigest(value.receipt_sha256) || value.native_engine_executed !== false
+      || !xyz(value.position_xyz_m) || !value.position_xyz_m.every((v, i) => v === input.position_xyz_m[i])
+      || value.mass_kg !== input.mass_kg || !xyz(value.net_force_xyz_n)
+      || !Array.isArray(value.occupied_zones) || !value.occupied_zones.every(row =>
+        object(row) && typeof row.zone_id === 'string' && typeof row.action_kind === 'string')
+      || !Array.isArray(value.field_forces) || !Array.isArray(value.environment_accepted)
+      || !Array.isArray(value.missing_sensor_signals) || !value.missing_sensor_signals.every(v => typeof v === 'string')) {
+    throw new ChatClientError('The simulation response did not match this project and position.');
+  }
+  return { ...value, input } as ForgeGameplayProbe;
+}
+
+export async function saveForgeProbe(doc: ProbeSource, probe: ForgeGameplayProbe, sequence: number) {
+  const checkAccount = probeSession();
+  matchProbeSource(doc, probe);
+  if (!Number.isSafeInteger(sequence) || sequence < 1 || !validInput(probe.input)
+      || !validDigest(probe.receipt_sha256)) throw new ChatClientError('Run a fresh simulation first.');
+  const { project_id, source_version, source_sha256, input, receipt_sha256 } = probe;
+  const body = { sequence, sections: { simulation: { project_id, source_version, source_sha256, input, receipt_sha256 } } };
+  const result = await api.post<unknown>(route(project_id) + '/saves/' + PROBE_SLOT, body, options());
+  checkAccount();
+  if (!result.ok) {
+    if (result.status === 409) throw new ChatClientError(
+      'Checkpoint conflict. Refresh checkpoints before saving a new one.', { kind: 'conflict', status: 409 });
+    throw chatApiError(result, 'Save unconfirmed. Refresh checkpoints to check what was stored.');
+  }
+  const saved = result.data;
+  if (!object(saved) || saved.project_id !== project_id || saved.slot !== PROBE_SLOT
+      || saved.schema !== 'skeleton.game.frontier_save.v1' || saved.sequence !== sequence
+      || !validDigest(saved.seal) || saved.receipt_root !== null) {
+    throw new ChatClientError('Save unconfirmed. Refresh checkpoints to inspect the stored simulation.');
+  }
+  return { sequence, seal: saved.seal };
+}
+
+export async function readForgeProbe(doc: ProbeSource, sequence?: number) {
+  const checkAccount = probeSession();
+  if (sequence !== undefined && (!Number.isSafeInteger(sequence) || sequence < 1))
+    throw new ChatClientError('Select a valid checkpoint.');
+  const value = await data(api.get<unknown>(route(doc.project_id) + '/saves/' + PROBE_SLOT
+    + (sequence === undefined ? '' : '?sequence=' + sequence), options()), 'Cannot read simulation checkpoints.');
+  checkAccount();
+  const invalid = () => new ChatClientError('The returned checkpoint did not match the requested simulation.');
+  if (!object(value) || value.project_id !== doc.project_id || value.slot !== PROBE_SLOT
+      || value.schema !== 'skeleton.game.frontier_restore.v1' || !validDigest(value.seal)
+      || !Number.isSafeInteger(value.sequence) || (sequence !== undefined && value.sequence !== sequence)
+      || !Array.isArray(value.backups) || value.backups.length > 8 || !value.backups.includes(value.sequence)
+      || !value.backups.every((n, i, all) => Number.isSafeInteger(n) && n > 0 && (!i || n > all[i - 1]))
+      || !object(value.sections)) throw invalid();
+  const state = value.sections.simulation;
+  if (!object(state) || state.project_id !== doc.project_id || !validDigest(state.receipt_sha256)
+      || !validDigest(state.source_sha256) || !Number.isSafeInteger(state.source_version)
+      || Number(state.source_version) < 1 || !validInput(state.input)) throw invalid();
+  return { sequence: Number(value.sequence), backups: value.backups as number[], seal: value.seal,
+    snapshot: state as ProbeCheckpoint };
+}
+
+/** Re-evaluate saved inputs against the actual project instead of displaying stored output. */
+export async function replayForgeProbe(doc: ProbeSource, snapshot: ProbeCheckpoint) {
+  matchProbeSource(doc, snapshot);
+  const { position_xyz_m, current_signals, flags } = snapshot.input;
+  const fresh = await previewForgeGameplay(doc.project_id, position_xyz_m, current_signals, flags);
+  matchProbeSource(doc, fresh);
+  if (fresh.receipt_sha256 !== snapshot.receipt_sha256)
+    throw new ChatClientError('Simulation results changed. Original inputs and results were left untouched.');
+  return fresh;
 }
 
 export type ForgeEpochRank = {
