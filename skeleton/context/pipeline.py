@@ -109,6 +109,8 @@ class GameForgeRun:
         from skeleton.forge.playtest import normalise_mode
         from skeleton.forge.repair import REPAIR_MODES
         playtest_mode = normalise_mode(playtest)
+        if target in {"json", "yaml"} and (project_root is not None or galaxy_profile is not None):
+            raise ValueError("Godot project publication and galaxy files require the Godot target")
         if playtest_mode != "off" and target != "godot":
             raise ValueError("headless Godot playtest requires the Godot target")
         if type(playable_content) is not bool:
@@ -240,7 +242,11 @@ class GameForgeRun:
         generated = run.context.get("files") or {}
         # A failed pipeline may have partial output. Never present its digest
         # as a sealed, verified source manifest.
-        emitted_manifest = source_manifest(generated) if run.succeeded and generated else None
+        # A verified blueprint is data, never a Godot project or ZIP grant.
+        structured = target in {"json", "yaml"}
+        if structured and not run.succeeded:
+            generated = {}
+        emitted_manifest = source_manifest(generated) if run.succeeded and generated and not structured else None
         payload = {
             "run": run.to_dict(),
             "succeeded": run.succeeded,
@@ -279,8 +285,9 @@ class GameForgeRun:
             "cortex": run.context.get("cortex"),
             "G": ((run.context.get("cortex") or {}) or {}).get("G"),
             "law": ((run.context.get("cortex") or {}) or {}).get("law"),
-            "files": run.context.get("files") or {},
+            "files": generated,
             "source_manifest": emitted_manifest,
+            **({"structured_export": run.context["structured_export"]} if structured and run.succeeded else {}),
             "sim": run.context.get("sim"),
             "project": run.context.get("project"),
             "build_report": run.context.get("build_report"),
@@ -557,10 +564,50 @@ def _stage_jeeves(ctx: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _emit_blueprint(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Revalidate the exact in-memory Forge document before sealing its digest."""
+    from hashlib import sha256
+
+    from skeleton.forge.structured_verify import encode_structured_files, verify_structured
+
+    target = ctx["target"]
+    if (ctx.get("project_root") is not None or ctx.get("playtest_mode", "off") != "off"
+            or ctx.get("playable_content") or ctx.get("quest_content") or ctx.get("galaxy_profile") is not None):
+        raise ValueError("structured blueprints cannot publish or boot Godot projects")
+    art = ctx["artefact"]
+    # Reconstruct the materialiser input, excluding later verification reports.
+    # Reject a substituted document even if it independently parses as valid.
+    document = {key: art[key] for key in (
+        "blueprint_id", "name", "era", "primary_dps", "pack", "topology",
+        "execution_order", "plan", "build_plan",
+    )}
+    expected = encode_structured_files(document, target=target, name=art["name"])
+    if (art["blueprint_id"] != ctx["blueprint_id"] or ctx.get("files") != expected
+            or len(expected) != 1 or (ctx.get("verification") or {}).get("accepted") is not True):
+        raise ValueError("structured blueprint differs from the verified Forge output")
+    # Vision-derived logical names contain colons. Never expose those names as
+    # filesystem paths, or use a user-provided path as a download destination.
+    path = f"blueprint.{target}"
+    text = next(iter(expected.values()))
+    files = {path: text}
+    verification = verify_structured(files, target=target, request=art["name"])
+    if verification.get("accepted") is not True:
+        raise ValueError("final structured blueprint verification failed")
+    encoded = text.encode("utf-8")
+    receipt = {"target": target, "path": path, "bytes": len(encoded), "sha256": sha256(encoded).hexdigest()}
+    _commit(ctx, "emit", ctx["era"], path, receipt)
+    return {
+        "emitted": True, "files": files, "file_count": 1, "verification": verification,
+        "check_ok": True, "project": None, "playtest": None, "structured_export": receipt,
+    }
+
+
 def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
     from skeleton.forge.gdscript_check import check_ok
     from skeleton.forge.source_manifest import source_manifest
 
+    if ctx.get("target") in {"json", "yaml"}:
+        return _emit_blueprint(ctx)
     files = ctx.get("files") or {}
     if ctx.get("playable_content"):
         from skeleton.forge.archetype_content import (

@@ -309,7 +309,7 @@
       "source": "skeleton/context",
       "destination": "skeleton/ai/runtime/context",
       "kind": "tree",
-      "source_git_object_sha": "508af32940b64a81eefa688c041dacc11707299a",
+      "source_git_object_sha": "1aa94bb4af8b0a052f03bf1ef688958b556d484b",
       "role": "context compilation",
       "work_package_refs": [
         "WP-W10"
