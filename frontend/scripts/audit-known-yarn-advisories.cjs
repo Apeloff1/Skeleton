@@ -1,14 +1,16 @@
 'use strict';
 
 /** Scoped, offline Yarn v1 security custody; does not suppress Dependabot.
- * Advisory snapshot: 2026-12-11. This is a scoped lockfile observation, not a
- * complete dependency audit or production release certification. Default
- * fails for affected or unreviewed versions. Use --report-only for evidence.
+ * The 2026-12-11 snapshot includes a cross-spawn update from 2026-12-12.
+ * This check covers listed versions only. It cannot certify a full release.
+ * It fails on affected or unreviewed versions. Use --report-only for evidence.
  */
 const fs = require('node:fs');
 const path = require('node:path');
 
 const PATCHES = Object.freeze({
+  // The highest floor on each supported major covers all three Windows advisories.
+  'cross-spawn': { fixed: { 6: '6.0.8', 7: '7.1.1' }, severity: 'critical', advisory: 'GHSA-ghv9-86vm-4v8m / GHSA-m6qr-m48x-3xhh / GHSA-w3gc-668g-rf8f' },
   'image-size': { fixed: { 2: '2.0.3' }, advisory: 'GHSA-5p2g-fcmc-qvqq / GHSA-w3rx-r6r6-pgpr' },
   'brace-expansion': { fixed: { 1: '1.1.21', 2: '2.1.7', 3: '3.0.9', 5: '5.0.12' }, advisory: 'GHSA-q2hr-2g5m-vwhr' },
   'decode-uri-component': { fixed: { 0: '0.5.1' }, severity: 'high', advisory: 'GHSA-vcc3-ghjq-m6fr / GHSA-qr28-fpjm-wq7f' },
@@ -154,8 +156,8 @@ function auditLock(source) {
   const outstanding = findings.filter(x => !['patched_in_lock', 'not_in_lock', 'advisory_withdrawn', 'outside_published_range'].includes(x.status));
   return {
     schema: 'skeleton.frontend.yarn.security-custody.v1',
-    advisory_snapshot: '2026-12-11',
-    scope: 'fourteen explicitly tracked packages and listed advisories only; not complete Dependabot, live audit, production bundle inventory, or release certification',
+    advisory_snapshot: '2026-12-12',
+    scope: TRACKED.length + ' explicitly tracked packages and listed advisories only; not complete Dependabot, live audit, production bundle inventory, or release certification',
     lockfile_entries: entries.length,
     findings, outstanding: outstanding.map(x => x.name),
     release_accepted: outstanding.length === 0,

@@ -36,6 +36,7 @@ function reviewedMinimatch(installationRoot = root) {
 
 test('December advisory policy rejects every affected major and mixed vulnerable copy', () => {
   for (const [name, bad, fixed] of [
+    ['cross-spawn', ['5.1.0', '6.0.6', '6.0.7', '7.0.6', '7.1.0', '8.0.0'], ['6.0.8', '7.1.1', '7.1.2']],
     ['ws', ['5.2.7', '6.2.6', '7.5.13', '8.22.1'], ['5.2.8', '6.2.7', '7.5.14', '8.23.0']],
     ['minimatch', ['11.0.1', '11.0.5', '11.0.6', '11.0.7'], ['3.1.5', '11.0.8']],
     ['tar', ['7.5.21', '7.5.24', '8.0.0', '8.0.1'], ['8.0.2']],
@@ -54,7 +55,7 @@ test('frozen pins cover all ws majors and minimatch copies; unused tar is absent
   assert.equal(manifest.resolutions.tar, undefined);
   for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) assert.equal(manifest[field]?.tar, undefined);
   assert.deepEqual(entries.filter(x => x.name === 'tar' || x.dependencies.includes('tar')), []);
-  assert.equal(auditLock(lock).advisory_snapshot, '2026-12-11');
+  assert.equal(auditLock(lock).advisory_snapshot, '2026-12-12');
   assert.deepEqual(auditLock(lock).outstanding, []);
   assert.equal(snapshot.reviewed_on, '2026-12-11');
   for (const id of ['node-forge@1.4.4', 'minimatch@11.0.8', 'ws@6.2.7', 'ws@7.5.14', 'ws@8.23.0']) {
@@ -135,5 +136,41 @@ test('actual ws receiver bounds automatic pongs and releases completed reservati
     if (peer) WS.prototype.terminate.call(peer);
     if (client) client.terminate();
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('Expo, RN debugger and ESLint resolve the reviewed cross-spawn artifact', () => {
+  const finding = auditLock(lock).findings.find(item => item.name === 'cross-spawn');
+  assert.deepEqual(finding.versions, ['7.1.2']);
+  assert.equal(finding.status, 'patched_in_lock');
+  const stanza = lock.split(/\n\s*\n/).find(row => row.startsWith('cross-spawn@'));
+  assert.ok(stanza.includes('cross-spawn-7.1.2.tgz#3e2739b30512a074fd9d40681f087ec1dc961f43"'));
+  assert.ok(stanza.includes('  integrity sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg=='));
+  for (const consumer of ['@expo/spawn-async', '@react-native/debugger-shell', 'eslint']) {
+    const consumerEntry = require.resolve(consumer, { paths: [root] });
+    const search = { paths: [path.dirname(consumerEntry)] };
+    const metadata = require.resolve('cross-spawn/package.json', search);
+    assert.equal(require(metadata).version, '7.1.2', consumer);
+    assert.equal(path.dirname(require.resolve('cross-spawn', search)), path.dirname(metadata));
+  }
+});
+
+test('Expo preserves quoted arguments and rejects multiline Windows batch arguments', async () => {
+  const spawnAsync = require('@expo/spawn-async');
+  const args = ['Sample Project', 'Æøå', 'review "draft"', 'folder\\', '100% done', ''];
+  const result = await spawnAsync(process.execPath, [
+    '-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', ...args,
+  ], { timeout: 5000 });
+  assert.deepEqual(JSON.parse(result.stdout), args);
+  // Test the Windows batch encoder directly on every CI platform. No cmd.exe is launched.
+  const consumer = require.resolve('@expo/spawn-async');
+  const escape = require(require.resolve('cross-spawn/lib/util/escape', {
+    paths: [path.dirname(consumer)],
+  }));
+  assert.equal(escape.batchArgument('review "draft"'), '"review ""draft"""');
+  for (const encode of [escape.command, escape.argument, escape.batchCommand, escape.batchArgument]) {
+    for (const separator of ['\r', '\n', '\r\n']) {
+      assert.throws(() => encode('line one' + separator + 'line two'), /line breaks/);
+    }
   }
 });
