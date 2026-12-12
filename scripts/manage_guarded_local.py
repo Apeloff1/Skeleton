@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import provision_guarded_local as installer
 from scripts.guarded_operator import OperatorError, installation_lock, private_path, read_bounded
-from scripts.guarded_operator import compose, mongo
+from scripts.guarded_operator import compose, health, mongo
 
 SCHEMA = "skeleton.guarded-local-lifecycle.v1"
 SUPERVISED = {"skeleton", "backend", "local-reviewer"}
@@ -93,7 +93,7 @@ def _source_observation(operator):
 def _ready():
     status, backend = installer._http("http://127.0.0.1:8001", "/api/health/ready")
     engine_status, engine = installer._http("http://127.0.0.1:8010", "/api/v1/health/ready")
-    return status == 200 and backend.get("status") == "ready" and engine_status == 200 and bool(engine)
+    return status == 200 and health.backend_ready(backend) and engine_status == 200 and health.engine_ready(engine)
 
 
 def start(operator):
@@ -115,11 +115,9 @@ def start(operator):
     operator.compose("start", "local-reviewer", "chroma", "backend", timeout=90)
     deadline = time.monotonic() + 150
     installer._wait_http("http://127.0.0.1:8001", "/api/health/guarded",
-        lambda value: value.get("source_ready") is True, deadline)
+        health.source_ready, deadline)
     operator.compose("start", "skeleton", timeout=60)
-    installer._wait_http("http://127.0.0.1:8001", "/api/health/ready",
-        lambda value: value.get("status") == "ready", deadline)
-    installer._wait_http("http://127.0.0.1:8010", "/api/v1/health/ready", bool, deadline)
+    installer._wait_services(deadline)
     operator.compose("start", "frontend", timeout=60)
     frontend = installer._wait_frontend(time.monotonic() + 30)
     source = _source_observation(operator)
@@ -185,9 +183,7 @@ def _load_existing(args, state):
             or type(state["cache"]) is not dict or type(state["embedding_cache"]) is not dict):
         raise OperatorError("existing completed installation identity differs")
     operator = compose.DockerOperator(args.repository, args.operator_root, state)
-    for relative in (*installer.PUBLIC_JOB_FILES, "scripts/provision_guarded_local.py",
-            "scripts/guarded_operator/compose.py", "scripts/guarded_operator/mongo.py",
-            "docker-compose.guarded.yml", "scripts/manage_guarded_local.py", "scripts/windows/guarded-app.ps1"):
+    for relative in (*installer.OPERATOR_FILES, "scripts/manage_guarded_local.py", "scripts/windows/guarded-app.ps1"):
         installer._source_bytes(args.repository, source["commit"], relative)
     installer._policy_bytes(installer._source_bytes(args.repository, source["commit"], "backend/routes/ai.py"))
     for filename, expected in (("guarded-images.env", installer._images_env(images)),

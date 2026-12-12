@@ -70,7 +70,10 @@ jobs:
       - name: Verify guarded local operator host contracts without Docker or model acquisition
         run: |
           python -S scripts/provision_guarded_local.py --help
-          python -m pytest -q --maxfail=1 tests/test_guarded_operator_contracts.py tests/test_guarded_operator_mongo.py
+          python -S scripts/manage_guarded_local.py --help
+          python -m pytest -q --maxfail=1 \
+            tests/test_guarded_operator_contracts.py tests/test_guarded_operator_mongo.py \
+            tests/test_guarded_consumer_lifecycle.py tests/test_consumer_first_install_stress.py
       - name: Verify guarded local activation and Mongo authority without live writes
         run: |
           python -m pytest -q --maxfail=1 -p pytest_asyncio.plugin \

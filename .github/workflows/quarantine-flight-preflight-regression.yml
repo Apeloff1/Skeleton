@@ -31,7 +31,7 @@ jobs:
           python-version: "3.11.16"
       - name: Verify Python syntax for quarantine components and tests
         run: |
-          python -m compileall -q \
+          python -m py_compile \
             skeleton/ai/runtime/operational_ai/transport/flight/http_sota.py \
             skeleton/ai/runtime/operational_ai/transport/flight/event_stream/service_sota.py \
             skeleton/ai/runtime/operational_ai/offline_cognition/first_laptop_preflight_sota.py \

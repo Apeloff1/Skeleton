@@ -10,7 +10,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 
 
 class SelfOnlyMaintenanceAdmissionTests(unittest.TestCase):
-    def test_only_two_exact_self_change_triggers_are_exempt(self):
+    def test_only_two_exact_manual_maintenance_triggers_are_admitted(self):
         for name in (
             "expo54-lockfile-repair.yml",
             "historical-zero-job-canary.yml",
@@ -35,22 +35,20 @@ class SelfOnlyMaintenanceAdmissionTests(unittest.TestCase):
                     self_only_maintenance_trigger(name, source + "\non:\n  push:\n")
                 )
 
-    def test_widened_branch_or_path_loses_exemption(self):
-        expo = (WORKFLOWS / "expo54-lockfile-repair.yml").read_text(
-            encoding="utf-8"
-        )
-        historical = (WORKFLOWS / "historical-zero-job-canary.yml").read_text(
-            encoding="utf-8"
-        )
-        self.assertFalse(self_only_maintenance_trigger(
-            "expo54-lockfile-repair.yml",
-            expo.replace("repair/expo54-lockfile-20261027", "main", 1),
-        ))
-        self.assertFalse(self_only_maintenance_trigger(
-            "historical-zero-job-canary.yml",
-            historical.replace("paths: ['.github/workflows/historical-zero-job-canary.yml']",
-                               "paths: ['**']", 1),
-        ))
+    def test_reintroducing_push_or_dispatch_inputs_loses_admission(self):
+        for name in ("expo54-lockfile-repair.yml", "historical-zero-job-canary.yml"):
+            source = (WORKFLOWS / name).read_text(encoding="utf-8")
+            for change in (
+                "  push:\n    branches: [main]\n    paths: ['**']",
+                f"  push:\n    branches: [main]\n    paths: ['.github/workflows/{name}']",
+                "  workflow_dispatch:\n    inputs:\n      candidate: {type: string}",
+                "  workflow_dispatch: {inputs: {candidate: {type: string}}}",
+                "  workflow_dispatch:\n  workflow_dispatch:",
+            ):
+                with self.subTest(name=name, change=change):
+                    changed = source.replace("  workflow_dispatch:", change, 1)
+                    self.assertNotEqual(source, changed)
+                    self.assertFalse(self_only_maintenance_trigger(name, changed))
 
 
 if __name__ == "__main__":

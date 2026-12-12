@@ -96,6 +96,24 @@
       "backend/tests/test_forge_gateway.py"
     ]
   },
+  "first_install_source_qualification": {
+    "branches": [],
+    "paths": [
+      ".github/workflows/first-install-source-qualification.yml",
+      "scripts/guarded_operator/**",
+      "scripts/manage_guarded_local.py",
+      "scripts/provision_guarded_local.py",
+      "scripts/consumer_first_install_stress.py",
+      "scripts/windows/**",
+      "docker-compose.guarded.yml",
+      "tests/test_guarded_operator*.py",
+      "tests/test_guarded_consumer_lifecycle.py",
+      "tests/test_consumer_first_install_stress.py",
+      "skeleton/app/**",
+      "skeleton/testing/test_app_install*.py",
+      "backend/services/guarded_bootstrap.py"
+    ]
+  },
   "foundation_cache_realtime_qualification": {
     "branches": [
       "main"

@@ -63,6 +63,11 @@ jobs:
     if: contains(fromJSON(needs.scope.outputs.selected), 'engine_transport_source_qualification')
     uses: ./.github/workflows/engine-transport-source-qualification.yml
 
+  first_install_source_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'first_install_source_qualification') && (github.base_ref != 'main' || github.event.pull_request.draft)
+    uses: ./.github/workflows/first-install-source-qualification.yml
+
   foundation_cache_realtime_qualification:
     needs: scope
     if: contains(fromJSON(needs.scope.outputs.selected), 'foundation_cache_realtime_qualification')

@@ -24,12 +24,14 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.guarded_operator import OperatorError, closed_json, private_path, write_new, installation_lock, read_bounded
-from scripts.guarded_operator import artifacts, compose, mongo, roles
+from scripts.guarded_operator import artifacts, compose, health, mongo, roles
 
 SCHEMA = "skeleton.guarded-local-operator.v1"
 PUBLIC_JOB_FILES = ("scripts/provision_local_ai.py", "scripts/ai_chat_installed_smoke.py",
     "scripts/guarded_operator/__init__.py", "scripts/guarded_operator/artifacts.py",
     "scripts/guarded_operator/roles.py", "backend/core/auth_security.py")
+OPERATOR_FILES = (*PUBLIC_JOB_FILES, "scripts/provision_guarded_local.py", "scripts/guarded_operator/compose.py",
+    "scripts/guarded_operator/mongo.py", "scripts/guarded_operator/health.py", "docker-compose.guarded.yml")
 
 
 def _write_owned(path, value):
@@ -223,8 +225,10 @@ def _http(origin, path, *, body=None, token=None, timeout=10):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirects())
     try:
         with opener.open(request, timeout=timeout) as response:
-            raw = response.read(262145)
-        return 200, closed_json(raw)
+            if (response.status != 200 or response.headers.get_content_type() != "application/json"
+                    or response.headers.get("Content-Encoding", "identity").lower() != "identity"):
+                return 0, {}
+            return response.status, closed_json(response.read(262145))
     except urllib.error.HTTPError as error:
         raw = error.read(262145)
         try:
@@ -238,12 +242,17 @@ def _http(origin, path, *, body=None, token=None, timeout=10):
 def _wait_http(origin, path, predicate, deadline):
     while time.monotonic() < deadline:
         status, value = _http(origin, path, timeout=min(5, max(0.1, deadline - time.monotonic())))
-        if status == 200 and predicate(value):
-            return value
-        if value.get("phase") in {"retrieval-held", "source-held", "dependency-held"}:
+        if value.get("phase") in ("retrieval-held", "source-held", "dependency-held"):
             raise OperatorError("guarded source/retrieval owner reported a hold; explicit audited recovery required")
+        if status == 200 and predicate(value) and time.monotonic() < deadline:
+            return value
         time.sleep(min(1, max(0, deadline - time.monotonic())))
     raise OperatorError("actual guarded HTTP admission was not observed before deadline")
+
+
+def _wait_services(deadline):
+    _wait_http("http://127.0.0.1:8001", "/api/health/ready", health.backend_ready, deadline)
+    _wait_http("http://127.0.0.1:8010", "/api/v1/health/ready", health.engine_ready, deadline)
 
 
 def _wait_frontend(deadline):
@@ -313,7 +322,7 @@ def _activate(operator, account_file):
     operator.compose("up", "--detach", "--no-recreate", "local-reviewer", "chroma", "backend", timeout=90)
     deadline = time.monotonic() + 150
     origin = "http://127.0.0.1:8001"
-    diagnostic = _wait_http(origin, "/api/health/guarded", lambda value: value.get("source_ready") is True, deadline)
+    diagnostic = _wait_http(origin, "/api/health/guarded", health.source_ready, deadline)
     account = roles.account_input(read_bounded(private_path(account_file), maximum=8192))
     bootstrap_owner = operator.state["bootstrap_owner"]
     token, authenticated_role = _authenticate_account(origin, account, bootstrap_owner)
@@ -331,12 +340,11 @@ def _activate(operator, account_file):
     if time.monotonic() >= deadline:
         raise OperatorError("source-first retrieval admission window elapsed; no writer restart attempted")
     operator.compose("up", "--detach", "--no-recreate", "skeleton", timeout=min(60, max(1, deadline - time.monotonic())))
-    backend_ready = _wait_http(origin, "/api/health/ready", lambda value: value.get("status") == "ready", deadline)
-    engine_ready = _wait_http("http://127.0.0.1:8010", "/api/v1/health/ready", lambda value: bool(value), deadline)
+    _wait_services(deadline)
     operator.compose("up", "--detach", "--no-recreate", "frontend", timeout=60)
     frontend = _wait_frontend(time.monotonic() + 30)
     return {**frontend,"source_first_phase": diagnostic["phase"], "chosen_account_authenticated_and_onboarded": True,
-        "backend_ready_observed": backend_ready["status"] == "ready", "engine_ready_observed": bool(engine_ready),
+        "backend_ready_observed": True, "engine_ready_observed": True,
         "bootstrap_owner_requested": bootstrap_owner, "bootstrap_owner_authenticated": bootstrap_owner and authenticated_role == "admin",
         "authenticated_role": authenticated_role, "full_stack_qualified": False}
 
@@ -346,7 +354,7 @@ def install(args):
     source, images = compose.validate_build(args.repository, args.source_ref, args.images_env, args.build_receipt)
     # Check this exact operator implementation and public Compose bytes before
     # trusting its worktree or staging any executable job source.
-    for relative in (*PUBLIC_JOB_FILES, "scripts/provision_guarded_local.py", "scripts/guarded_operator/compose.py", "scripts/guarded_operator/mongo.py", "docker-compose.guarded.yml"):
+    for relative in OPERATOR_FILES:
         _source_bytes(args.repository, source["commit"], relative)
     _policy_bytes(_source_bytes(args.repository, source["commit"], "backend/routes/ai.py"))
     # This framework-free canonical owner keeps host help/bootstrap stdlib-only.
@@ -465,25 +473,27 @@ def _execute(args, operator, state, source, images, cache, catalog, embedding_ca
         return {"schema": SCHEMA, "phase": "roles-admitted", "qualified": False}
     _phase(operator, "activate", lambda: _activate(operator, args.account_file), resumable=True)
     if args.phase == "activate":
+        # A resumed phase can have a receipt from an earlier process.
+        _wait_services(time.monotonic() + 30)
+        _wait_frontend(time.monotonic() + 30)
         owner = _current_owner_observation(operator, args.account_file)
         return {"schema": SCHEMA, "phase": "activated-awaiting-product-exercise", **owner, "qualified": False}
     def verify_phase():
         # A historical phase receipt never substitutes for current health.
-        _wait_http("http://127.0.0.1:8001", "/api/health/ready", lambda value: value.get("status") == "ready", time.monotonic() + 30)
+        _wait_services(time.monotonic() + 30)
         raw = compose.run([sys.executable, str(operator.root / "jobs/ai_chat_installed_smoke.py"),
             "--base-url", "http://127.0.0.1:8001", "--allow-loopback-http", "--token-file", str(operator.root / "acceptance-token.txt"), "--exercise"], timeout=240, env={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
         rows = [closed_json(line) for line in raw.splitlines() if line.strip()]
         if not rows or rows[-1].get("phase") != "completed" or rows[-1].get("persisted") is not True or rows[-1].get("replay_verified") is not True:
             raise OperatorError("real authenticated chat exercise did not complete with persistence/replay")
         status, final = _http("http://127.0.0.1:8001", "/api/health/guarded")
-        if status != 200 or final.get("ready") is not True or final.get("profile") != "full-guarded-local":
+        if status != 200 or not health.source_ready(final) or final.get("ready") is not True:
             raise OperatorError("actual full guarded readiness was not retained after chat")
         return {"authenticated_chat": rows[-1], "current_full_guarded_ready": True, "full_stack_qualified": False,
             "remaining_acceptance": ["browser product journey", "review and memory/source mutation acceptance", "physical stop/restart and retrieval recovery",
                 *([] if state["bootstrap_owner"] else ["explicit existing-owner editor/admin authorization before game build where required"]), "original game build and play"]}
     _phase(operator, "verify", verify_phase)
-    _wait_http("http://127.0.0.1:8001", "/api/health/ready", lambda value: value.get("status") == "ready", time.monotonic() + 30)
-    _wait_http("http://127.0.0.1:8010", "/api/v1/health/ready", lambda value: bool(value), time.monotonic() + 30)
+    _wait_services(time.monotonic() + 30)
     _wait_frontend(time.monotonic() + 30)
     owner = _current_owner_observation(operator, args.account_file)
     return {"schema": SCHEMA, "phase": "application-started-and-chat-exercised", "full_stack_qualified": False,
