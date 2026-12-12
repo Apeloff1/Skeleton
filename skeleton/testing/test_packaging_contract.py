@@ -68,10 +68,22 @@ def test_production_images_drop_installer_toolchain() -> None:
     # pip 26.2+ carries vendored runtime code and an embedded CycloneDX SBOM.
     # Production images install dependencies first and then remove that entire
     # installer-only surface rather than suppressing scanner findings.
-    for dockerfile in (root_dockerfile, production):
-        assert "/usr/local/lib/python3.14/site-packages/pip" in dockerfile
-        assert "/usr/local/lib/python3.14/site-packages/pip-*.dist-info" in dockerfile
-        assert "/usr/local/bin/pip*" in dockerfile
+    assert "/usr/local/lib/python3.14/site-packages/pip" in root_dockerfile
+    assert "/usr/local/lib/python3.14/site-packages/pip-*.dist-info" in root_dockerfile
+    assert "/usr/local/bin/pip*" in root_dockerfile
+
+    # The Alpine production stage uses the installed interpreter's site path.
+    # Its cleanup must still remove the package, metadata and all launchers.
+    assert 'site = pathlib.Path(sysconfig.get_path("purelib"))' in production
+    assert 'not site.is_relative_to(pathlib.Path("/usr/local/lib"))' in production
+    assert 'raise SystemExit("unexpected Python site-packages path; refusing runtime pip cleanup")' in production
+    assert 'shutil.rmtree(site / "pip")' in production
+    assert 'for dist in site.glob("pip-*.dist-info"):' in production
+    assert 'shutil.rmtree(dist)' in production
+    assert 'for pip_bin in pathlib.Path("/usr/local/bin").glob("pip*"):' in production
+    assert "pip_bin.unlink()" in production
+    assert 'if importlib.util.find_spec("pip") is not None or any(site.glob("pip-*.dist-info")):' in production
+    assert 'raise SystemExit("pip remains available in production")' in production
 
     assert "python -m ensurepip --upgrade" not in production
     assert "python -m ensurepip --upgrade" in development
@@ -142,3 +154,34 @@ def test_legacy_packaging_metadata_matches_authoritative_project() -> None:
         assert lines("options.package_data", name) == set(patterns)
     for name, patterns in project["tool"]["setuptools"]["packages"]["find"].items():
         assert lines("options.packages.find", name) == set(patterns)
+
+
+def test_backend_runtime_pins_satisfy_backend_and_shared_root_metadata() -> None:
+    """Reject a resolution conflict before the guarded image builds."""
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
+
+    pins = {}
+    for line in (ROOT / "backend/requirements.txt").read_text(encoding="utf-8").splitlines():
+        spec = line.partition("#")[0].strip()
+        if not spec:
+            continue
+        req = Requirement(spec)
+        name = canonicalize_name(req.name)
+        versions = list(req.specifier)
+        assert name not in pins and not req.marker and not req.url, spec
+        assert len(versions) == 1 and versions[0].operator == "==", spec
+        pins[name] = Version(versions[0].version)
+
+    assert "passlib" not in pins
+    for metadata in (ROOT / "backend/pyproject.toml", ROOT / "pyproject.toml"):
+        project = tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]
+        for spec in project["dependencies"]:
+            req = Requirement(spec)
+            name = canonicalize_name(req.name)
+            if metadata.parent == ROOT and name not in pins:
+                # The engine has additional dependencies in its separate image.
+                continue
+            assert name in pins, f"Missing production dependency: {spec}"
+            assert pins[name] in req.specifier, f"{metadata}: {spec} excludes {pins[name]}"
