@@ -11,6 +11,7 @@ import { color } from '../foundation/tokens';
 import { MIN_TOUCH_TARGET } from '../foundation/a11y';
 import { ActionButton } from '../foundation/ActionButton';
 import { EXAMPLE_BRIEFS, MAX_BRIEF_CHARS, type Playtest, validateBrief } from './model';
+import type { GodotDownload } from './useGodotDownload';
 import type { GameBuildState } from './useGameBuild';
 
 export interface NewGameViewProps {
@@ -22,6 +23,9 @@ export interface NewGameViewProps {
   onSubmit: () => void;
   onReset: () => void;
   onOpenBuilds?: () => void;
+  onCheckBuild?: (executionId: string) => void;
+  historyError?: boolean;
+  download?: GodotDownload;
   validationError?: string | null;
   unavailableReason?: string | null;
 }
@@ -55,6 +59,19 @@ export function NewGameView(props: NewGameViewProps) {
   const [focusedPlaytest, setFocusedPlaytest] = React.useState<Playtest | null>(null);
   const busy = state.kind === 'starting' || state.kind === 'tracking';
 
+  if (state.kind === 'error' && state.executionId) {
+    const id = state.executionId;
+    return (
+      <Stack gap="md" testID="new-game-receipt-error">
+        <AppText variant="h1">Build receipt unavailable</AppText>
+        <AppText>{id}</AppText>
+        <View accessibilityRole="alert"><AppText color="danger">{state.message}</AppText></View>
+        {props.onCheckBuild ? <ActionButton label="Check original build" onPress={() => props.onCheckBuild?.(id)} /> : null}
+        {props.onOpenBuilds ? <ActionButton label="Open my builds" onPress={props.onOpenBuilds} /> : null}
+        <ActionButton label="Return to the brief" variant="secondary" onPress={props.onReset} />
+      </Stack>
+    );
+  }
   if (state.kind === 'tracking' || state.kind === 'done') {
     const s = state.summary;
     const succeeded = state.kind === 'done' && s.phase === 'succeeded';
@@ -62,6 +79,8 @@ export function NewGameView(props: NewGameViewProps) {
     return (
       <Stack gap="lg" testID="new-game-build">
         <AppText variant="h1">{succeeded ? `${s.title ?? 'Your game'} is ready` : failed ? 'Build failed' : 'Building your game'}</AppText>
+        <AppText color="textMuted">Build receipt · {state.executionId}</AppText>
+        {props.historyError ? <AppText color="warning">Could not save this receipt on this device. Keep this page link to check the original build.</AppText> : null}
         <Progress percent={s.percent} label={s.stage} />
         <View accessibilityLiveRegion="polite" aria-live="polite">
           <AppText color="textMuted">{`${s.percent}% · ${s.stage}`}</AppText>
@@ -73,12 +92,23 @@ export function NewGameView(props: NewGameViewProps) {
             <AppText>{`Proof: ${s.proof ?? 'not playtested'}`}</AppText>
             {s.playtest ? <AppText>{`Playtest: ${s.playtest}`}</AppText> : null}
             {s.stubbed.length ? <AppText color="textMuted">{`Not generated yet: ${s.stubbed.join('; ')}.`}</AppText> : null}
-            <Row gap="sm">
+            {props.download?.onExport ? (
+              <Stack gap="sm">
+                <AppText>Extract the source ZIP, import project.godot in Godot 4 and press F5 to play locally.</AppText>
+                <ActionButton label="Save or share Godot ZIP" onPress={props.download.onExport}
+                  disabled={props.download.exportBusy} busy={props.download.exportBusy} testID="new-game-source-download" />
+                {props.download.exportError ? <View accessibilityRole="alert"><AppText color="danger">{props.download.exportError}</AppText></View> : null}
+              </Stack>
+            ) : (
+              <AppText color="warning">Source unavailable for this receipt. It may predate ZIP support or exceed the safe export limits.</AppText>
+            )}
+            <Row gap="sm" wrap>
               {props.onOpenBuilds ? <ActionButton label="Open my builds" onPress={props.onOpenBuilds} /> : null}
               <ActionButton label="Build another game" variant="secondary" onPress={props.onReset} />
             </Row>
           </Stack>
         ) : null}
+        {state.kind === 'tracking' && props.onOpenBuilds ? <ActionButton label="Open my builds" variant="secondary" onPress={props.onOpenBuilds} /> : null}
         {failed ? (
           <View accessibilityRole="alert" testID="new-game-failure">
             <Stack gap="sm">
@@ -97,7 +127,7 @@ export function NewGameView(props: NewGameViewProps) {
   return (
     <Stack gap="lg" testID="new-game-form">
       <AppText variant="h1">New game</AppText>
-      <AppText color="textMuted">Describe a game in a sentence or two. Skeleton builds a real Godot project and can playtest it before saving.</AppText>
+      <AppText color="textMuted">Describe a game in a sentence or two. Skeleton builds a Godot source project. You can download a ZIP and reopen recent receipts on this device.</AppText>
       {unavailableReason ? (
         <View accessibilityRole="alert" style={styles.notice}><AppText color="warning">{unavailableReason}</AppText></View>
       ) : null}
@@ -170,6 +200,7 @@ export function NewGameView(props: NewGameViewProps) {
         accessibilityLabel="Build game"
         testID="new-game-submit"
       />
+      {props.onOpenBuilds ? <ActionButton label="Open my builds" variant="secondary" onPress={props.onOpenBuilds} /> : null}
     </Stack>
   );
 }

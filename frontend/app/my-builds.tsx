@@ -20,7 +20,8 @@ import {
   TextInput, StyleSheet, Linking, Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import RecentBuilds from '../src/forgeGateway/RecentBuilds';
 import * as Haptics from 'expo-haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Screen, AppHeader, EmptyState, Chip } from '../src/components/UI';
@@ -92,6 +93,8 @@ const statusIcon = (status: string): keyof typeof Ionicons.glyphMap => {
 
 export default function MyBuildsScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ source?: string }>();
+  const forge = params.source === 'forge';
   const [tab, setTab] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [builds, setBuilds] = useState<BuildRow[]>([]);
@@ -120,16 +123,17 @@ export default function MyBuildsScreen() {
   }, []);
 
   useEffect(() => {
+    if (forge) return;
     setLoading(true);
     const t = STATUS_TABS.find((x) => x.id === tab);
     fetchBuilds(t?.query || '');
-  }, [tab, fetchBuilds]);
+  }, [tab, fetchBuilds, forge]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     const t = STATUS_TABS.find((x) => x.id === tab);
     fetchBuilds(t?.query || '');
-  }, [tab, fetchBuilds]);
+  }, [tab, fetchBuilds, forge]);
 
   const filtered = useMemo(() => {
     if (!search.trim()) return builds;
@@ -308,6 +312,19 @@ export default function MyBuildsScreen() {
     [openBuild, downloadZip, zipBusy, router],
   );
 
+  const sources = (
+    <View style={s.tabsRow} accessibilityLabel="Build libraries" testID="build-library-selector">
+      <Chip label="Galaxy Studio" active={!forge} onPress={() => router.setParams({ source: 'galaxy' })} size="sm" />
+      <Chip label="Forge" active={forge} onPress={() => router.setParams({ source: 'forge' })} size="sm" />
+    </View>
+  );
+  if (forge) return (
+    <Screen edges={['top']}>
+      <AppHeader title="My Builds" subtitle="Forge receipts" onBack={() => router.back()} />
+      {sources}
+      <RecentBuilds onOpen={build => router.push({ pathname: '/new-game', params: { build } })} />
+    </Screen>
+  );
   return (
     <Screen edges={['top']}>
       <AppHeader
@@ -321,6 +338,7 @@ export default function MyBuildsScreen() {
         }
       />
 
+      {sources}
       {/* Tabs */}
       <View style={s.tabsRowWrap}>
         <View style={s.tabsRow}>

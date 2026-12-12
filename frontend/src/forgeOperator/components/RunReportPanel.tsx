@@ -6,6 +6,7 @@ import React from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import { Banner, Button, Card, Meter, SectionTitle, StatusPill } from '../../skeletonForge/components/primitives';
 import { C, TONE_COLOR } from '../../skeletonForge/components/theme';
+import type { GodotDownload } from '../../forgeGateway/useGodotDownload';
 import type { Tone } from '../../skeletonForge/run';
 import type { EngineRunPayload, EngineRunRequest } from '../types';
 import {
@@ -24,6 +25,7 @@ export interface RunReportPanelProps {
   request?: Partial<EngineRunRequest> | null;
   /** Whether a seal header was attached to the request (never the secret itself). */
   sealAttached?: boolean;
+  download?: GodotDownload;
   testID?: string;
 }
 
@@ -47,7 +49,7 @@ function playtestTone(state: string): Tone {
   return 'idle';
 }
 
-export default function RunReportPanel({ payload, request, sealAttached = false, testID }: RunReportPanelProps) {
+export default function RunReportPanel({ payload, request, sealAttached = false, download, testID }: RunReportPanelProps) {
   const verdict = React.useMemo(() => operatorVerdict(payload, request ?? undefined), [payload, request]);
   const playtest = React.useMemo(
     () => playtestVerdict(payload, request?.playtest),
@@ -119,6 +121,24 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
         </Text>
         {sealStage?.error ? <Banner tone="bad">{sealStage.error}</Banner> : null}
       </Card>
+
+      {request?.target === 'godot' && payload.succeeded ? (
+        <Card label="Godot project" testID="operator-report-godot">
+          {download?.onExport && !sealAttached && payload.source_export?.status === 'ready' ? (
+            <>
+              <Text style={st.cardTitle}>Godot source ZIP · {payload.source_export.file_count} files</Text>
+              <Text selectable style={st.muted}>Source manifest SHA-256 {payload.source_export.manifest_sha256}</Text>
+              <Text style={st.detail}>Extract the ZIP, import project.godot into Godot 4 and press F5 to play locally.</Text>
+              <Button label="Save or share Godot ZIP" onPress={download.onExport}
+                busy={download.exportBusy} disabled={download.exportBusy} testID="operator-godot-download" />
+              {download.exportError ? <Banner tone="bad">{download.exportError}</Banner> : null}
+            </>
+          ) : (
+            <Banner tone="warn">{sealAttached ? 'Direct engine runs are report-only. Use the signed-in gateway for source exports.'
+              : 'This result has no verified source ZIP. The report remains available.'}</Banner>
+          )}
+        </Card>
+      ) : null}
 
       {blueprint && content ? (
         <Card label="Verified blueprint" testID="operator-report-blueprint">

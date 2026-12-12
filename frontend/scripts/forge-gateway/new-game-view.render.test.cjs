@@ -55,3 +55,36 @@ test('done: success shows proof and next steps; failure is an alert with recover
   assert.match(failure, /role="alert"[\s\S]*deadline exceeded/);
   assert.ok(attrs(failure, 'aria-label').includes('Edit and try again'));
 });
+
+test('source receipt exposes the exact local action and reports an unavailable or failed export', () => {
+  const summary = summarise({ execution_id: 'exec-1', status: 'succeeded', result: { ok: true } });
+  const state = { kind: 'done', executionId: 'exec-1', summary, view: {} };
+  const done = render(h(NewGameView, { ...base, state, download: { onExport: noop, exportError: 'Checksum failed' } }));
+  assert.match(text(done), /Build receipt · exec-1/);
+  assert.match(text(done), /project.godot/);
+  assert.ok(attrs(done, 'aria-label').includes('Save or share Godot ZIP'));
+  assert.match(done, /role="alert"[\s\S]*Checksum failed/);
+  const absent = render(h(NewGameView, { ...base, state }));
+  assert.doesNotMatch(absent, /new-game-source-download/);
+  assert.match(text(absent), /Source unavailable/);
+  assert.equal(summarise({ status: 'succeeded', result: {} }).phase, 'failed');
+});
+
+test('lost observation of an admitted execution can only check its original status or leave', () => {
+  const state = { kind: 'error', executionId: 'exec-7', status: 502, message: 'Receipt unavailable', retryable: true };
+  const html = render(h(NewGameView, { ...base, state, onCheckBuild: noop, onOpenBuilds: noop }));
+  assert.match(text(html), /exec-7.*Receipt unavailable/);
+  assert.ok(attrs(html, 'aria-label').includes('Check original build'));
+  assert.doesNotMatch(html, /new-game-submit|Build game/);
+});
+
+test('operator Godot controls suppress export for a sealed direct call or failed build', () => {
+  const Report = load('src/forgeOperator/components/RunReportPanel.tsx').default;
+  const payload = { succeeded: true, source_export: { status: 'ready', file_count: 3, manifest_sha256: 'c'.repeat(64) } };
+  const props = { payload, request: { target: 'godot', include_files: true }, download: { onExport: noop } };
+  const valid = render(h(Report, props));
+  assert.match(valid, /operator-godot-download/);
+  assert.match(text(valid), /Godot source ZIP · 3 files/);
+  assert.doesNotMatch(render(h(Report, { ...props, sealAttached: true })), /operator-godot-download/);
+  assert.doesNotMatch(render(h(Report, { ...props, payload: { ...payload, succeeded: false } })), /operator-godot-download/);
+});

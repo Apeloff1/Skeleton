@@ -4,6 +4,7 @@
  */
 import React from 'react';
 import { getAuthEpoch, subscribeAuthChanges } from '../../auth/gameforgeAuth';
+import { useGodotDownload } from '../../forgeGateway/useGodotDownload';
 import type { MaterialiseTarget, PlaytestMode, RepairMode } from '../types';
 import { useOperatorCatalog, useOperatorCockpit, useOperatorCompose, useOperatorPlan, useOperatorRun, useOperatorWalk, useNow } from '../hooks';
 import { type OperatorTab } from '../operatorTabs';
@@ -36,6 +37,18 @@ function OperatorSession({ initialTab = null }: OperatorScreenProps) {
   const compose = useOperatorCompose(vision);
   const catalog = useOperatorCatalog();
   const run = useOperatorRun();
+  const appDownload = useGodotDownload(run.appPayload);
+  const source = React.useMemo(() => {
+    const payload = run.enginePayload;
+    if (run.sealAttached || run.engineRequest?.target !== 'godot' || !run.engineRequest.include_files
+        || payload?.succeeded !== true || payload.run?.succeeded !== true || payload.ledger?.valid !== true
+        || payload.forge?.verification?.accepted !== true || !Array.isArray(payload.run.stages)
+        || !payload.run.stages.some(stage => stage?.name === 'seal' && stage.status === 'SUCCEEDED')) return null;
+    return {
+      succeeded: true, files: payload.files, source_export: payload.source_export, source_manifest: payload.source_manifest,
+    };
+  }, [run.enginePayload, run.engineRequest, run.sealAttached]);
+  const engineDownload = useGodotDownload(source);
   const plan = useOperatorPlan();
   const walk = useOperatorWalk();
   const eraIds = React.useMemo(() => catalog.eras.map((e) => e.id), [catalog.eras]);
@@ -116,6 +129,7 @@ function OperatorSession({ initialTab = null }: OperatorScreenProps) {
         onChangeSeal: setSeal,
         actorWeight,
         onChangeActorWeight: setActorWeight,
+        download: appDownload,
         onRunApp: startApp,
         onRunEngine: startEngine,
         onOpenReport: () => setTab('report'),
@@ -149,6 +163,7 @@ function OperatorSession({ initialTab = null }: OperatorScreenProps) {
         },
       }}
       beats={{
+        initialAnswers: answers,
         beats: catalog.beats,
         loading: catalog.loading,
         error: catalog.error,
@@ -196,6 +211,7 @@ function OperatorSession({ initialTab = null }: OperatorScreenProps) {
         onClearHistory: cockpit.clear,
       }}
       report={{
+        download: engineDownload,
         payload: run.enginePayload,
         request: run.engineRequest,
         sealAttached: run.sealAttached,

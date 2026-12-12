@@ -9,6 +9,7 @@ import ComposePanel from '../../skeletonForge/components/ComposePanel';
 import ForgeRunPanel from '../../skeletonForge/components/ForgeRunPanel';
 import { Banner, Button, Card, Chip, SectionTitle } from '../../skeletonForge/components/primitives';
 import { C } from '../../skeletonForge/components/theme';
+import type { GodotDownload } from '../../forgeGateway/useGodotDownload';
 import type { ComposeState, OperatorRunState } from '../hooks';
 import type { MaterialiseTarget, PlaytestMode, RepairMode } from '../types';
 import { MATERIALISE_TARGETS, PLAYTEST_MODES, REPAIR_MODES } from '../types';
@@ -32,6 +33,7 @@ export interface ComposeRunPanelProps {
   onChangeSeal: (v: string) => void;
   actorWeight: string;
   onChangeActorWeight: (v: string) => void;
+  download?: GodotDownload;
   onRunApp: () => void;
   onRunEngine: () => void;
   onOpenReport?: () => void;
@@ -56,6 +58,7 @@ export default function ComposeRunPanel({
   onChangeSeal,
   actorWeight,
   onChangeActorWeight,
+  download,
   onRunApp,
   onRunEngine,
   onOpenReport,
@@ -160,6 +163,11 @@ export default function ComposeRunPanel({
           editable={!busy && !!seal.trim()}
         />
 
+        <Text style={st.label}>
+          {target !== 'godot' ? 'Use Forge (engine) for a downloadable blueprint.'
+            : seal.trim() ? 'Direct engine runs provide a report only.'
+            : 'Godot builds include a source ZIP when verification passes.'}
+        </Text>
         <View style={st.actions}>
           <Button
             label="Forge (app)"
@@ -182,7 +190,7 @@ export default function ComposeRunPanel({
           {busy ? (
             <Button label="Cancel" tone="ghost" onPress={run.cancel} testID="operator-run-cancel" />
           ) : null}
-          {run.phase === 'done' && onOpenReport ? (
+          {run.phase === 'done' && run.enginePayload && onOpenReport ? (
             <Button label="Open report" tone="ghost" onPress={onOpenReport} testID="operator-open-report" />
           ) : null}
         </View>
@@ -205,6 +213,7 @@ export default function ComposeRunPanel({
           finishedAt={run.source === 'app' ? run.finishedAt : null}
           now={now}
           onCancel={run.source === 'app' && run.phase === 'running' ? run.cancel : undefined}
+          {...download}
           testID="operator-app-run-panel"
         />
       ) : null}

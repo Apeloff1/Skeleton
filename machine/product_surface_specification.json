@@ -4539,7 +4539,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "api",
-      "source_sha256": "993e2f0e82db7056fe4e8e47d7259f93ce311a566e151c535fb90fbe7d58a5e7",
+      "source_sha256": "686835bcd1dc6f61491d17e7ae0f92d1f01ec48351cb827f3d67733066bc198d",
       "interaction_count": 33,
       "backend_surfaces": [
         "/api/galaxy-studio/agents/once-over/history",
@@ -5660,13 +5660,13 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "e6eda923f6c3cb4e3c74935fe3c0491b04a54197bfb4672bd626f673d912f448",
-      "interaction_count": 11,
+      "source_sha256": "bb9fbb02734de4a2d20b7ab620fb6a8d7d9b2a19d0ac65528cac510719182bd4",
+      "interaction_count": 13,
       "backend_surfaces": [],
       "navigation_targets": [
         "/galaxy"
       ],
-      "accessibility_signal_count": 0,
+      "accessibility_signal_count": 2,
       "states": {
         "loading": "Show bounded progress while required state is unresolved; never imply completion.",
         "empty": "Explain that no authoritative records exist and provide the next valid action.",
@@ -7834,7 +7834,7 @@
       "runtime_ready_claim": false,
       "action_mode": "informational",
       "backend_mode": "api",
-      "source_sha256": "d178034af57df8db2929b889c562ee66582f666dda53bf15461c6baa0cf263d1",
+      "source_sha256": "7eba6853ea7db6fa8a6c28e773acee4902b2db04784cd3b8a4de1f22e57fa841",
       "interaction_count": 0,
       "backend_surfaces": [
         "/api/forge-gateway"
@@ -7864,7 +7864,7 @@
       "backend_delegates": [
         {
           "source": "frontend/src/forgeGateway/client.ts",
-          "source_sha256": "da576659f42abcd432f1f22c582c9ec9233e72d7a364744b8170d0e6eb6087ce"
+          "source_sha256": "31a28f0aba5a8e84af4af0b85ea2a4bfd538a2cedd43ac5fa546bce7f075acd6"
         }
       ]
     }

@@ -287,6 +287,8 @@ export interface IntakeSummary {
 /** `POST /api/v1/gameforge/run` / `/intake` body (GameForgeRun.execute()). */
 export interface EngineRunPayload {
   gateway?: { schema: string; request_id: string };
+  source_export?: RunPayload['source_export'];
+  source_manifest?: RunPayload['source_manifest'];
   structured_export?: { target: 'json' | 'yaml'; path: string; bytes: number; sha256: string };
   files?: Record<string, string>;
   succeeded?: boolean;

@@ -166,7 +166,7 @@ export function composeVision(vision: string, opts: ClientOpts = {}): Promise<Ap
 export function runAppForge(req: RunRequest, opts: ClientOpts = {}): Promise<ApiResult<RunPayload>> {
   return api.post(
     skeletonPath('/run'),
-    { ...req, include_files: false },
+    { ...req, include_files: req.target === 'godot' && req.include_files === true },
     { signal: opts.signal, timeoutMs: opts.timeoutMs ?? 180000, headers: opts.headers, retries: opts.retries ?? 0 },
   );
 }
