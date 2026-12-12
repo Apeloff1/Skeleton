@@ -59,6 +59,7 @@ services:
       - SKL_ENGINE_QUOTA_STATE_PATH=/app/data/engine_quota.sqlite
       - SKL_ENGINE_PRESSURE_STATE_PATH=/app/data/engine_pressure.sqlite
       - SKL_GOVERNANCE_LIFECYCLE_PATH=/app/data/governance_lifecycle.sqlite
+      - SKL_ORGANISM_STATE_ROOT=/app/data
       # Engine-owned forge seals and sealed-vault material persist across
       # container replacement; values come from local setup, never the image.
       - GF_SEAL_SECRET=${GF_SEAL_SECRET:?GF_SEAL_SECRET must be initialized by Skeleton setup}
@@ -147,6 +148,7 @@ services:
       # Durable build artifacts share the backend_data volume, never the 64MiB /tmp tmpfs.
       - GALAXY_BUILDS_VAULT_DIR=/app/data/builds_vault
       - CURIOSITY_DATA_ROOT=/app/data/curiosity
+      - SKL_ORGANISM_STATE_ROOT=/app/data
       - CURIOSITY_IDLE_ENABLED=${CURIOSITY_IDLE_ENABLED:-false}
       - GF_SEAL_SECRET=${GF_SEAL_SECRET:?GF_SEAL_SECRET must be initialized by Skeleton setup}
       - GF_KEYHOLDER_SEED=${GF_KEYHOLDER_SEED:?GF_KEYHOLDER_SEED must be initialized by Skeleton setup}

@@ -1644,7 +1644,7 @@
       "source": "skeleton/organism",
       "destination": "skeleton/ai/runtime/organism",
       "kind": "tree",
-      "source_git_object_sha": "a4a64f84a9bc8b8ce92882e9ddc10629628c2a28",
+      "source_git_object_sha": "b6893d91e45c730366274064cbc77c6bd250cc36",
       "role": "engine organism runtime DAG, health, policy, quality, recovery and operator control support",
       "work_package_refs": [
         "WP-W02",

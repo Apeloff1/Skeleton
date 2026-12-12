@@ -104,6 +104,7 @@ services:
       # The canonical owner derives governed artifacts and its audit beside
       # this existing durable lifecycle database, never in the read-only CWD.
       SKL_GOVERNANCE_LIFECYCLE_PATH: /app/data/governance_lifecycle.sqlite
+      SKL_ORGANISM_STATE_ROOT: /app/data
     mem_limit: 4g
     cpus: 2
     ports:
@@ -144,6 +145,7 @@ services:
       # Existing application state owners use the admitted backend data volume.
       # The flat application source image stays read-only, including /app/.runtime.
       CURIOSITY_DATA_ROOT: /app/data/curiosity
+      SKL_ORGANISM_STATE_ROOT: /app/data
       SKL_DRAGON_PRACTICE_DB_PATH: /app/data/dragon_practice.sqlite
       SKL_DRAGON_KNOWLEDGE_DB_PATH: /app/data/dragon_knowledge.sqlite
     mem_limit: 2g
