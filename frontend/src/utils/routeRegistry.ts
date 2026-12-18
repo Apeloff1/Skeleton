@@ -171,7 +171,6 @@ export const ROUTE_REGISTRY: readonly RouteEntry[] = [
   { path: '/dragon-route-atlas', title: 'Dragon Route Atlas', category: 'build', heavy: true },
   { path: '/dragon-route-world', title: 'Dragon Route World', category: 'build', heavy: true },
   { path: '/dragon-world-codex', title: 'Dragon World Codex', category: 'build', heavy: true },
-  { path: '/ecosystem', title: 'Ecosystem', category: 'build' },
   { path: '/edit-gamefiles', title: 'Edit Game Files', category: 'code' },
   { path: '/factions', title: 'Factions', category: 'build' },
   { path: '/feature-flags', title: 'Feature Flags', category: 'settings' },

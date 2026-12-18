@@ -1,3 +1,4 @@
+import { useWorkspaceWidth, useWorkspaceSurfaces } from '../src/product/useWorkspaceLayout';
 /**
  * Whole-studio index of every public route installed in this build.
  * Parameterised owners such as /gate/:stage stay with their own screens.
@@ -10,15 +11,11 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
-  INSTALLED_SURFACES,
-  ORPHAN_SURFACES,
   SurfacePillar,
-  surfacesFor,
 } from '../src/product/surfaceAtlas';
 
 type PillarFilter = SurfacePillar | 'all';
@@ -43,7 +40,8 @@ function firstQuery(value: string | string[] | undefined): string {
 export default function InstalledSurfacesRoute() {
   const router = useRouter();
   const params = useLocalSearchParams<{ q?: string | string[] }>();
-  const { width } = useWindowDimensions();
+  const width = useWorkspaceWidth();
+  const surfaces = useWorkspaceSurfaces();
   const wide = width >= 760;
   const [query, setQuery] = useState(() => firstQuery(params.q));
   const [pillar, setPillar] = useState<PillarFilter>('all');
@@ -54,14 +52,14 @@ export default function InstalledSurfacesRoute() {
   }, [params.q]);
 
   const visible = useMemo(() => {
-    const pool = pillar === 'all' ? INSTALLED_SURFACES : surfacesFor(pillar);
+    const pool = pillar === 'all' ? surfaces : surfaces.filter(item => item.pillar === pillar);
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (terms.length === 0) return pool;
     return pool.filter((surface) => {
       const haystack = `${surface.title} ${surface.description} ${surface.href} ${surface.pillar}`.toLowerCase();
       return terms.every((term) => haystack.includes(term));
     });
-  }, [pillar, query]);
+  }, [pillar, query, surfaces]);
 
   const showEverySurface = () => {
     setQuery('');
@@ -85,9 +83,9 @@ export default function InstalledSurfacesRoute() {
 
         <View style={styles.hero}>
           <Text style={styles.eyebrow}>WHOLE STUDIO</Text>
-          <Text style={styles.title}>Every installed surface</Text>
+          <Text style={styles.title}>Browse the studio</Text>
           <Text style={styles.subtitle}>
-            {INSTALLED_SURFACES.length} routes ship with this build. {ORPHAN_SURFACES.length} sit outside the pillar cards.
+            {surfaces.length} destinations available. Search by task, tool or route.
           </Text>
         </View>
 

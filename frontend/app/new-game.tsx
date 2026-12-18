@@ -10,6 +10,7 @@ import React from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
+import StudioLoginGate from '../src/auth/StudioLoginGate';
 import { getAuthEpoch, subscribeAuthChanges } from '../src/auth/gameforgeAuth';
 import { useGodotDownload } from '../src/forgeGateway/useGodotDownload';
 import type { RunPayload } from '../src/skeletonForge/types';
@@ -22,7 +23,7 @@ import { useGameBuild } from '../src/forgeGateway/useGameBuild';
 
 function NewGameRoute() {
   const epoch = React.useSyncExternalStore(subscribeAuthChanges, getAuthEpoch, getAuthEpoch);
-  return <GameSession key={epoch} />;
+  return <StudioLoginGate title="Game Builder"><GameSession key={epoch} /></StudioLoginGate>;
 }
 
 function GameSession() {

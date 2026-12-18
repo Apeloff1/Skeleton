@@ -176,6 +176,15 @@ def navigation_id(href: str) -> str:
 
 
 def build_entries(root: Path = ROOT) -> list[dict[str, object]]:
+    # Share device pins and hidden cards with the global workspace switcher.
+    menu_path = root / "frontend" / "app" / "menu.tsx"
+    menu_ids = {}
+    if menu_path.is_file():
+        for name, route in re.findall(
+            r"\bid:\s*'([a-zA-Z0-9_.-]+)'[^{}\n]*?\broute:\s*'(/[^'?]+)'",
+            menu_path.read_text(encoding="utf-8"),
+        ):
+            menu_ids.setdefault(route, name)
     linked = catalog_hrefs(root)
     known = menu_copy(root)
     entries: list[dict[str, object]] = []
@@ -189,6 +198,7 @@ def build_entries(root: Path = ROOT) -> list[dict[str, object]]:
             {
                 "id": navigation_id(href),
                 "href": href,
+                "menu_id": menu_ids.get(href),
                 "title": title,
                 "description": description,
                 "pillar": pillar_for(href),
@@ -220,6 +230,7 @@ def render(entries: list[dict[str, object]]) -> str:
         "export type InstalledSurface = {",
         "  id: string;",
         "  href: string;",
+        "  menuId?: string;",
         "  title: string;",
         "  description: string;",
         "  pillar: SurfacePillar;",
@@ -234,6 +245,8 @@ def render(entries: list[dict[str, object]]) -> str:
     for item in entries:
         lines.append("  {")
         lines.append(f"    id: {js_string(str(item['id']))},")
+        if item.get("menu_id"):
+            lines.append(f"    menuId: {js_string(str(item['menu_id']))},")
         lines.append(f"    href: {js_string(str(item['href']))},")
         lines.append(f"    title: {js_string(str(item['title']))},")
         lines.append(f"    description: {js_string(str(item['description']))},")

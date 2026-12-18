@@ -1,3 +1,4 @@
+import { useWorkspaceWidth, useWorkspaceSurfaces } from '../src/product/useWorkspaceLayout';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   SafeAreaView,
@@ -6,12 +7,11 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { markBootClean } from '../src/utils/bootTracer';
-import StudioOfficePanel from '../src/features/Office/StudioOfficePanel';
+import StudioStart from '../src/product/StudioStart';
 
 import {
   PRODUCT_CAPABILITIES,
@@ -37,7 +37,8 @@ const pillarSearchText = (pillar: ProductPillar) => {
 
 export default function ProductShellRoute() {
   const router = useRouter();
-  const { width } = useWindowDimensions();
+  const width = useWorkspaceWidth();
+  const surfaces = useWorkspaceSurfaces();
   const [query, setQuery] = useState('');
   const [health, setHealth] = useState<AppHealthSnapshot | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -127,11 +128,11 @@ export default function ProductShellRoute() {
   const matchingSurfaces = useMemo(() => {
     if (!normalizedQuery) return [];
     const searchTerms = normalizedQuery.split(/\s+/).filter(Boolean);
-    return INSTALLED_SURFACES.filter((surface) => {
+    return surfaces.filter((surface) => {
       const haystack = `${surface.title} ${surface.description} ${surface.href} ${surface.pillar}`.toLowerCase();
       return searchTerms.every((term) => haystack.includes(term));
     }).slice(0, 8);
-  }, [normalizedQuery]);
+  }, [normalizedQuery, surfaces]);
 
   const clearSearch = () => setQuery('');
 
@@ -141,151 +142,13 @@ export default function ProductShellRoute() {
         contentContainerStyle={[styles.page, isWide && styles.pageWide]}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.hero}>
-          <Text style={styles.eyebrow}>SKELETON</Text>
-          <Text style={styles.title}>One product. Four pillars.</Text>
-          <Text style={styles.subtitle}>
-            The consolidated runtime is surfaced as Create, Play, Learn and Operate while mined systems remain behind stable product contracts.
-          </Text>
-          <View style={styles.metricsRow}>
-            <Metric label={normalizedQuery ? 'Matches' : 'Capabilities'} value={String(visibleCapabilities.length)} />
-            <Metric label="Pillars" value={String(normalizedQuery ? visiblePillars.length : PILLARS.length)} />
-            <Metric
-              label="Runtime"
-              value={
-                healthLoading && !health
-                  ? 'Checking'
-                  : health?.ok
-                    ? 'Healthy'
-                    : health?.contractSource && health.contractSource !== 'runtime'
-                      ? 'Partial'
-                      : health
-                        ? 'Degraded'
-                        : 'Unknown'
-              }
-            />
-            <Metric
-              label="Actions"
-              value={health?.product?.available ? `${health.product.ready_actions}/${health.product.canonical_actions}` : '—'}
-            />
-          </View>
-        </View>
-
-        <TouchableOpacity
-          testID="product-surface-atlas"
-          accessibilityRole="button"
-          accessibilityLabel="Open every installed surface"
-          accessibilityHint="Search routes that are installed in this build, including tools outside the pillar cards"
-          onPress={() => router.push('/surfaces' as never)}
-          style={styles.atlasBanner}
-        >
-          <View style={styles.journeysCopy}>
-            <Text style={styles.journeysTitle}>Every installed surface →</Text>
-            <Text style={styles.journeysText}>
-              {INSTALLED_SURFACES.length} routes ship with this build. Open the index when a tool is not on a pillar card.
-            </Text>
-          </View>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          testID="product-guided-journeys"
-          accessibilityRole="button"
-          accessibilityLabel="Open guided workflows and resume your work"
-          accessibilityHint="Connect creating, learning, game knowledge and Studio without losing your place"
-          onPress={() => router.push('/journeys' as never)}
-          style={styles.journeysBanner}
-        >
-          <View style={styles.journeysCopy}>
-            <Text style={styles.journeysTitle}>Build with guided workflows →</Text>
-            <Text style={styles.journeysText}>Research → create → refine → release. Choose a goal, select a build and resume across connected tools.</Text>
-          </View>
-        </TouchableOpacity>
-
-        <StudioOfficePanel variant="compact" />
-
-        <View style={styles.shortcutSection}>
-          <Text style={styles.searchTitle}>Open a workspace</Text>
-          <Text style={styles.searchSubtitle}>
-            Direct access to existing Studio, Academy and Jeeves tools; no duplicate interface.
-          </Text>
-          <View style={styles.shortcutGrid}>
-            {PRODUCT_HOME_SHORTCUTS.map((shortcut) => (
-              <TouchableOpacity
-                key={shortcut.id}
-                testID={`product-shortcut-${shortcut.id}`}
-                accessibilityRole="button"
-                accessibilityLabel={`Open ${shortcut.title}`}
-                onPress={() => router.push(shortcut.href as never)}
-                style={styles.shortcutButton}
-              >
-                <Text style={styles.shortcutText}>{shortcut.title} →</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
-
-        <View style={styles.healthPanel}>
-          <View style={styles.healthHeader}>
-            <View style={styles.healthCopy}>
-              <Text style={styles.healthTitle}>Application runtime</Text>
-              <Text style={styles.healthSubtitle}>
-                {health?.application
-                  ? `${health.application.name} v${health.application.version} · ${health.contractSource} contract · assembled runtime health`
-                  : 'Canonical application runtime health from the assembly contract.'}
-              </Text>
-            </View>
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="Refresh application runtime health"
-              disabled={healthLoading}
-              onPress={() => void refreshHealth()}
-              style={[styles.healthRefresh, healthLoading && styles.healthRefreshDisabled]}
-              activeOpacity={0.78}
-            >
-              <Text style={styles.healthRefreshText}>{healthLoading ? 'Checking…' : 'Refresh'}</Text>
-            </TouchableOpacity>
-          </View>
-          <View style={styles.healthServices}>
-            {(health?.services.length ? health.services : [
-              { name: 'backend' as const },
-              { name: 'skeleton' as const },
-            ]).map((item) => {
-              const name = item.name;
-              const service = 'ok' in item ? item : health?.services.find((candidate) => candidate.name === name);
-              const state = healthLoading && !service ? 'checking' : service?.ok ? 'healthy' : service ? 'degraded' : 'unknown';
-              const label = name === 'backend'
-                ? 'Application API'
-                : name === 'skeleton'
-                  ? 'Skeleton engine'
-                  : 'Mongo state';
-              return (
-                <View key={name} style={styles.healthService}>
-                  <View style={styles.healthServiceTop}>
-                    <Text style={styles.healthServiceName}>{label}</Text>
-                    <Text style={[
-                      styles.healthState,
-                      state === 'healthy' ? styles.healthGood : state === 'degraded' ? styles.healthBad : styles.healthMuted,
-                    ]}>
-                      {state.toUpperCase()}
-                    </Text>
-                  </View>
-                  <Text style={styles.healthDetail}>
-                    {service
-                      ? `${service.status ?? '—'} · ${service.latencyMs} ms · ${service.detail}`
-                      : 'Awaiting first probe'}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
-        </View>
-
+        <StudioStart wide={isWide} />
         <View style={styles.searchPanel}>
           <View style={styles.searchHeader}>
             <View style={styles.searchCopy}>
-              <Text style={styles.searchTitle}>Find a capability</Text>
+              <Text style={styles.searchTitle}>Search the studio</Text>
               <Text style={styles.searchSubtitle}>
-                Search names, pillars, descriptions, operations and backend surfaces.
+                Find a tool, workflow or setting.
               </Text>
             </View>
             {normalizedQuery ? (
@@ -344,6 +207,59 @@ export default function ProductShellRoute() {
           ) : null}
         </View>
 
+        <TouchableOpacity
+          testID="product-surface-atlas"
+          accessibilityRole="button"
+          accessibilityLabel="Open every installed surface"
+          accessibilityHint="Search routes that are installed in this build, including tools outside the pillar cards"
+          onPress={() => router.push('/surfaces' as never)}
+          style={styles.atlasBanner}
+        >
+          <View style={styles.journeysCopy}>
+            <Text style={styles.journeysTitle}>All tools →</Text>
+            <Text style={styles.journeysText}>
+              {surfaces.length} destinations organized by task. Search or browse the full studio.
+            </Text>
+          </View>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          testID="product-guided-journeys"
+          accessibilityRole="button"
+          accessibilityLabel="Open guided workflows and resume your work"
+          accessibilityHint="Connect creating, learning, game knowledge and Studio without losing your place"
+          onPress={() => router.push('/journeys' as never)}
+          style={styles.journeysBanner}
+        >
+          <View style={styles.journeysCopy}>
+            <Text style={styles.journeysTitle}>Guided projects →</Text>
+            <Text style={styles.journeysText}>Choose a goal and follow the steps from research to a playable game.</Text>
+          </View>
+        </TouchableOpacity>
+
+
+
+        <View style={styles.shortcutSection}>
+          <Text style={styles.searchTitle}>Open a workspace</Text>
+          <Text style={styles.searchSubtitle}>
+            Continue a lesson, inspect a build or manage your local models.
+          </Text>
+          <View style={styles.shortcutGrid}>
+            {PRODUCT_HOME_SHORTCUTS.map((shortcut) => (
+              <TouchableOpacity
+                key={shortcut.id}
+                testID={`product-shortcut-${shortcut.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Open ${shortcut.title}`}
+                onPress={() => router.push(shortcut.href as never)}
+                style={styles.shortcutButton}
+              >
+                <Text style={styles.shortcutText}>{shortcut.title} →</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
         {visiblePillars.map((pillar) => (
           <View key={pillar.id} style={styles.section}>
             <View style={styles.sectionHeader}>
@@ -380,11 +296,11 @@ export default function ProductShellRoute() {
           </View>
         ))}
 
-        {normalizedQuery && visibleCapabilities.length === 0 ? (
+        {normalizedQuery && visibleCapabilities.length === 0 && !matchingSurfaces.length ? (
           <View style={styles.emptyState} accessibilityLiveRegion="polite">
-            <Text style={styles.emptyTitle}>No capabilities found</Text>
+            <Text style={styles.emptyTitle}>No results</Text>
             <Text style={styles.emptySubtitle}>
-              Try a broader term, a feature name, an operation, or a backend surface.
+              Try a shorter name or clear the search.
             </Text>
             <TouchableOpacity
               accessibilityRole="button"
@@ -398,16 +314,94 @@ export default function ProductShellRoute() {
           </View>
         ) : null}
 
+        <View style={styles.healthPanel}>
+          <View style={styles.healthHeader}>
+            <View style={styles.healthCopy}>
+              <Text style={styles.healthTitle}>Application runtime</Text>
+              <Text style={styles.healthSubtitle}>
+                {health?.application
+                  ? `${health.application.name} v${health.application.version} · ${health.contractSource} contract · assembled runtime health`
+                  : 'Canonical application runtime health from the assembly contract.'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Refresh application runtime health"
+              disabled={healthLoading}
+              onPress={() => void refreshHealth()}
+              style={[styles.healthRefresh, healthLoading && styles.healthRefreshDisabled]}
+              activeOpacity={0.78}
+            >
+              <Text style={styles.healthRefreshText}>{healthLoading ? 'Checking…' : 'Refresh'}</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.metricsRow}>
+            <Metric label={normalizedQuery ? 'Matches' : 'Capabilities'} value={String(visibleCapabilities.length)} />
+            <Metric label="Pillars" value={String(normalizedQuery ? visiblePillars.length : PILLARS.length)} />
+            <Metric
+              label="Runtime"
+              value={
+                healthLoading && !health
+                  ? 'Checking'
+                  : health?.ok
+                    ? 'Healthy'
+                    : health?.contractSource && health.contractSource !== 'runtime'
+                      ? 'Partial'
+                      : health
+                        ? 'Degraded'
+                        : 'Unknown'
+              }
+            />
+            <Metric
+              label="Actions"
+              value={health?.product?.available ? `${health.product.ready_actions}/${health.product.canonical_actions}` : '—'}
+            />
+          </View>
+          <View style={styles.healthServices}>
+            {(health?.services.length ? health.services : [
+              { name: 'backend' as const },
+              { name: 'skeleton' as const },
+            ]).map((item) => {
+              const name = item.name;
+              const service = 'ok' in item ? item : health?.services.find((candidate) => candidate.name === name);
+              const state = healthLoading && !service ? 'checking' : service?.ok ? 'healthy' : service ? 'degraded' : 'unknown';
+              const label = name === 'backend'
+                ? 'Application API'
+                : name === 'skeleton'
+                  ? 'Skeleton engine'
+                  : 'Mongo state';
+              return (
+                <View key={name} style={styles.healthService}>
+                  <View style={styles.healthServiceTop}>
+                    <Text style={styles.healthServiceName}>{label}</Text>
+                    <Text style={[
+                      styles.healthState,
+                      state === 'healthy' ? styles.healthGood : state === 'degraded' ? styles.healthBad : styles.healthMuted,
+                    ]}>
+                      {state.toUpperCase()}
+                    </Text>
+                  </View>
+                  <Text style={styles.healthDetail}>
+                    {service
+                      ? `${service.status ?? '—'} · ${service.latencyMs} ms · ${service.detail}`
+                      : 'Awaiting first probe'}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        </View>
+
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel="Open full legacy hub"
-          accessibilityHint="Opens accumulated tools that have not yet been folded into the four product pillars"
+          accessibilityLabel="Open the code editor"
+          accessibilityHint="Open code, language and tutorial tools"
           style={styles.legacyButton}
           onPress={() => router.push('/hub' as never)}
           activeOpacity={0.78}
         >
-          <Text style={styles.legacyTitle}>Open full legacy hub</Text>
-          <Text style={styles.legacySubtitle}>All accumulated tools remain available while they are progressively folded behind the product pillars.</Text>
+          <Text style={styles.legacyTitle}>Open the code editor</Text>
+          <Text style={styles.legacySubtitle}>Run code, try a template or work through a tutorial.</Text>
         </TouchableOpacity>
       </ScrollView>
     </SafeAreaView>
@@ -435,8 +429,8 @@ const styles = StyleSheet.create({
   eyebrow: { color: '#8B9AFF', fontSize: 11, fontWeight: '800', letterSpacing: 2.2, marginBottom: 8 },
   title: { color: '#F8FAFC', fontSize: 30, lineHeight: 35, fontWeight: '800' },
   subtitle: { color: '#AAB3C5', fontSize: 14, lineHeight: 21, marginTop: 10 },
-  metricsRow: { flexDirection: 'row', gap: 8, marginTop: 20 },
-  metric: { flex: 1, borderRadius: 14, backgroundColor: '#121827', paddingHorizontal: 12, paddingVertical: 12 },
+  metricsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 20 },
+  metric: { flex: 1, minWidth: 105, borderRadius: 14, backgroundColor: '#121827', paddingHorizontal: 12, paddingVertical: 12 },
   metricValue: { color: '#F8FAFC', fontSize: 16, fontWeight: '800' },
   metricLabel: { color: '#748096', fontSize: 10, marginTop: 3, textTransform: 'uppercase', letterSpacing: 0.7 },
   journeysBanner: { borderRadius: 18, backgroundColor: '#24204B', borderColor: '#655CC5', borderWidth: 1, padding: 17, minHeight: 80, justifyContent: 'center' },

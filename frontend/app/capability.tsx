@@ -1,3 +1,4 @@
+import WorkspaceChooser from '../src/product/WorkspaceChooser';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   SafeAreaView,
@@ -28,6 +29,7 @@ export default function CapabilityRoute() {
   const [readiness, setReadiness] = useState<readonly PublicActionReadiness[] | null>(null);
 
   useEffect(() => {
+    if (!capability) return;
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     getProductReadiness(controller?.signal)
       .then((result) => {
@@ -41,7 +43,7 @@ export default function CapabilityRoute() {
     return () => {
       try { controller?.abort(); } catch {}
     };
-  }, []);
+  }, [capability]);
 
   const capabilityReadiness = useMemo(
     () => readiness?.filter((item) => item.capability_id === capability?.id) ?? null,
@@ -49,6 +51,7 @@ export default function CapabilityRoute() {
   );
   const nativeReadyCount = capabilityReadiness?.filter((item) => item.state === 'native_ready').length ?? null;
 
+  if (params.id === undefined) return <WorkspaceChooser />;
   if (!capability) {
     return (
       <SafeAreaView style={styles.safe}>

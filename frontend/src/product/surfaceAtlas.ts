@@ -10,6 +10,7 @@ export type SurfacePillar = 'create' | 'play' | 'learn' | 'operate';
 export type InstalledSurface = {
   id: string;
   href: string;
+  menuId?: string;
   title: string;
   description: string;
   pillar: SurfacePillar;
@@ -22,6 +23,7 @@ export const PARAMETERISED_SURFACES = ['/gate/:stage'] as const;
 export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   {
     id: 'surface.advanced',
+    menuId: 'advanced',
     href: '/advanced',
     title: 'Advanced Features',
     description: 'Power user settings',
@@ -30,6 +32,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.ai-game-generator',
+    menuId: 'aiGameGenerator',
     href: '/ai-game-generator',
     title: 'AI Game Generator',
     description: 'Spec to playable in one prompt',
@@ -38,6 +41,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.ai-interactions',
+    menuId: 'aiInteractionsLog',
     href: '/ai-interactions',
     title: 'AI Interactions Log',
     description: 'Every AI call, replayable',
@@ -54,6 +58,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.ai-suggestions',
+    menuId: 'aiSuggestions',
     href: '/ai-suggestions',
     title: 'AI Suggestions',
     description: 'Context-aware tips',
@@ -70,6 +75,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.apk-inspector',
+    menuId: 'apkInspector',
     href: '/apk-inspector',
     title: 'APK Inspector',
     description: 'Verify your APK is installable on Android 7+',
@@ -86,6 +92,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.assets',
+    menuId: 'assetPipeline',
     href: '/assets',
     title: 'Asset Pipeline',
     description: '2D sprites · 3D models · tilesets',
@@ -102,6 +109,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.bugfix-library',
+    menuId: 'bugfixLibrary',
     href: '/bugfix-library',
     title: 'Bugfix Library',
     description: 'Common bugs + fixes',
@@ -110,6 +118,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.build-hub',
+    menuId: 'buildHub',
     href: '/build-hub',
     title: 'Build · Code · AI Hub',
     description: '16 services · Playground · Rosetta · SOTA · Imagine · Assets · Multi-Agent',
@@ -150,6 +159,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.intelligence',
+    menuId: 'codeIntelligence',
     href: '/intelligence',
     title: 'Code Intelligence',
     description: 'Auto-doc · test-gen · migrate · architecture',
@@ -158,6 +168,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.code-to-app',
+    menuId: 'codeToApp',
     href: '/code-to-app',
     title: 'Code → App',
     description: 'Scaffolds a full app from a snippet',
@@ -166,6 +177,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.collaboration',
+    menuId: 'collaboration',
     href: '/collaboration',
     title: 'Collaboration Hub',
     description: 'Async + sync collab',
@@ -174,6 +186,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.compiler',
+    menuId: 'compiler',
     href: '/compiler',
     title: 'Compiler Suite',
     description: 'Run, debug, fix',
@@ -198,6 +211,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.construct-forge',
+    menuId: 'constructForge',
     href: '/construct-forge',
     title: 'Construct Forge',
     description: 'Forge large buildings, cities & castles + materials in 3D · 504 presets/era · Vault mount',
@@ -230,6 +244,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.cs-academy',
+    menuId: 'csAcademy',
     href: '/cs-academy',
     title: 'CS Academy',
     description: 'Computer Science deep-dive',
@@ -238,6 +253,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.debugger',
+    menuId: 'debugger',
     href: '/debugger',
     title: 'Debugger',
     description: 'AI-driven bug analysis · 12 languages',
@@ -326,6 +342,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.dragon-crawler-pilot',
+    menuId: 'dragon-crawler-pilot',
     href: '/dragon-crawler-pilot',
     title: 'Dragon research pilot',
     description: 'Signed-in research mission. Visiting does not capture URLs',
@@ -358,6 +375,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.ecosystem',
+    menuId: 'ecosystem-studio',
     href: '/ecosystem',
     title: 'Ecosystem',
     description: 'Create a brief, run the integrated studio pipeline, and inspect the sealed result',
@@ -398,6 +416,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.forge-hub',
+    menuId: 'forgeHub',
     href: '/forge-hub',
     title: 'Forge Hub',
     description: '215 live forges in 3D — characters, npcs, creatures, plants, vehicles, weapons, world, FX & more · AI-enriched · Vault mount',
@@ -422,6 +441,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.studio',
+    menuId: 'gameFactory',
     href: '/studio',
     title: 'Galaxy Studio',
     description: 'One flow: questionnaire → 100-phase build → snowball → APK',
@@ -430,6 +450,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.galaxy',
+    menuId: 'gameFactoryClassic',
     href: '/galaxy',
     title: 'Galaxy Studio Factory (Classic)',
     description: 'The full questionnaire + 100-phase build modal',
@@ -454,6 +475,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.gamification',
+    menuId: 'gamification',
     href: '/gamification',
     title: 'Gamification',
     description: 'XP, levels, leaderboards',
@@ -462,6 +484,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.group-chat',
+    menuId: 'groupChat',
     href: '/group-chat',
     title: 'Group Chat',
     description: 'Team chat inside Studio',
@@ -486,6 +509,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.hybrid-pipeline',
+    menuId: 'hybridPipeline',
     href: '/hybrid-pipeline',
     title: 'Hybrid Pipeline',
     description: 'AI + tools + scripts',
@@ -494,6 +518,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.imagine',
+    menuId: 'imagine',
     href: '/imagine',
     title: 'Imagine',
     description: 'AI image generator · gpt-image-1 · Nano Banana',
@@ -510,6 +535,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.interactive-quizzes',
+    menuId: 'interactiveQuizzes',
     href: '/interactive-quizzes',
     title: 'Interactive Quizzes',
     description: 'Practice tests with feedback',
@@ -518,6 +544,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.item-foundry',
+    menuId: 'itemFoundry',
     href: '/item-foundry',
     title: 'Item Foundry',
     description: 'Every agent forges a full item — skin, code, placement — into gamefiles',
@@ -542,6 +569,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.collab',
+    menuId: 'liveCollab',
     href: '/collab',
     title: 'Live Collaboration',
     description: 'Code with Jeeves in real time',
@@ -558,6 +586,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.mega-academy',
+    menuId: 'megaAcademy',
     href: '/mega-academy',
     title: 'Mega Academy',
     description: 'Cross-discipline curriculum hub',
@@ -566,14 +595,16 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.multi-agent',
+    menuId: 'multiAgentWorkspace',
     href: '/multi-agent',
-    title: 'Multi-Agent',
+    title: 'Multi-Agent Workspace',
     description: 'Coordinate AI agents on a task',
     pillar: 'create',
     orphan: true,
   },
   {
     id: 'surface.my-builds',
+    menuId: 'myBuilds',
     href: '/my-builds',
     title: 'My Builds',
     description: 'Auto-saved games · open, download zip, re-zip',
@@ -582,6 +613,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.progress',
+    menuId: 'myProgress',
     href: '/progress',
     title: 'My Progress',
     description: 'Per-class progress + certificates',
@@ -590,6 +622,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.new-game',
+    menuId: 'newGameEngine',
     href: '/new-game',
     title: 'New Game from a Prompt',
     description: 'Skeleton engine builds and playtests a real Godot project',
@@ -606,6 +639,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.ai-pipeline',
+    menuId: 'aiPipeline',
     href: '/ai-pipeline',
     title: 'Pipeline Visualizer',
     description: 'See AI pipelines as a graph',
@@ -678,6 +712,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.setup',
+    menuId: 'setup-readiness',
     href: '/setup',
     title: 'Setup',
     description: 'First-install services, model availability, and capture readiness',
@@ -686,6 +721,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.skeleton-forge',
+    menuId: 'skeletonForge',
     href: '/skeleton-forge',
     title: 'Skeleton Forge Cockpit',
     description: 'Questionnaire · build plan · forge run · era viewer · cockpit console',
@@ -694,6 +730,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.skeleton-studio',
+    menuId: 'skeletonStudio',
     href: '/skeleton-studio',
     title: 'Skeleton Studio',
     description: 'First-run, sign-in, projects from a brief, build status, and settings',
@@ -710,6 +747,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.sota-extended',
+    menuId: 'sotaExtended',
     href: '/sota-extended',
     title: 'SOTA Extended',
     description: 'Specialist & fine-tuned models',
@@ -718,6 +756,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.sota',
+    menuId: 'sota',
     href: '/sota',
     title: 'SOTA Models',
     description: 'Switch between latest LLMs',
@@ -726,6 +765,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.stages',
+    menuId: 'stageBuilder',
     href: '/stages',
     title: 'Stage Builder',
     description: 'Lay out the game spine — 63 distinct stage types (boss, cutscene, interlude…). Building a stage mints the first gamefiles',
@@ -758,6 +798,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.tools-arena',
+    menuId: 'toolsArena',
     href: '/tools-arena',
     title: 'Tools Arena',
     description: '8 power tools · same surface agents use',
@@ -822,6 +863,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.settings.academy',
+    menuId: 'settings-academy',
     href: '/settings/academy',
     title: 'Academy Settings',
     description: 'Reader preferences',
@@ -830,6 +872,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.agentcodex',
+    menuId: 'agentCodex',
     href: '/agentCodex',
     title: 'Agent Codex',
     description: '28 knowledge DBs · 614k rows · grounded agent context',
@@ -878,6 +921,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.challenges',
+    menuId: 'challengeArena',
     href: '/challenges',
     title: 'Challenge Arena',
     description: 'Compete on coding problems',
@@ -886,6 +930,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.class-week',
+    menuId: 'class-week',
     href: '/class-week',
     title: 'Class Week Detail',
     description: 'Read · Lab · Practice tabs per week',
@@ -902,6 +947,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.curriculum',
+    menuId: 'curriculum',
     href: '/curriculum',
     title: 'Curriculum Browser',
     description: 'Drill into syllabus',
@@ -910,6 +956,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.daily-challenges',
+    menuId: 'dailyChallenges',
     href: '/daily-challenges',
     title: 'Daily Challenges',
     description: 'A new problem every day',
@@ -926,6 +973,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.education',
+    menuId: 'education',
     href: '/education',
     title: 'Education Hub',
     description: 'Tutorials and tutoring',
@@ -934,6 +982,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.flashcards',
+    menuId: 'flashcards',
     href: '/flashcards',
     title: 'Flashcards',
     description: 'Spaced-repetition review',
@@ -942,6 +991,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.immersive-learning',
+    menuId: 'immersiveLearning',
     href: '/immersive-learning',
     title: 'Immersive Learning',
     description: 'Interactive deep-dives',
@@ -950,6 +1000,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.immersive-tutor',
+    menuId: 'immersiveTutor',
     href: '/immersive-tutor',
     title: 'Immersive Tutor',
     description: 'AI-led private tutoring',
@@ -958,6 +1009,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.jeeves',
+    menuId: 'ai',
     href: '/jeeves',
     title: 'Jeeves',
     description: 'Your persistent AI butler',
@@ -982,6 +1034,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.jeeves-eq',
+    menuId: 'jeevesEQ',
     href: '/jeeves-eq',
     title: 'Jeeves EQ',
     description: 'Emotion-aware AI',
@@ -998,6 +1051,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.jeeves-level',
+    menuId: 'jeevesLevel',
     href: '/jeeves-level',
     title: 'Jeeves Level',
     description: 'Persona depth tuner',
@@ -1006,6 +1060,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.settings.jeeves',
+    menuId: 'settings-jeeves',
     href: '/settings/jeeves',
     title: 'Jeeves Settings',
     description: 'Directives + persona tuning',
@@ -1030,6 +1085,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.knowledge-databases',
+    menuId: 'knowledgeDatabases',
     href: '/knowledge-databases',
     title: 'Knowledge Databases',
     description: 'Searchable reference dumps',
@@ -1038,6 +1094,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.language-academy',
+    menuId: 'languageAcademy',
     href: '/language-academy',
     title: 'Language Academy',
     description: '20+ programming languages',
@@ -1046,6 +1103,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.language-track',
+    menuId: 'languageTrack',
     href: '/language-track',
     title: 'Language Track',
     description: 'Structured language curriculum',
@@ -1054,6 +1112,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.lang-recommend',
+    menuId: 'language',
     href: '/lang-recommend',
     title: 'Languages',
     description: 'Switch active language',
@@ -1062,6 +1121,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.learning-hub',
+    menuId: 'learningHub',
     href: '/learning-hub',
     title: 'Learning Hub',
     description: 'Browse all learning resources',
@@ -1070,6 +1130,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.masterclass',
+    menuId: 'masterclass',
     href: '/masterclass',
     title: 'Masterclass',
     description: 'Long-form expert lessons',
@@ -1078,6 +1139,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.math-academy',
+    menuId: 'mathAcademyFull',
     href: '/math-academy',
     title: 'Math Academy',
     description: 'Calculus, linear algebra, discrete math',
@@ -1102,6 +1164,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.agents',
+    menuId: 'multiAgent',
     href: '/agents',
     title: 'Multi-Agent',
     description: 'Coordinate AI agents on a task',
@@ -1110,6 +1173,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.my-classes',
+    menuId: 'my-classes',
     href: '/my-classes',
     title: 'My Classes',
     description: '10 CS classes · 15 weeks each · labs, glossary, quizzes',
@@ -1118,6 +1182,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.physics-academy',
+    menuId: 'physicsAcademy',
     href: '/physics-academy',
     title: 'Physics Academy',
     description: 'Mechanics, EM, quantum',
@@ -1134,6 +1199,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.pomodoro',
+    menuId: 'pomodoro',
     href: '/pomodoro',
     title: 'Pomodoro',
     description: 'Focus timer',
@@ -1142,6 +1208,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.reading-corner',
+    menuId: 'readingCorner',
     href: '/reading-corner',
     title: 'Reading Corner',
     description: 'Focused reader with TTS audiobook',
@@ -1150,6 +1217,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.readinglibrary',
+    menuId: 'readingLibrary',
     href: '/readingLibrary',
     title: 'Reading Library',
     description: '300+ books · glossary · comprehension',
@@ -1158,6 +1226,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.reference',
+    menuId: 'referenceHub',
     href: '/reference',
     title: 'Reference Hub',
     description: 'API + syntax docs',
@@ -1174,6 +1243,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.rosetta-playground',
+    menuId: 'rosettaPlayground',
     href: '/rosetta-playground',
     title: 'Rosetta Playground',
     description: 'Same task, every language',
@@ -1182,6 +1252,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.notes',
+    menuId: 'notes',
     href: '/notes',
     title: 'Sticky Notes',
     description: 'Pinnable pastel scratchpad · auto-saved & searchable',
@@ -1190,6 +1261,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.study-paths',
+    menuId: 'studyPaths',
     href: '/study-paths',
     title: 'Study Paths',
     description: 'Curated learning journeys',
@@ -1206,6 +1278,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.settings',
+    menuId: 'settings',
     href: '/settings',
     title: 'All Settings',
     description: 'Index of every preference',
@@ -1222,6 +1295,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.settings.api',
+    menuId: 'settings-api',
     href: '/settings/api',
     title: 'API Controller',
     description: 'Live request stats + cache',
@@ -1246,6 +1320,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.audit-routes',
+    menuId: 'auditRoutes',
     href: '/audit-routes',
     title: 'Audit Routes',
     description: 'Registry health check and deep-link map for every installed route',
@@ -1270,6 +1345,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.certificate',
+    menuId: 'certificate',
     href: '/certificate',
     title: 'Certificate',
     description: 'Shareable completion certificate',
@@ -1278,6 +1354,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.settings.coding',
+    menuId: 'settings-coding',
     href: '/settings/coding',
     title: 'Coding Settings',
     description: 'Metronome, bracket-pair, AI explain',
@@ -1294,6 +1371,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.dashboard',
+    menuId: 'dashboard',
     href: '/dashboard',
     title: 'Dashboard',
     description: 'Stats, streak, recent',
@@ -1302,6 +1380,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.surfaces',
+    menuId: 'installed-surfaces',
     href: '/surfaces',
     title: 'Every installed surface',
     description: 'Search every public route in this build, including tools without a pillar card',
@@ -1334,6 +1413,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.settings.galaxy-studio',
+    menuId: 'settings-galaxy',
     href: '/settings/galaxy-studio',
     title: 'Galaxy Studio Settings',
     description: 'Build pipeline weights',
@@ -1342,6 +1422,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.command-center',
+    menuId: 'commandCenter',
     href: '/command-center',
     title: 'Gamefile Command Center',
     description: '⌘K palette → forge quests, items, enemies, lore & more from text · run the 14-gate AAA engine per gamefile',
@@ -1398,6 +1479,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.settings.offline',
+    menuId: 'settings-offline',
     href: '/settings/offline',
     title: 'Offline Settings',
     description: 'Cache controls',
@@ -1406,6 +1488,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.offline-sync',
+    menuId: 'offlineSync',
     href: '/offline-sync',
     title: 'Offline Sync',
     description: 'Work without a network',
@@ -1438,6 +1521,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.perf',
+    menuId: 'perf',
     href: '/perf',
     title: 'Performance',
     description: 'Slow-screen leaderboard · p95 mount latency',
@@ -1446,6 +1530,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.product',
+    menuId: 'product-home',
     href: '/product',
     title: 'Product',
     description: 'Pillars, search, and the desks this install actually ships',
@@ -1454,6 +1539,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.profile',
+    menuId: 'profile',
     href: '/profile',
     title: 'Profile',
     description: 'Your account',
@@ -1470,6 +1556,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.safe-mode',
+    menuId: 'safeMode',
     href: '/safe-mode',
     title: 'Safe Mode',
     description: 'Boot trace + crash recovery',
@@ -1478,6 +1565,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.scheduler',
+    menuId: 'scheduler',
     href: '/scheduler',
     title: 'Scheduler',
     description: 'Calendar + reminders + Pomodoro',
@@ -1486,6 +1574,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.search',
+    menuId: 'search',
     href: '/search',
     title: 'Search',
     description: 'Find anything in the app',
@@ -1518,6 +1607,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.swarm-planner',
+    menuId: 'swarmPlanner',
     href: '/swarm-planner',
     title: 'Swarm Planner',
     description: 'Director→leads→platoons→workers task DAG · 100% coverage · deterministic',
@@ -1526,6 +1616,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.telemetry',
+    menuId: 'telemetry',
     href: '/telemetry',
     title: 'Telemetry & Security',
     description: 'Modal logs · audit ring · rate limits · self-heal',
@@ -1534,6 +1625,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.thermal',
+    menuId: 'thermalMonitor',
     href: '/thermal',
     title: 'Thermal Monitor',
     description: 'Device health + throttle',
@@ -1542,6 +1634,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.hub',
+    menuId: 'editor',
     href: '/hub',
     title: 'Ultimate Hub',
     description: 'All features in one place',
@@ -1550,6 +1643,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.vault',
+    menuId: 'vault',
     href: '/vault',
     title: 'Vault',
     description: 'Saved projects + files',
@@ -1566,6 +1660,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.achievements',
+    menuId: 'achievements',
     href: '/achievements',
     title: 'Achievements',
     description: 'Earned badges + milestones',
@@ -1574,6 +1669,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.gallery',
+    menuId: 'gallery',
     href: '/gallery',
     title: 'Build Gallery',
     description: 'Past Galaxy Studio builds',
@@ -1590,6 +1686,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.playground',
+    menuId: 'codePlayground',
     href: '/playground',
     title: 'Code Playground',
     description: 'Multi-file sandbox · run any language',
@@ -1606,6 +1703,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.game-factory',
+    menuId: 'onePromptGameFactory',
     href: '/game-factory',
     title: 'Game Factory',
     description: 'Idea → playable in one prompt',
@@ -1622,6 +1720,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.leaderboard',
+    menuId: 'leaderboard',
     href: '/leaderboard',
     title: 'Leaderboard',
     description: 'Top builders this week',
@@ -1630,6 +1729,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.music',
+    menuId: 'musicPipeline',
     href: '/music',
     title: 'Music Pipeline',
     description: 'Score · SFX · adaptive game music',
@@ -1638,6 +1738,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.multiplayer',
+    menuId: 'netcode',
     href: '/multiplayer',
     title: 'Netcode Studio',
     description: 'Generate multiplayer scaffolds · rollback · lockstep · authoritative',
@@ -1678,6 +1779,7 @@ export const INSTALLED_SURFACES: readonly InstalledSurface[] = [
   },
   {
     id: 'surface.trophy-case',
+    menuId: 'trophy',
     href: '/trophy-case',
     title: 'Trophy Case',
     description: 'Champion rewards earned across the arenas',

@@ -1,3 +1,4 @@
+import WorkspaceChooser from '../src/product/WorkspaceChooser';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -42,12 +43,15 @@ export default function OperationRoute() {
   const [executionResult, setExecutionResult] = useState<Record<string, unknown> | null>(null);
 
   useEffect(() => {
+    if (!action?.operation) return;
     let current = true;
     resolveCreatorPrincipal().then(value => { if (current) setPrincipal(value); }).catch(error => {
       if (current) setResult(error instanceof Error ? error.message : 'Sign in before submitting governed work.');
     });
     return () => { current = false; };
-  }, []);
+  }, [action]);
+
+  if (params.capability === undefined && params.action === undefined) return <WorkspaceChooser actions />;
 
   // Deep links are untrusted: navigation-only entries must never be sent to
   // the governed operation admission endpoint.

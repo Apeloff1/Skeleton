@@ -27,7 +27,7 @@ import * as haptics from '../src/utils/haptics';
 import { toast } from '../src/components/AppToast';
 import { actionSheet } from '../src/components/ActionSheet';
 import { useMenuPrefs, togglePin, toggleHide } from '../src/utils/menuPrefs';
-import { useFeatureFlag } from '../src/utils/featureFlags';
+import { useFeatureFlag, loadFeatureFlags } from '../src/utils/featureFlags';
 
 // ─────────────────────────────────────────────────────────────────────
 // FEATURE CATALOG — single source of truth for what the APK contains.
@@ -152,8 +152,8 @@ const CATEGORIES: { name: string; icon: string; color: string; cards: FeatureCar
       { id: 'jeevesLevel', title: 'Jeeves Level', desc: 'Persona depth tuner', icon: 'pulse', color: '#A78BFA', route: '/jeeves-level' },
       { id: 'sota', title: 'SOTA Models', desc: 'Switch between latest LLMs', icon: 'flash', color: '#F5C451', route: '/sota' },
       { id: 'sotaExtended', title: 'SOTA Extended', desc: 'Specialist & fine-tuned models', icon: 'flash-outline', color: '#F5C451', route: '/sota-extended' },
-      { id: 'multiAgent', title: 'Multi-Agent', desc: 'Coordinate AI agents on a task', icon: 'people', color: '#A78BFA', route: '/multi-agent' },
-      { id: 'gameFactory', title: 'Game Factory', desc: 'Idea → playable in one prompt', icon: 'planet', color: '#8B5CF6', route: '/game-factory' },
+      { id: 'multiAgentWorkspace', title: 'Multi-Agent Workspace', desc: 'Coordinate AI agents on a task', icon: 'people', color: '#A78BFA', route: '/multi-agent' },
+      { id: 'onePromptGameFactory', title: 'Game Factory', desc: 'Idea → playable in one prompt', icon: 'planet', color: '#8B5CF6', route: '/game-factory' },
     ],
   },
   {
@@ -249,13 +249,14 @@ export default function MenuScreen() {
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   }, []);
 
-  const onRefresh = useCallback(() => {
+  const onRefresh = useCallback(async () => {
     setRefreshing(true);
     haptics.tap();
-    setTimeout(() => {
+    try {
+      await loadFeatureFlags();
+    } finally {
       setRefreshing(false);
-      toast.info('Catalog refreshed');
-    }, 400);
+    }
   }, []);
 
   const visible = useMemo(() => {
@@ -303,7 +304,7 @@ export default function MenuScreen() {
     }
     // Set global modal target then navigate to the editor where the modal renders.
     openModal(card.id as ModalType);
-    router.push('/' as any);
+    router.push('/hub' as any);
   };
 
   /** Long-press a feature card → curate menu (Open / About / Pin / Hide). */
