@@ -63,6 +63,9 @@ const GOAL_COLOR := Color(0.34, 0.94, 0.58, 1.0)
 
 var frames: int = 0
 var finished: bool = false
+var paused: bool = false
+var pause_button: Button = null
+var retry_button: Button = null
 var hud_label: Label = null
 var held_actions: Array[String] = []
 @onready var player: CharacterBody2D = $Player
@@ -74,6 +77,9 @@ func _ready() -> void:
 \tif DisplayServer.get_name() == "headless":
 \t\treturn
 \t_build_hud()
+\t# Timed objectives only begin when the player has read the controls.
+\tif not bool(player.get("autopilot")):
+\t\t_set_paused(true)
 
 
 func _build_hud() -> void:
@@ -84,7 +90,8 @@ func _build_hud() -> void:
 \thud_label = Label.new()
 \thud_label.name = "Objectives"
 \thud_label.position = Vector2(20.0, 20.0)
-\thud_label.add_theme_font_size_override("font_size", 20)
+\thud_label.add_theme_constant_override("outline_size", 4)
+\thud_label.add_theme_color_override("font_outline_color", FLOOR)
 \thud_label.add_theme_color_override("font_color", Color(0.94, 0.97, 1.0))
 \thud_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 \thud_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -101,10 +108,67 @@ func _build_hud() -> void:
 \t_add_direction(controls, "ui_left", "LEFT", Vector2(24.0, -130.0))
 \t_add_direction(controls, "ui_down", "DOWN", Vector2(90.0, -130.0))
 \t_add_direction(controls, "ui_right", "RIGHT", Vector2(156.0, -130.0)){interaction}
+\tpause_button = _menu_button(controls, "Pause", "Pause  ·  P", true)
+\tpause_button.pressed.connect(_toggle_pause)
+\tretry_button = _menu_button(controls, "Retry", "Restart  ·  R", false)
+\tretry_button.pressed.connect(_retry)
+\tretry_button.visible = false
+
+
+func _menu_button(controls: Control, id: String, caption: String, right: bool) -> Button:
+\tvar button := Button.new()
+\tbutton.name = id
+\tbutton.text = caption
+\tbutton.focus_mode = Control.FOCUS_NONE
+\tcontrols.add_child(button)
+\tbutton.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT if right else Control.PRESET_BOTTOM_LEFT)
+\tbutton.offset_left = -152.0 if right else 16.0
+\tbutton.offset_right = button.offset_left + 136.0
+\tbutton.offset_top = -60.0
+\tbutton.offset_bottom = -12.0
+\treturn button
+
+
+func _set_paused(value: bool) -> void:
+\tif finished or pause_button == null or bool(player.get("autopilot")):
+\t\treturn
+\tpaused = value
+\t_release_controls()
+\tplayer.set_physics_process(not paused)
+\tplayer.velocity = Vector2.ZERO
+\tretry_button.visible = paused and frames > 0
+\tpause_button.text = ("Start  ·  P" if frames == 0 else "Resume  ·  P") if paused else "Pause  ·  P"
+\tvar heading := "Arrow keys or touch controls to move\\n" if paused else ""
+\thud_label.text = heading + "{instruction}\\n" + _hud_status()
+\tqueue_redraw()
+
+
+func _toggle_pause() -> void:
+\t_set_paused(not paused)
+
+
+func _retry() -> void:
+\tif (paused or finished) and get_tree().current_scene == self:
+\t\t_release_controls()
+\t\tif get_tree().reload_current_scene() != OK:
+\t\t\thud_label.text = "Restart unavailable. Return to the Forge world and try again."
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+\tif pause_button == null or not (event is InputEventKey) or not event.pressed or event.echo:
+\t\treturn
+\tif event.keycode in [KEY_P, KEY_ESCAPE] and not finished:
+\t\tget_viewport().set_input_as_handled()
+\t\t_toggle_pause()
+\telif event.keycode == KEY_R and retry_button.visible:
+\t\tget_viewport().set_input_as_handled()
+\t\t_retry()
 
 
 func _layout_hud() -> void:
-\thud_label.size = Vector2(clampf(get_viewport_rect().size.x - 40.0, 180.0, 660.0), 110.0)
+\tvar width := get_viewport_rect().size.x
+\thud_label.add_theme_font_size_override("font_size", 15 if width < 600.0 else 19)
+\thud_label.size = Vector2(clampf(width - 40.0, 180.0, 805.0), 130.0)
 
 
 func _add_direction(controls: Control, action: String, caption: String, offset: Vector2) -> void:
@@ -123,7 +187,7 @@ func _add_direction(controls: Control, action: String, caption: String, offset: 
 
 
 func _press_action(action: String) -> void:
-\tif not finished and action not in held_actions:
+\tif not finished and not paused and action not in held_actions:
 \t\theld_actions.append(action)
 \t\tInput.action_press(action)
 
@@ -142,6 +206,7 @@ func _release_controls() -> void:
 func _notification(what: int) -> void:
 \tif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 \t\t_release_controls()
+\t\t_set_paused(true)
 
 
 func _exit_tree() -> void:
@@ -167,7 +232,10 @@ func _finish(ok: bool, reason: String) -> void:
 \tplayer.set_physics_process(false)
 \tplayer.velocity = Vector2.ZERO
 \tif hud_label != null:
-\t\thud_label.text = ("COMPLETED: " if ok else "FAILED: ") + reason + "\\nReturn to Forge world using the top button"
+\t\tpause_button.visible = false
+\t\tretry_button.visible = true
+\t\tretry_button.text = "Play again  ·  R"
+\t\thud_label.text = ("COMPLETED: " if ok else "FAILED: ") + reason + "\\nPlay again or return to the Forge world"
 \tqueue_redraw()
 \tif ok:
 \t\tprint("{complete} ", ARCHETYPE, " ", reason)
@@ -180,7 +248,7 @@ func _finish(ok: bool, reason: String) -> void:
 
 
 func _physics_process(delta: float) -> void:
-\tif finished:
+\tif finished or paused:
 \t\treturn
 \tframes += 1
 \tif frames > MAX_FRAMES:
@@ -220,19 +288,22 @@ func _tick(delta: float) -> void:
 
 
 func _hud_status() -> String:
-\treturn "Caches: %d/3 | Heat: %d%% | Reach green extraction" % [carried, int(heat)]
+\tvar target := "Reach extraction" if loot.is_empty() else "Follow the ring"
+\treturn "Caches %d/3 | Heat %d%% | %.1f s left | %s" % [carried, int(100.0 * heat / HEAT_LIMIT), maxf(0.0, (HEAT_LIMIT - heat) / HEAT_PER_SECOND), target]
 
 
 func _draw_objectives() -> void:
 \tfor cache in loot:
 \t\tdraw_rect(Rect2(cache - Vector2(11.0, 11.0), Vector2(22.0, 22.0)), TARGET_COLOR)
 \t\tdraw_circle(cache, 17.0, Color(0.9, 0.61, 0.11, 0.35))
+\tif not loot.is_empty():
+\t\tdraw_arc(loot[0], 22.0, 0.0, TAU, 32, TARGET_COLOR, 2.0)
 \tdraw_circle(extract_point, 25.0, GOAL_COLOR)
 \tdraw_circle(extract_point, 15.0, FLOOR)
 '''
 
 _COMBAT = '''
-## Combat loop: survive and clear three escalating waves.
+## Combat loop: survive and clear every escalating wave.
 const WAVES := 3
 const ATTACK_RANGE := 24.0
 const ATTACK_DAMAGE := 5
@@ -273,14 +344,15 @@ func _tick(_delta: float) -> void:
 
 
 func _hud_status() -> String:
-\treturn "Wave: %d/%d | Enemies: %d | HP: %d | Kills: %d" % [wave, WAVES, enemies.size(), player_hp, kills]
+\treturn "Wave %d/%d | Enemies %d | HP %d | Kills %d" % [maxi(1, wave), WAVES, enemies.size(), player_hp, kills]
 
 
 func _draw_objectives() -> void:
 \tfor enemy in enemies:
 \t\tvar pos: Vector2 = enemy["pos"]
 \t\tdraw_circle(pos, 12.0, Color(0.96, 0.32, 0.37))
-\t\tdraw_arc(pos, 17.0, 0.0, TAU, 24, TARGET_COLOR, 2.0)
+\tif not enemies.is_empty():
+\t\tdraw_arc(enemies[0]["pos"], 18.0, 0.0, TAU, 24, TARGET_COLOR, 2.5)
 '''
 
 _PIPELINE = '''
@@ -320,13 +392,22 @@ func _tick(delta: float) -> void:
 
 
 func _hud_status() -> String:
-\treturn "Shipments: %d/%d | Step: %s | Yellow source / blue refinery / green depot" % [shipped, QUOTA, stage]
+\tvar step := "Collect ore"
+\tif stage == "to_refinery":
+\t\tstep = "Bring ore to the refinery"
+\telif stage == "refining":
+\t\tstep = "Refining ore"
+\telif stage == "to_depot":
+\t\tstep = "Deliver to the depot"
+\treturn "Shipments %d/%d | %s" % [shipped, QUOTA, step]
 
 
 func _draw_objectives() -> void:
 \tdraw_rect(Rect2(source - Vector2(18.0, 18.0), Vector2(36.0, 36.0)), TARGET_COLOR)
 \tdraw_circle(refinery, 22.0, Color(0.32, 0.61, 1.0))
 \tdraw_circle(depot, 22.0, GOAL_COLOR)
+\tvar target := source if stage == "to_source" else depot if stage == "to_depot" else refinery
+\tdraw_arc(target, 30.0, 0.0, TAU, 32, Color.WHITE, 2.0)
 '''
 
 _SCENE = '''[gd_scene load_steps=4 format=3]
@@ -357,7 +438,7 @@ _INSTRUCTIONS = {
     "survival": "Gather supplies with Enter or USE before dehydration",
     "stealth": "Retrieve intel with Enter or USE and avoid red patrols",
     "extraction": "Collect three golden caches, then reach the green extraction point",
-    "combat_loop": "Clear each wave by approaching red targets",
+    "combat_loop": "Approach the ringed enemy to attack. Avoid direct contact",
     "pipeline": "Haul ore from the yellow source to the blue refinery and green depot",
 }
 
@@ -403,7 +484,7 @@ func _hud_status() -> String:
 '''
 
 _RACING = '''
-## 2D checkpoint time trial. Complete three ordered laps before the clock.
+## 2D checkpoint time trial. Complete the tuned lap goal before the clock.
 var course: Array[Vector2] = [
 	Vector2(210, -90), Vector2(290, 130), Vector2(40, 230),
 	Vector2(-240, 110), Vector2(-180, -150)

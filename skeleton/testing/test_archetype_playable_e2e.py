@@ -158,12 +158,38 @@ func exercise() -> void:
         var controls = arena.get_node("ForgeGameplayHUD/TouchControls")
         var right = controls.get_node("MoveRIGHT")
         var label = arena.get_node("ForgeGameplayHUD/Objectives")
+        var pause = controls.get_node("Pause")
+        var retry = controls.get_node("Retry")
+        assert(retry.position.x + retry.size.x < pause.position.x)
+        assert(pause.position.x + pause.size.x <= root.size.x)
+        assert(right.position.y + right.size.y < retry.position.y)
+        arena._set_paused(true)
+        assert(pause.text.begins_with("Start") and not retry.visible)
+        assert("Arrow keys" in label.text)
+        right.button_down.emit()
+        await physics_frame
+        await physics_frame
+        assert(arena.frames == 0 and not Input.is_action_pressed("ui_right"))
+        pause.pressed.emit()
         right.button_down.emit()
         assert(Input.is_action_pressed("ui_right"))
         await physics_frame
         await physics_frame
         assert(arena.player.position.x > 0.0)
         assert(label.text.ends_with(arena._hud_status()))
+        pause.pressed.emit()
+        assert(arena.paused and retry.visible and pause.text.begins_with("Resume"))
+        assert(not Input.is_action_pressed("ui_right"))
+        var stopped_at: int = arena.frames
+        var stopped_pos: Vector2 = arena.player.position
+        await physics_frame
+        await physics_frame
+        assert(arena.frames == stopped_at and arena.player.position == stopped_pos)
+        var key := InputEventKey.new()
+        key.keycode = KEY_ESCAPE
+        key.pressed = true
+        arena._unhandled_key_input(key)
+        assert(not arena.paused and not retry.visible)
         right.button_up.emit()
         assert(not Input.is_action_pressed("ui_right"))
         if mode in ["crafting", "puzzle", "racing", "stealth", "survival"]:
@@ -173,7 +199,9 @@ func exercise() -> void:
             use.button_down.emit()
             assert(Input.is_action_pressed("ui_accept"))
             arena.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
-            assert(not Input.is_action_pressed("ui_accept"))
+            assert(not Input.is_action_pressed("ui_accept") and arena.paused)
+            pause.pressed.emit()
+            assert(not arena.paused)
         if mode == "crafting":
             await physics_frame
             await physics_frame
@@ -201,6 +229,7 @@ func exercise() -> void:
         assert(not Input.is_action_pressed("ui_accept"))
         right.button_down.emit()
         assert(not Input.is_action_pressed("ui_right"))
+        assert(retry.visible and not pause.visible)
         arena.free()
         print("HUD_VERIFIED ", mode)
     quit(0)

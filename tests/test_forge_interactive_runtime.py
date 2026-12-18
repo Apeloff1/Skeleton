@@ -88,6 +88,93 @@ def test_generated_main_scene_is_live_and_preserves_existing_content_proof(built
     assert attach_genre(files, result["spec"], result["content"]) == files
 
 
+@pytest.mark.parametrize("genre", LIVE_GENRES)
+def test_exported_title_and_guide_match_the_accepted_design(built, genre):
+    result, _ = built[genre]
+    files = result["files"]
+    manifest = json.loads(files["data/interactive_runtime.json"])
+    title = result["spec"]["title"]
+    assert f'config/name="{title}"' in files["project.godot"]
+    assert files["PLAY.md"].startswith("# " + title + "\n")
+    assert all(line in files["PLAY.md"] for line in manifest["guide"].values())
+    assert ("dash" in manifest["controls"]) == (genre in {"rpg_roguelike", "top_down_shooter"})
+    if genre == "platformer":
+        assert "at least 5 crystals" in files["PLAY.md"]
+        assert "const GEM_GOAL: int = 5" in files[RUNTIME_PATH]
+    else:
+        assert "crystals" not in files["PLAY.md"]
+    if genre == "top_down_shooter":
+        for scope, waves in (("small", 3), ("large", 4)):
+            guide = runtime_manifest({**result["spec"], "scope": scope})["guide"]
+            assert f"{waves} waves" in guide["goal"]
+
+
+def test_project_name_never_accepts_settings_or_ambiguous_projects(built):
+    result, _ = built["platformer"]
+    spec = {**result["spec"], "title": 'Dawn"\n[autoload]\nOther="*res://not_allowed.gd'}
+    files = attach_playable(result["files"], spec)
+    project = files["project.godot"]
+    assert project.count("[autoload]") == project.count("config/name=") == 1
+    assert 'Other=' not in project and 'res://not_allowed.gd' not in project
+    assert files[RUNTIME_PATH] == result["files"][RUNTIME_PATH]
+    for duplicate in ('run/main_scene="res://extra.tscn"', 'config/name="Another"'):
+        with pytest.raises(ValueError):
+            attach_playable({**files, "project.godot": project + "\n" + duplicate + "\n"}, spec)
+
+
+@pytest.mark.parametrize("genre", LIVE_GENRES)
+def test_real_godot_field_guide_and_focus_loss_freeze_player_and_clock(built, godot, genre):
+    result, destination = built[genre]
+    script = destination / "scripts/runtime/guide_acceptance.gd"
+    script.write_text('''extends SceneTree
+func _initialize() -> void:
+    call_deferred("_run")
+
+func _run() -> void:
+    change_scene_to_file("res://scenes/gameplay.tscn")
+    await process_frame
+    await physics_frame
+    var game: Node2D = current_scene
+    assert(game.title == ProjectSettings.get_setting("application/config/name"))
+    assert(str(game.guide["goal"]).length() > 0)
+    var key := InputEventKey.new()
+    key.physical_keycode = KEY_H
+    assert(InputMap.action_has_event("forge_pause", key))
+    key.physical_keycode = KEY_M
+    assert(InputMap.action_has_event("forge_effects", key))
+    game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+    assert(game.paused and not game.reduced_effects)
+    var location: Vector2 = game.player
+    var clock: float = game.elapsed
+    var state: Dictionary = game.profile.duplicate(true)
+    Input.action_press("forge_right")
+    Input.action_press("forge_effects")
+    await physics_frame
+    Input.action_release("forge_effects")
+    await physics_frame
+    assert(game.reduced_effects and game.profile == state)
+    assert(game.paused and game.elapsed == clock and game.player == location)
+    game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+    assert(game.paused)
+    Input.action_press("forge_pause")
+    await physics_frame
+    Input.action_release("forge_pause")
+    await physics_frame
+    Input.action_release("forge_right")
+    assert(not game.paused and game.elapsed > clock and game.reduced_effects)
+    Input.action_press("forge_restart")
+    await physics_frame
+    Input.action_release("forge_restart")
+    await physics_frame
+    assert(game.reduced_effects and not game.paused)
+    print("GUIDE_OK ", game.title)
+    quit(0)
+''')
+    output = engine(godot, destination, "--fixed-fps", "60", "--quit-after", "120",
+                    "--script", "res://scripts/runtime/guide_acceptance.gd")
+    assert "GUIDE_OK " + result["spec"]["title"] in output
+
+
 def test_runtime_manifest_consumes_only_closed_validated_gameplay_data():
     spec = compile_brief("A small platformer. Theme: frost. Difficulty: hard. Player speed: 300.")
     manifest = runtime_manifest(spec)

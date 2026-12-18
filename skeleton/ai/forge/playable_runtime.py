@@ -23,6 +23,7 @@ SAVE_SCHEMA = "skeleton.forge.save.v2"
 SAVE_MAX_BYTES = 4096
 PROFILE_COUNTERS = ("runs", "wins", "losses", "best_score", "best_time_ms")
 _MAX_COUNTER = 10**12
+_CRYSTALS_REQUIRED = 5
 
 
 def save_profile_id(design_sha256: str) -> str:
@@ -98,6 +99,8 @@ var hp: float = 100.0
 var elapsed: float = 0.0
 var phase: String = "playing"
 var paused: bool = false
+var reduced_effects: bool = false
+var guide: Dictionary = {}
 var score: int = 0
 var salvage: int = 0
 var defeated: int = 0
@@ -145,7 +148,7 @@ var coyote: float = 0.0
 var jump_buffer: float = 0.0
 var camera_x: float = 0.0
 var goal_x: float = 2500.0
-var gem_goal: int = 5
+const GEM_GOAL: int = __GEM_GOAL__
 var collected: int = 0
 const PAD_NAMES: Array = ["SUN", "MOON", "STAR", "EYE", "KEY", "WAVE"]
 var pads: Array = []
@@ -165,7 +168,9 @@ var save_status: String = "fresh"
 func _ready() -> void:
     spec = _read_json("res://data/design_spec.json")
     content = _read_json("res://data/content_bundle.json")
-    settings = _read_json("res://data/interactive_runtime.json").get("gameplay", {})
+    var runtime: Dictionary = _read_json("res://data/interactive_runtime.json")
+    settings = runtime.get("gameplay", {})
+    guide = runtime.get("guide", {})
     genre = str(spec.get("genre", "top_down_shooter"))
     title = str(spec.get("title", "A small adventure")).substr(0, 70)
     objective = str(settings.get("objective_label", "Reach the exit")).substr(0, 100)
@@ -195,7 +200,8 @@ func _bind_inputs() -> void:
         "forge_left": [KEY_A, KEY_LEFT], "forge_right": [KEY_D, KEY_RIGHT],
         "forge_up": [KEY_W, KEY_UP], "forge_down": [KEY_S, KEY_DOWN],
         "forge_jump": [KEY_SPACE, KEY_W, KEY_UP], "forge_fire": [KEY_SPACE, KEY_F],
-        "forge_dash": [KEY_SHIFT], "forge_pause": [KEY_ESCAPE, KEY_P],
+        "forge_dash": [KEY_SHIFT], "forge_pause": [KEY_ESCAPE, KEY_P, KEY_H],
+        "forge_effects": [KEY_M],
         "forge_restart": [KEY_R], "forge_interact": [KEY_E, KEY_ENTER],
         "forge_save_records": [KEY_F6], "forge_load_records": [KEY_F9]
     }
@@ -268,6 +274,9 @@ func _say(text: String, seconds: float = 2.0) -> void:
     notice_time = seconds
 
 func _physics_process(delta: float) -> void:
+    if Input.is_action_just_pressed("forge_effects"):
+        reduced_effects = not reduced_effects
+        _say("Reduced effects enabled." if reduced_effects else "Full effects enabled.")
     if Input.is_action_just_pressed("forge_save_records"):
         _write_profile()
         _say("Records saved; the current level is not a checkpoint." if save_status == "saved" else "Records could not be saved.", 3.5)
@@ -307,7 +316,14 @@ func _physics_process(delta: float) -> void:
         _finish(false)
     queue_redraw()
 
+func _notification(what: int) -> void:
+    if what == NOTIFICATION_APPLICATION_FOCUS_OUT and is_node_ready() and phase == "playing":
+        paused = true
+        queue_redraw()
+
 func _unhandled_input(event: InputEvent) -> void:
+    if paused or phase != "playing":
+        return
     if event is InputEventMouseMotion:
         aim_target = screen_to_world(event.position)
         pointer_aim = true
@@ -606,7 +622,7 @@ func _build_platforms() -> void:
     coyote = 0.0
     jump_buffer = 0.0
     grounded = false
-    _say("Collect five signal crystals. Reach the far gate.", 4.0)
+    _say("Collect at least %d crystals. Reach the far gate." % GEM_GOAL, 4.0)
 
 func _platform_tick(delta: float, horizontal: float) -> void:
     var old: Vector2 = player
@@ -680,10 +696,10 @@ func _platform_tick(delta: float, horizontal: float) -> void:
             hurt_timer = 1.0
             _say("Back at your checkpoint. The crystals are safe.", 2.5)
     if player.x > goal_x and player.y < 620.0:
-        if collected >= gem_goal:
+        if collected >= GEM_GOAL:
             _finish(true)
         else:
-            _say("The gate needs %d more signal crystals." % [gem_goal - collected])
+            _say("The gate needs %d more signal crystals." % [GEM_GOAL - collected])
     camera_x = clampf(player.x - 350.0, 0.0, 2630.0 - WORLD.x + 50.0)
 
 func _hurt(amount: float) -> void:
@@ -752,13 +768,15 @@ func _draw() -> void:
     else:
         _draw_arena()
     var player_screen: Vector2 = player - Vector2(camera_x if genre == "platformer" else 0.0, 0.0)
-    for particle: Dictionary in particles:
+    for particle: Dictionary in ([] if reduced_effects else particles):
         var point: Vector2 = Vector2(particle["pos"]) - Vector2(camera_x if genre == "platformer" else 0.0, 0.0)
         if point.x > 40.0 and point.x < 1080.0 and point.y > 160.0 and point.y < 640.0:
             draw_circle(point, 2.2, particle["color"])
     draw_circle(player_screen + Vector2(0, 14), 17.0, Color(0, 0, 0, 0.24))
     var player_color: Color = _ink(3)
-    if hurt_timer > 0.0 and int(hurt_timer * 22.0) % 2 == 0:
+    if reduced_effects and hurt_timer > 0.0:
+        draw_arc(player_screen, 18.0, 0.0, TAU, 24, _ink(5), 2.0, true)
+    elif hurt_timer > 0.0 and int(hurt_timer * 22.0) % 2 == 0:
         player_color = Color.WHITE
     draw_circle(player_screen, 13.0, _ink(3, 0.14))
     draw_circle(player_screen, 10.0, player_color)
@@ -778,7 +796,8 @@ func _draw() -> void:
         controls = "WASD / arrows · Move     Space / E · Press pad     R · Restart     Esc · Pause"
     controls += "     F6 · Save records     F9 · Load records"
     _text(Vector2(54, 681), controls, 11, _ink(3, 0.8))
-    _text(Vector2(54, 704), notice if notice_time > 0.0 else "Made from your brief. Played by you.", 12, _ink(4, 0.85))
+    _text(Vector2(54, 704), notice if notice_time > 0.0 else str(guide.get("goal", objective)), 12, _ink(4, 0.95), 765.0)
+    _text(Vector2(833, 704), "H · Field guide     M · Effects", 14, _ink(3))
     if phase != "playing" or paused:
         _draw_overlay()
 
@@ -809,7 +828,7 @@ func _draw_arena() -> void:
         _diamond(Vector2(item["pos"]), 7.0, color)
     for enemy: Dictionary in enemies:
         var at: Vector2 = enemy["pos"]
-        var color: Color = Color.WHITE if float(enemy["flash"]) > 0.0 else _ink(5)
+        var color: Color = Color.WHITE if not reduced_effects and float(enemy["flash"]) > 0.0 else _ink(5)
         draw_circle(at + Vector2(0, 11), 16.0, Color(0, 0, 0, 0.2))
         if str(enemy["kind"]) == "ranged":
             _diamond(at, 15.0, color)
@@ -842,7 +861,7 @@ func _draw_puzzle() -> void:
         var at: Vector2 = pad["pos"]
         var lit: bool = bool(pad["lit"])
         var color: Color = _ink(3) if lit else _ink(4, 0.8)
-        draw_circle(at, 30.0, Color(color, 0.12 + float(pad["flash"])))
+        draw_circle(at, 30.0, Color(color, 0.12 + (0.0 if reduced_effects else float(pad["flash"]))))
         draw_arc(at, 30.0, 0.0, TAU, 32, color, 3.0 if lit else 1.5, true)
         _text(at + Vector2(-18, 5), str(pad["glyph"]), 12, Color("#f1f2ed"))
     var gate_color: Color = _ink(3 if puzzle_solved else 2)
@@ -858,7 +877,7 @@ func _draw_platforms() -> void:
             var x: float = float(index) * 180.0 - fmod(camera_x * (0.1 + float(layer) * 0.12), 180.0)
             var height_value: float = 60.0 + float((index * 47 + layer * 29) % 170)
             draw_rect(Rect2(x, 590.0 - height_value, 100, height_value), _ink(2, 0.12 + float(layer) * 0.05))
-    _text(Vector2(74, 194), "SIGNAL CRYSTALS  %d / %d     ·     CHECKPOINT  %d / 2" % [collected, gem_goal, checkpoint_index + 1], 12, _ink(3))
+    _text(Vector2(74, 194), "SIGNAL CRYSTALS  %d / %d     ·     CHECKPOINT  %d / 2" % [collected, GEM_GOAL, checkpoint_index + 1], 12, _ink(3))
     for floor_piece: Rect2 in platforms:
         var visual: Rect2 = Rect2(floor_piece.position - Vector2(camera_x, 0), floor_piece.size)
         draw_style_box(_panel(_ink(2), _ink(3, 0.25), 4), visual)
@@ -885,8 +904,8 @@ func _draw_platforms() -> void:
             draw_circle(at + Vector2(-4, -3), 2.0, _ink(0))
             draw_circle(at + Vector2(4, -3), 2.0, _ink(0))
     var gate: Vector2 = Vector2(goal_x - camera_x, 548.0)
-    draw_style_box(_panel(_ink(0), _ink(3 if collected >= gem_goal else 2), 15), Rect2(gate - Vector2(22, 45), Vector2(44, 90)))
-    draw_arc(gate, 15.0, -elapsed, TAU - elapsed - 0.7, 24, _ink(3 if collected >= gem_goal else 2), 2.0, true)
+    draw_style_box(_panel(_ink(0), _ink(3 if collected >= GEM_GOAL else 2), 15), Rect2(gate - Vector2(22, 45), Vector2(44, 90)))
+    draw_arc(gate, 15.0, -elapsed, TAU - elapsed - 0.7, 24, _ink(3 if collected >= GEM_GOAL else 2), 2.0, true)
 
 func _diamond(at: Vector2, radius: float, color: Color) -> void:
     draw_colored_polygon(PackedVector2Array([at + Vector2(0, -radius), at + Vector2(radius * 0.7, 0), at + Vector2(0, radius), at + Vector2(-radius * 0.7, 0)]), color)
@@ -901,11 +920,25 @@ func _panel(fill: Color, border: Color, radius: int) -> StyleBoxFlat:
 
 func _draw_overlay() -> void:
     draw_rect(Rect2(Vector2.ZERO, WORLD), Color(0.02, 0.04, 0.07, 0.78))
+    if paused:
+        draw_style_box(_panel(_ink(1), _ink(3, 0.5), 18), Rect2(160, 112, 800, 496))
+        _text(Vector2(204, 165), "PAUSED    /    FIELD GUIDE", 15, _ink(4))
+        _text(Vector2(204, 209), str(guide.get("name", "Your mission")), 30, Color("#f1f2ed"))
+        _text(Vector2(204, 253), str(guide.get("goal", objective)), 18, _ink(3), 715.0)
+        _text(Vector2(204, 286), str(guide.get("tip", "")), 16, _ink(3), 715.0)
+        draw_line(Vector2(204, 319), Vector2(916, 319), _ink(2), 1.0)
+        _text(Vector2(204, 356), str(guide.get("input", "")), 16, Color("#f1f2ed"), 715.0)
+        _text(Vector2(204, 392), "M   ·   Reduced effects    %s" % ("ON" if reduced_effects else "OFF"), 16, _ink(4))
+        _text(Vector2(204, 428), "F6   ·   Save records       F9   ·   Load records       Position stays unchanged", 16, _ink(3))
+        _text(Vector2(204, 465), "Wins   %d      Best score   %d      Records   %s" % [int(profile["wins"]), int(profile["best_score"]), save_status], 16, _ink(3))
+        draw_line(Vector2(204, 498), Vector2(916, 498), _ink(2), 1.0)
+        _text(Vector2(204, 555), "Esc / H / P   ·   Resume          R   ·   Restart", 20, Color("#f1f2ed"))
+        return
     draw_style_box(_panel(_ink(1), _ink(3, 0.5), 18), Rect2(290, 240, 540, 252))
-    _text(Vector2(333, 287), "JOURNEY PAUSED" if paused else "SIGNAL RESTORED" if phase == "won" else "THE SIGNAL FADES", 13, _ink(4))
-    _text(Vector2(333, 341), "Take a breath." if paused else "You made it back." if phase == "won" else "One more attempt?", 32, Color("#f1f2ed"))
-    _text(Vector2(333, 383), "Your world is waiting." if paused else "Score %d   ·   %d:%02d   ·   Vitality %d" % [score, int(elapsed) / 60, int(elapsed) % 60, int(hp)], 16, _ink(3))
-    _text(Vector2(333, 443), "Esc / P to resume     ·     R to start again" if paused else "Press R to play again", 15, _ink(4))
+    _text(Vector2(333, 287), "SIGNAL RESTORED" if phase == "won" else "THE SIGNAL FADES", 13, _ink(4))
+    _text(Vector2(333, 341), "You made it back." if phase == "won" else "One more attempt?", 32, Color("#f1f2ed"))
+    _text(Vector2(333, 383), "Score %d   ·   %d:%02d   ·   Vitality %d" % [score, int(elapsed) / 60, int(elapsed) % 60, int(hp)], 16, _ink(3))
+    _text(Vector2(333, 443), "Press R to play again", 15, _ink(4))
 
 func _valid_digest(value: Variant) -> bool:
     if not (value is String) or value.length() != 64:
@@ -1363,8 +1396,48 @@ func _native_userdata_isolated() -> bool:
     return not data_root.is_empty() and data_root.is_absolute_path() and user_root.begins_with(data_root.trim_suffix("/") + "/")
 '''
 
-PLAYABLE_GD += _NATIVE_USERDATA_GD
+PLAYABLE_GD = PLAYABLE_GD.replace("__GEM_GOAL__", str(_CRYSTALS_REQUIRED)) + _NATIVE_USERDATA_GD
 SMOKE_GD += _NATIVE_USERDATA_GD
+
+
+def _field_guide(spec: Mapping[str, Any]) -> dict[str, str]:
+    """One source for the in-game pause guide, export notes and controls."""
+    count = 3 if spec.get("scope", "small") == "small" else 4
+    if spec["genre"] == "platformer":
+        return {
+            "name": "Signal run",
+            "goal": f"Collect at least {_CRYSTALS_REQUIRED} crystals and reach the far gate.",
+            "tip": "Hold jump to clear wide gaps. Flags keep your crystals safe if you fall.",
+            "input": "A / D or arrows to move. Jump with Space, W or Up.",
+        }
+    if spec["genre"] == "puzzle":
+        return {
+            "name": "Sequence chambers",
+            "goal": "Press the pads in the order shown, then take each open gate.",
+            "tip": "A wrong pad costs vitality and resets this chamber’s sequence.",
+            "input": "WASD or arrows to move. Stand on a pad and press Space, E or Enter.",
+        }
+    if spec["genre"] == "rpg_roguelike":
+        return {
+            "name": "Relic chambers",
+            "goal": f"Clear {count} chambers. Collect each relic and enter its gate.",
+            "tip": "Close the distance, then strike. Dash past attacks to recover.",
+            "input": "WASD or arrows to move. Aim with the mouse. Click or Space to strike. Shift to dash.",
+        }
+    return {
+        "name": "Signal defence",
+        "goal": f"Clear {count} waves and reach the eastern exit.",
+        "tip": "Keep moving between shots and dash away from incoming fire.",
+        "input": "WASD or arrows to move. Aim with the mouse. Click or Space to fire. Shift to dash.",
+    }
+
+
+def _project_title(value: object) -> str:
+    # A planner can propose display text, never a Godot setting or a data path.
+    if not isinstance(value, str):
+        return "Forge Original"
+    text = re.sub(r"[^\w ’'-]", " ", value[:70])
+    return " ".join(text.split())[:48].strip() or "Forge Original"
 
 
 def runtime_manifest(spec: Mapping[str, Any]) -> dict[str, Any]:
@@ -1376,14 +1449,22 @@ def runtime_manifest(spec: Mapping[str, Any]) -> dict[str, Any]:
         "schema": INTERACTIVE_SCHEMA,
         "genre": spec["genre"],
         "gameplay": gameplay,
+        "guide": _field_guide(spec),
         "main_scene": SCENE_PATH,
         "script": RUNTIME_PATH,
         "smoke_script": SMOKE_PATH,
         "controls": {
-            "movement": "WASD or arrow keys", "aim": "mouse; movement direction without mouse",
-            "action": ("Space/E presses the pad you stand on" if spec["genre"] == "puzzle"
-                       else "Space/W jumps in platformer; click/Space fires or strikes in arena/chambers"),
-            "dash": "Shift in arena/chambers", "pause": "Esc or P", "restart": "R",
+            "movement": "A / D or arrows" if spec["genre"] == "platformer" else "WASD or arrows",
+            "action": {
+                "platformer": "Space, W or Up to jump",
+                "puzzle": "Space, E or Enter to press the pad you stand on",
+                "top_down_shooter": "Click or Space to fire",
+                "rpg_roguelike": "Click or Space to strike",
+            }[spec["genre"]],
+            **({"aim": "Mouse or movement direction", "dash": "Shift"}
+               if spec["genre"] in {"top_down_shooter", "rpg_roguelike"} else {}),
+            "pause": "Esc, P or H to open the field guide and pause", "restart": "R",
+            "effects": "M toggles reduced flashes and particles for this session",
             "save_records": "F6 saves progression records; it does not checkpoint the live level",
             "load_records": "F9 restores matching progression records; the live run is unchanged",
         },
@@ -1419,10 +1500,16 @@ def attach_playable(files: Mapping[str, str], spec: Mapping[str, Any]) -> dict[s
         raise ValueError("interactive Forge runtime requires an emitted Godot 4 project")
     project, replaced = re.subn(
         r'^run/main_scene="[^"\n]+"\s*$',
-        f'run/main_scene="res://{SCENE_PATH}"', project, count=1, flags=re.MULTILINE,
+        f'run/main_scene="res://{SCENE_PATH}"', project, flags=re.MULTILINE,
     )
     if replaced != 1:
         raise ValueError("interactive Forge runtime requires exactly one main scene")
+    title = _project_title(spec.get("title"))
+    project, named = re.subn(
+        r'^config/name="[^"\n]*"$', lambda _: f'config/name="{title}"', project, flags=re.MULTILINE,
+    )
+    if named != 1:
+        raise ValueError("interactive Forge runtime requires exactly one project name")
     out = dict(files)
     # Keep the canonical design-spec bytes and digest intact. Validated legacy
     # defaults travel in the explicitly derived interactive manifest below.
@@ -1436,14 +1523,14 @@ def attach_playable(files: Mapping[str, str], spec: Mapping[str, Any]) -> dict[s
         'script = ExtResource("1")\n'
     )
     out["data/interactive_runtime.json"] = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    guide = manifest["guide"]
     out["PLAY.md"] = (
-        "# Play your original Forge game\n\n"
-        "Open project.godot in Godot 4.4+ and press F6 on scenes/gameplay.tscn, or run `godot --path .`.\n\n"
-        "- Arena: WASD/arrows move; mouse aims; click/Space fires; Shift dashes. Clear every wave, then enter the eastern exit.\n"
-        "- Relic chambers: the same controls; click/Space strikes. Defeat guards, collect each relic and take its gate.\n"
-        "- Puzzle chambers: WASD/arrows move; stand on a pad and press Space/E. Press the pads in the order shown at the top; a wrong pad costs vitality and resets the sequence. Solve every chamber and take its gate.\n"
-        "- Platformer: A/D/arrows run; Space/W jumps. Collect five crystals, cross the gaps and reach the far gate. Checkpoint flags preserve progress after a fall.\n"
-        "- Esc/P pauses; R restarts. Your vitality, objectives and result remain visible.\n"
+        f"# {title}\n\n"
+        "Open project.godot in Godot 4.4+ and press F5, or run `godot --path .`.\n\n"
+        f"## {guide['name']}\n\n{guide['goal']} {guide['tip']}\n\n"
+        f"- {guide['input']}\n"
+        "- Esc, P or H opens the field guide and pauses the game. Press again to resume. R restarts.\n"
+        "- M toggles reduced flashes and particles for the session. Switching away pauses the game.\n"
         "- F6 saves progression records; F9 loads them. Wins, losses and best results are separate for each complete accepted design. Records do not restore your live position, enemies or current level. Completed results also save automatically.\n\n"
         "The CoreLoop startup line proves content-table consistency. It does not prove a human played the game.\n"
         "The Forge builder executes the maintained input replay in an isolated temporary player-data directory. Linux uses a private temporary XDG_DATA_HOME. Windows uses a fresh SKELETON_FORGE_NATIVE_USERDATA_ROOT with APPDATA set to its Roaming child and LOCALAPPDATA to its Local child; the replay checks the actual user:// path. Use the full Godot engine executable for bounded proof, not a console wrapper. Unsupported or missing data isolation cannot qualify the replay.\n"
