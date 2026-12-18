@@ -175,6 +175,7 @@ def test_backend_runtime_pins_satisfy_backend_and_shared_root_metadata() -> None
         pins[name] = Version(versions[0].version)
 
     assert "passlib" not in pins
+    assert "bcrypt" in pins
     for metadata in (ROOT / "backend/pyproject.toml", ROOT / "pyproject.toml"):
         project = tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]
         for spec in project["dependencies"]:
@@ -185,3 +186,26 @@ def test_backend_runtime_pins_satisfy_backend_and_shared_root_metadata() -> None
                 continue
             assert name in pins, f"Missing production dependency: {spec}"
             assert pins[name] in req.specifier, f"{metadata}: {spec} excludes {pins[name]}"
+
+
+def test_backend_and_engine_share_direct_auth_and_guarded_vector_client() -> None:
+    """Both entry points need bcrypt and the same optional Chroma HTTP client."""
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    def select(specs, name):
+        matches = [req for req in map(Requirement, specs) if canonicalize_name(req.name) == name]
+        assert len(matches) == 1, (name, matches)
+        return matches[0]
+
+    clients = []
+    for path in (ROOT / "pyproject.toml", ROOT / "backend/pyproject.toml"):
+        project = tomllib.loads(path.read_text(encoding="utf-8"))["project"]
+        assert select(project["dependencies"], "bcrypt") == Requirement("bcrypt>=5.0.0,<6")
+        guarded = project["optional-dependencies"]["guarded-local"]
+        client = select(guarded, "chromadb-client")
+        constraints = list(client.specifier)
+        assert len(constraints) == 1 and constraints[0].operator == "=="
+        assert not client.marker and not client.url
+        clients.append(client)
+    assert clients[0] == clients[1]

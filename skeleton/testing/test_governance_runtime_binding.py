@@ -145,7 +145,7 @@ def test_skeleton_runtime_declares_canonical_mongo_driver_dependencies() -> None
     compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
 
     backend = (root / "backend/requirements.txt").read_text(encoding="utf-8").splitlines()
-    for driver in ("motor==3.7.1", "pymongo==4.20.2"):
+    for driver in ("motor==3.7.1", "pymongo==4.20.3"):
         assert f'"{driver}"' in pyproject
         assert backend.count(driver) == 1
     assert "SKL_MONGO_URI=" in compose

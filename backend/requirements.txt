@@ -4,8 +4,8 @@
 # ============================================================================
 
 # --- Web framework ---
-fastapi==0.165.1
-uvicorn[standard]==0.55.0
+fastapi==0.167.0
+uvicorn[standard]==0.56.0
 python-multipart==0.0.34
 # Keep the backend websocket runtime on the maintained 16.x line.
 websockets==16.1.1
@@ -16,7 +16,7 @@ requests==2.34.2
 
 # --- Database ---
 motor==3.7.1
-pymongo==4.20.2
+pymongo==4.20.3
 aiosqlite==0.22.1
 
 # --- Validation / config ---
@@ -42,7 +42,7 @@ cryptography==50.0.2
 # openai 3.13.0 currently makes the pinned backend graph unresolvable in CI;
 # keep the compatible 2.x line until the provider stack is migrated together.
 openai==2.54.0
-litellm==1.112.1
+litellm==1.113.2
 # google-genai was removed after the #116 runtime audit found no active Python
 # model-execution call sites. Direct Google provider imports are CI-gated until
 # a canonical ProviderAdapter and shared contract tests are added deliberately.
@@ -62,7 +62,7 @@ stripe==15.6.2
 
 # --- Documents / media ---
 # PDF text parsing occurs only in a finite memory/CPU-limited POSIX worker.
-pypdf==7.2.0
+pypdf==7.3.1
 # Studio video and LAFS probability paths import these lazily; install them
 # explicitly so a healthy boot does not hide missing production capabilities.
 imageio==2.38.2
@@ -73,7 +73,7 @@ pillow==13.0.0
 numpy==2.4.6
 matplotlib==3.11.2
 networkx==3.6.1
-zstandard==0.25.0
+zstandard==0.26.0
 
 # --- Logging ---
 loguru==0.8.0
