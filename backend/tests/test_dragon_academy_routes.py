@@ -45,11 +45,13 @@ def test_registered_with_existing_auth_and_no_authority_mint_endpoints():
     )
     review_routes = {
         r.path: r for r in route.router.routes
-        if "review" in r.path.strip("/").split("/")
+        if {"review", "review-batch"}.intersection(r.path.strip("/").split("/"))
     }
     assert set(review_routes) == {
         "/api/dragon-academy/knowledge/candidates/{candidate_id}/review",
         "/api/dragon-academy/knowledge/candidates/{candidate_id}/review/resume",
+        "/api/dragon-academy/knowledge/game-corpus/lead-graph/leads/{lead}/review",
+        "/api/dragon-academy/knowledge/game-corpus/lead-graph/review-batch",
     }
     for candidate in review_routes.values():
         assert candidate.methods == {"POST"}

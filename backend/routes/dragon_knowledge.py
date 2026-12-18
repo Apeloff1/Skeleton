@@ -266,15 +266,18 @@ def register_knowledge_routes(router):
 
     @router.get("/knowledge/candidates")
     async def candidates(
+        response: Response,
         state: Literal["pending_review", "approved", "rejected"] | None = None,
         cursor: str | None = Query(None, max_length=64),
         limit: int = Query(20, ge=1, le=20),
         user: dict = Depends(get_current_user),
     ):
+        response.headers["Cache-Control"] = "private, no-store"
         return await call(runtime.list_candidates(scope(user), state=state, cursor=cursor, limit=limit))
 
     @router.get("/knowledge/candidates/{candidate_id}")
-    async def candidate(candidate_id: str, user: dict = Depends(get_current_user)):
+    async def candidate(candidate_id: str, response: Response, user: dict = Depends(get_current_user)):
+        response.headers["Cache-Control"] = "private, no-store"
         return await call(runtime.get_candidate(scope(user), candidate_id))
 
     @router.post("/knowledge/candidates/{candidate_id}/review")
@@ -282,10 +285,11 @@ def register_knowledge_routes(router):
         return await call(runtime.review_candidate(editor(user), candidate_id, body.model_dump()))
 
     @router.get("/knowledge/hoag-archive")
-    async def hoag_archive(q:str=Query(min_length=1,max_length=300),limit:int=Query(8,ge=1,le=8),
+    async def hoag_archive(response:Response,q:str=Query(min_length=1,max_length=300),limit:int=Query(8,ge=1,le=8),
         cursor:str|None=Query(default=None,max_length=193),user:dict=Depends(get_current_user),
         game_catalogue:bool=Query(False)):
         from core.dragon_crawler import CrawlerError
+        response.headers["Cache-Control"] = "private, no-store"
         try:
             owner = scope(user)
             result = await call(runtime.search_hoag_archive(owner,q,limit,cursor))
@@ -306,10 +310,12 @@ def register_knowledge_routes(router):
 
     @router.get("/knowledge/search")
     async def search(
+        response: Response,
         q: str = Query(min_length=1, max_length=300),
         limit: int = Query(8, ge=1, le=8),
         user: dict = Depends(get_current_user),
     ):
+        response.headers["Cache-Control"] = "private, no-store"
         return await call(runtime.search_reviewed_references(scope(user), q, limit))
 
     @router.post("/knowledge/candidates/{candidate_id}/practice")
@@ -318,12 +324,15 @@ def register_knowledge_routes(router):
 
     @router.get("/knowledge/candidates/{candidate_id}/practice")
     async def practices(
+        response: Response,
         candidate_id: str, limit: int = Query(20, ge=1, le=20), user: dict = Depends(get_current_user)
     ):
+        response.headers["Cache-Control"] = "private, no-store"
         return await call(runtime.practice_history(scope(user), candidate_id, limit))
 
     @router.get("/knowledge/candidates/{candidate_id}/practice/{practice_id}")
-    async def practice_receipt(candidate_id: str, practice_id: str, user: dict = Depends(get_current_user)):
+    async def practice_receipt(candidate_id: str, practice_id: str, response: Response, user: dict = Depends(get_current_user)):
+        response.headers["Cache-Control"] = "private, no-store"
         return await call(runtime.inspect_reference_practice(scope(user), candidate_id, practice_id))
 
     @router.post("/knowledge/candidates/{candidate_id}/review/resume")

@@ -2,10 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { getAuthToken } from '../../auth/gameforgeAuth';
+import { getAuthToken, subscribeAuthChanges } from '../../auth/gameforgeAuth';
 import {
   createDragonCandidate, dragonEvidenceKey, getDragonCandidate, getDragonKnowledgeReadiness, listDragonCandidates,
-  resumeDragonReview, reviewDragonCandidate, runDragonPractice, searchDragonReferences, searchHoagHistory, getDragonPracticeHistory,
+  reopenDragonReference, resumeDragonReview, reviewDragonCandidate, runDragonPractice, searchDragonReferences, searchHoagHistory, getDragonPracticeHistory,
   type DragonKnowledgeCandidate, type DragonKnowledgeReadiness, type DragonPracticeReceipt, type DragonDesignReference,
 } from '../../product/dragonKnowledgeClient';
 import { ChatClientError } from '../../product/chatErrors';
@@ -40,11 +40,6 @@ export default function DragonKnowledgePanel({ visible, canWrite, draft, clearDr
   const [seed, setSeed] = useState('0');
   const [receipt, setReceipt] = useState<DragonPracticeReceipt | null>(null);
   const [practiceHistory, setPracticeHistory] = useState<DragonPracticeReceipt[]>([]);
-  const [referenceQuery, setReferenceQuery] = useState('');
-  const [hoag,setHoag]=useState<Awaited<ReturnType<typeof searchHoagHistory>>|null>(null);
-  const [hoagQuery,setHoagQuery]=useState('');
-  useEffect(()=>{if(!hoag)return;const p=hoag.archive_candidates;const t=setTimeout(()=>setHoag(null),Math.max(0,Math.min(30000,p.earliest_expiry===null?30000:(p.earliest_expiry-p.as_of_unix)*1000-1000)));return()=>clearTimeout(t)},[hoag]);
-  const [references, setReferences] = useState<DragonDesignReference[] | null>(null);
   const [busy, setBusy] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -53,6 +48,15 @@ export default function DragonKnowledgePanel({ visible, canWrite, draft, clearDr
   const [retry, setRetry] = useState<(() => void) | null>(null);
   const token = useRef(getAuthToken());
   const alive = useRef(true);
+  const [detached, setDetached] = useState(false);
+  useEffect(() => subscribeAuthChanges(() => {
+    if (token.current !== getAuthToken()) {
+      alive.current = false;
+      readController.current?.abort();
+      mutation.current?.abort();
+      setDetached(true);
+    }
+  }), []);
   const readController = useRef<AbortController | null>(null);
   const mutation = useRef<AbortController | null>(null);
   const safe = useCallback(() => alive.current && token.current === getAuthToken(), []);
@@ -97,7 +101,7 @@ export default function DragonKnowledgePanel({ visible, canWrite, draft, clearDr
     execute();
   };
   const accept = (value: DragonKnowledgeCandidate) => {
-    setSelected(previous => previous?.candidate_id === value.candidate_id && previous.version > value.version ? previous : value); setCandidates(previous => { const newer = previous.find(item => item.candidate_id === value.candidate_id && item.version > value.version); return [newer || value, ...previous.filter(item => item.candidate_id !== value.candidate_id)].slice(0, 64); });
+    setSelected(previous => previous?.candidate_id === value.candidate_id && previous.version > value.version ? previous : value); setCandidates(previous => { if (filter && filter !== value.state) return previous.filter(item => item.candidate_id !== value.candidate_id); const newer = previous.find(item => item.candidate_id === value.candidate_id && item.version > value.version); return [newer || value, ...previous.filter(item => item.candidate_id !== value.candidate_id)].slice(0, 64); });
     setRationale(''); setRightsRef(''); setRights(false); setPracticeConsent(false); setReceipt(null); setPracticeHistory([]);
   };
   const create = () => {
@@ -130,6 +134,7 @@ export default function DragonKnowledgePanel({ visible, canWrite, draft, clearDr
       if (safe() && !signal.aborted) { setReceipt(result.practice); setPracticeHistory(previous => [result.practice, ...previous.filter(value => value.practice_id !== result.practice.practice_id)].slice(0, 128)); setNotice(result.replayed ? 'Recovered the exact committed practice receipt.' : 'Actual local reference steps were recorded. This does not verify the web claim or award mastery.'); }
     });
   };
+  if (detached) return null;
   const supported = readiness?.mechanics.find(value => value.id === selected?.mechanic)?.practice_supported === true;
   const sourceUnexpired = !!selected && selected.current_source_usable === true && Number.isFinite(Date.parse(selected.valid_until)) && Date.parse(selected.valid_until) > Date.now();
   return <View style={k.stack}>
@@ -152,16 +157,11 @@ export default function DragonKnowledgePanel({ visible, canWrite, draft, clearDr
       <Text style={s.label}>Mechanic classification</Text><View style={s.row}>{readiness?.mechanics.map(value => <Button key={value.id} label={value.label} primary={mechanic === value.id} disabled={!!busy} press={() => setMechanic(value.id)} />)}</View>
       <View style={s.row}><Button label="Save candidate for human review" primary disabled={!!busy || !readiness?.capabilities.source_review || !statement.trim() || !mechanic} press={create} /><Button label="Discard draft" disabled={!!busy} press={clearDraft} /></View>
     </View>}
-    <View style={s.card}><Text style={s.heading}>Find approved design references</Text><Text style={s.small}>Search only current human-reviewed design notes. A matching note is not independently verified truth or a model-training permission.</Text>
-      <TextInput accessibilityLabel="Search approved design references" value={referenceQuery} onChangeText={v=>{setReferenceQuery(v);setHoag(null)}} maxLength={300} editable={!busy} style={k.input} placeholder="Movement, exploration, level design…" placeholderTextColor={C.muted} />
-      <Button label="Search design references" disabled={!!busy || !referenceQuery.trim() || !readiness?.available} press={() => {
-        const query = referenceQuery.trim(); run('Reading current reviewed design references', async signal => { const result = await searchDragonReferences(query, signal); if (safe() && !signal.aborted) setReferences(result.references); });
-      }} />
-      <Button label="Search Hoag Wiki and archive" disabled={!!busy||!referenceQuery.trim()} press={()=>{const q=referenceQuery.trim();run('Routing historical evidence to Hoag',async signal=>{const p=await searchHoagHistory(q,undefined,signal);if(safe()&&!signal.aborted){setHoag(p);setHoagQuery(q);setReferences(p.wiki_reviewed?.references??null)}})}}/>
-      {hoag&&<View style={k.candidate}><Text style={s.label}>Hoag historical research candidates</Text><Text style={s.small}>Memory → editor → Wiki · review required · {hoag.wiki_state==='available'?'reviewed Wiki connected':'reviewed Wiki unavailable'}. Historical evidence is not current approval.</Text>{hoag.archive_candidates.matches.map(h=><Text selectable key={h.session_id+':'+h.source_id} style={s.small}>{h.session_id.slice(0,12)} / {h.source_id.slice(0,12)} · {h.matched_terms} matched terms · {new Date(h.captured_at*1000).toLocaleDateString()}</Text>)}<Button label="Next historical candidate page" disabled={!!busy||!hoag.archive_candidates.next_cursor||hoagQuery!==referenceQuery.trim()} press={()=>{const q=hoagQuery,c=hoag.archive_candidates.next_cursor;run('Reading more historical pointers',async signal=>{const p=await searchHoagHistory(q,c||undefined,signal);if(safe()&&!signal.aborted)setHoag(p)})}}/></View>}
-      {references !== null && !references.length && <Text style={s.small}>No current reviewed design reference matched this query.</Text>}
-      {references?.map((value, index) => <View key={value.source_ref.source_id + ':' + index} style={k.candidate}><Text style={s.label}>{value.statement}</Text><Text selectable style={s.small}>{value.source_url}</Text><Text style={k.quote}>{value.exact_quote}</Text><Text style={s.small}>{human(value.mechanic)} · human-reviewed design reference · truth not verified · training not authorized</Text></View>)}
-    </View>
+    {visible && !loading && <ReferenceSearch available={readiness?.available === true} disabled={!!busy}
+      onSelect={value => {
+        accept(value);
+        setNotice('Review selected. Practice controls are below the review inbox.');
+      }} />}
     <View style={s.card}><Text style={s.heading}>Source-bound review inbox</Text><View style={s.row}>{([
       [undefined, 'All'], ['pending_review', 'Needs review'], ['approved', 'Approved design references'], ['rejected', 'Rejected'],
     ] as const).map(([state, label]) => <Button key={label} label={label} primary={filter === state} disabled={!!busy || loading} press={() => { setFilter(state); setSelected(null); }} />)}</View>
@@ -203,6 +203,127 @@ export default function DragonKnowledgePanel({ visible, canWrite, draft, clearDr
     </View>}
   </View>;
 }
+type Archive = Awaited<ReturnType<typeof searchHoagHistory>>;
+type SearchPage = { archive: Archive | null; references: DragonDesignReference[] | null };
+type SearchProps = { available: boolean; disabled: boolean; onSelect: (value: DragonKnowledgeCandidate) => void };
+
+/** Searching is read-only. Keep it separate from queued review and practice
+ * commands so a retry can never silently resubmit a previous search or action. */
+function ReferenceSearch({ available, disabled, onSelect }: SearchProps) {
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState<SearchPage | null>(null);
+  const [verified, setVerified] = useState<DragonKnowledgeCandidate | null>(null);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const request = useRef<AbortController | null>(null);
+  const clear = useCallback(() => {
+    request.current?.abort();
+    request.current = null;
+    setPage(null);
+    setVerified(null);
+    setError('');
+    setStatus('');
+  }, []);
+
+  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (!page) return;
+    const history = page.archive?.archive_candidates;
+    const remaining = history?.earliest_expiry != null
+      ? (history.earliest_expiry - history.as_of_unix) * 1000 - 1000 : Infinity;
+    const expiry = Math.min(30000, remaining, ...(page.references ?? []).map(r => Date.parse(r.valid_until) - Date.now()));
+    const timer = setTimeout(() => {
+      clear();
+      setError('The source check has expired. Search again to confirm current permission.');
+    }, Math.max(0, expiry));
+    return () => clearTimeout(timer);
+  }, [page, clear]);
+
+  const search = async (archive: boolean, cursor?: string) => {
+    const text = query.trim();
+    if (!text || disabled || (!archive && !available)) return;
+    clear();
+    const active = new AbortController();
+    request.current = active;
+    setStatus(archive ? 'Checking Wiki and historical records…' : 'Checking reviewed sources…');
+    try {
+      const result = archive ? await searchHoagHistory(text, cursor, active.signal) : null;
+      const references = result ? result.wiki_reviewed?.references ?? null
+        : (await searchDragonReferences(text, active.signal)).references;
+      if (!active.signal.aborted) setPage({ archive: result, references });
+    } catch (failure) {
+      if (!active.signal.aborted) setError(failure instanceof Error ? failure.message : 'Search was unavailable. Try again.');
+    } finally {
+      if (!active.signal.aborted) setStatus('');
+    }
+  };
+
+  const reopen = async (ref: DragonDesignReference) => {
+    request.current?.abort();
+    const active = new AbortController();
+    request.current = active;
+    setError('');
+    setVerified(null);
+    setStatus('Verifying the source and recorded review…');
+    try {
+      const current = await reopenDragonReference(ref, active.signal);
+      if (!active.signal.aborted) setVerified(current);
+    } catch (failure) {
+      if (!active.signal.aborted) {
+        setPage(null);
+        setError(failure instanceof Error ? failure.message : 'Review could not be verified. Search again.');
+      }
+    } finally {
+      if (!active.signal.aborted) setStatus('');
+    }
+  };
+
+  const inactive = disabled || !!status;
+  const history = page?.archive?.archive_candidates;
+  return <View style={s.card}>
+    <Text style={s.heading}>Find approved design references</Text>
+    <Text style={s.small}>Search a design note, mechanic or words in the exact reviewed passage. Search results expire when the source needs another check.</Text>
+    <TextInput accessibilityLabel="Search approved design references" value={query} maxLength={300} style={k.input}
+      onChangeText={text => { clear(); setQuery(text); }} returnKeyType="search" onSubmitEditing={() => void search(false)}
+      placeholder="Movement, exploration, level design…" placeholderTextColor={C.muted} />
+    <View style={s.row}>
+      <Button label="Search design references" primary disabled={inactive || !query.trim() || !available} press={() => void search(false)} />
+      <Button label="Search Hoag Wiki and archive" disabled={inactive || !query.trim()} press={() => void search(true)} />
+      {!!query && <Button label="Clear search" press={() => { clear(); setQuery(''); }} />}
+    </View>
+    {!!status && <Text accessibilityLiveRegion="polite" style={s.message}>{status}</Text>}
+    {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+    {history && <View style={k.candidate}>
+      <Text style={s.label}>Hoag historical research candidates</Text>
+      <Text style={s.small}>Memory → editor → Wiki · {page?.archive?.wiki_state === 'available' ? 'reviewed Wiki connected' : 'reviewed Wiki unavailable'}. Archive matches require review.</Text>
+      {!history.matches.length && <Text style={s.small}>No historical matches on this page.</Text>}
+      {history.matches.map(hit => <Text selectable key={hit.session_id + ':' + hit.source_id} style={s.small}>
+        {hit.session_id.slice(0, 12)} / {hit.source_id.slice(0, 12)} · {hit.matched_terms} matched terms · {new Date(hit.captured_at * 1000).toLocaleDateString()}
+      </Text>)}
+      {history.next_cursor && <Button label="Next historical candidate page" disabled={inactive} press={() => void search(true, history.next_cursor ?? undefined)} />}
+    </View>}
+    {page?.references && <Text accessibilityLiveRegion="polite" style={s.small}>
+      {page.references.length ? `${page.references.length} reviewed design reference${page.references.length === 1 ? '' : 's'}` : 'No current reviewed design reference matched this query.'}
+    </Text>}
+    {page?.references?.map(ref => <View key={ref.reference_id} style={k.candidate}>
+      <Text style={s.label}>{ref.statement}</Text>
+      <Text selectable style={s.small}>{ref.citation.source_title} · characters {ref.citation.start + 1}–{ref.citation.end}</Text>
+      <Text selectable style={k.quote}>{ref.exact_quote}</Text>
+      <Text selectable style={s.small}>{ref.source_url}</Text>
+      <Text style={s.small}>{human(ref.mechanic)} · human-reviewed design reference · truth unverified · training unauthorized</Text>
+      {verified?.candidate_id === ref.review_pin.candidate_id && verified.review
+        ? <View style={k.review}>
+            <Text accessibilityLiveRegion="polite" style={s.label}>Verified review record</Text>
+            <Text selectable style={s.message}>{verified.review.rationale}</Text>
+            <Text style={s.small}>Permission {verified.review.rights_reference} · reviewed {new Date(verified.review.reviewed_at).toLocaleString()}</Text>
+            <Text style={s.small}>Source use expires {new Date(verified.valid_until).toLocaleString()}</Text>
+            <Button label="Select for reference practice" disabled={inactive} press={() => onSelect(verified)} />
+          </View>
+        : <Button label="Open verified review" disabled={inactive} press={() => void reopen(ref)} />}
+    </View>)}
+  </View>;
+}
+
 const k = StyleSheet.create({
   stack: { gap: 16 }, primary: { borderColor: C.accent, backgroundColor: '#29203e' },
   input: { minHeight: 44, borderWidth: 1, borderColor: C.edge, borderRadius: 9, color: C.text, backgroundColor: C.bg, padding: 12, textAlignVertical: 'top' },
