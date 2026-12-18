@@ -1,7 +1,7 @@
 'use strict';
 
 /** Scoped, offline Yarn v1 security custody; does not suppress Dependabot.
- * The 2026-12-11 snapshot includes a cross-spawn update from 2026-12-12.
+ * The 2026-12-11 snapshot includes supplemental reviews through 2026-12-18.
  * This check covers listed versions only. It cannot certify a full release.
  * It fails on affected or unreviewed versions. Use --report-only for evidence.
  */
@@ -25,13 +25,16 @@ const PATCHES = Object.freeze({
 // fresh advisory review.
 const RANGES = Object.freeze({
   'follow-redirects': { affectedFrom: '1.16.0', affectedUpTo: '1.16.1', fixed: { 1: '1.16.2' }, reviewedOutside: [], severity: 'high', advisory: 'GHSA-mrwp-f3q8-3g9p' },
-  'glob': { affectedFrom: '9.0.0', affectedUpTo: '14.0.1', fixed: { 14: '14.0.2' }, reviewedOutside: ['7.2.3'], severity: 'moderate', advisory: 'GHSA-3g3m-2fjr-6pw4' },
-  'minimatch': { affectedFrom: '7.0.0', affectedUpTo: '11.0.7', fixed: { 11: '11.0.8' }, reviewedOutside: ['3.1.5'], severity: 'high', advisory: 'GHSA-g3hv-75wg-m249 / GHSA-cf2h-pxjq-68xw / GHSA-c859-jr93-m5j4' },
+  // This glob rule excludes the newer GHSA-c6wh-w8c3-cv3g, which still
+  // affects callback-based glob 7.2.3. Do not override it with the 14.x API.
+  'glob': { affectedFrom: '9.0.0', affectedUpTo: '14.0.5', fixed: { 14: '14.0.6' }, reviewedOutside: ['7.2.3'], severity: 'moderate', advisory: 'GHSA-3g3m-2fjr-6pw4 / GHSA-qxr8-q827-836c' },
+  'minimatch': { affectedFrom: '7.0.0', affectedUpTo: '11.0.9', fixed: { 11: '11.0.10' }, reviewedOutside: ['3.1.5'], severity: 'high', advisory: 'GHSA-g3hv-75wg-m249 / GHSA-cf2h-pxjq-68xw / GHSA-c859-jr93-m5j4 / GHSA-3924-r96c-gp9w' },
   'http-cache-semantics': { affectedUpTo: '4.2.0', reviewedOutside: ['4.3.0'], advisory: 'GHSA-ch52-4w7c-c8xp' },
-  // 1.4.4 requalified 2026-12-11 against independently matching npm/tag RSA
+  // 1.4.5 requalified 2026-12-18 against independently matching npm/tag RSA
   // bytes, canonical-DER and multi-prime rejection, and hostile-key probes.
   // This scoped snapshot is not a blanket audit of future node-forge releases.
-  'node-forge': { affectedUpTo: '1.4.3', fixed: { 1: '1.4.4' }, reviewedFixed: ['1.4.4'], reviewedOutside: [], severity: 'low', advisory: 'GHSA-86w9-cpqp-85rv / GHSA-w73w-hhm4-q25p' },
+  'node-forge': { affectedUpTo: '1.4.3', fixed: { 1: '1.4.5' }, reviewedFixed: ['1.4.5'], reviewedOutside: [], severity: 'low', advisory: 'GHSA-86w9-cpqp-85rv / GHSA-w73w-hhm4-q25p' },
+  'semver': { affectedFrom: '7.0.0', affectedUpTo: '7.8.5', fixed: { 7: '7.8.6' }, reviewedOutside: ['6.3.2'], severity: 'moderate', advisory: 'GHSA-rfgr-cjwv-66j6' },
   'deepmerge': { affectedFrom: '4.2.0', affectedUpTo: '4.3.1', reviewedOutside: ['4.3.2'], severity: 'low', advisory: 'GHSA-gcqx-w48m-w2h4' },
 });
 // GHSA-vfj7-8cjw-p6xm was officially withdrawn on 2026-10-23. This status
@@ -156,7 +159,7 @@ function auditLock(source) {
   const outstanding = findings.filter(x => !['patched_in_lock', 'not_in_lock', 'advisory_withdrawn', 'outside_published_range'].includes(x.status));
   return {
     schema: 'skeleton.frontend.yarn.security-custody.v1',
-    advisory_snapshot: '2026-12-12',
+    advisory_snapshot: '2026-12-18',
     scope: TRACKED.length + ' explicitly tracked packages and listed advisories only; not complete Dependabot, live audit, production bundle inventory, or release certification',
     lockfile_entries: entries.length,
     findings, outstanding: outstanding.map(x => x.name),

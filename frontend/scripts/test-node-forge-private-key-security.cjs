@@ -32,3 +32,10 @@ test('multi-prime, invalid-version and unexpected extra private-key fields fail 
     assert.throws(() => forge.pki.privateKeyFromPem(pem(value)), /Only two-prime RSAPrivateKey version 0 is supported/);
   }
 });
+
+test('invalid public exponents fail before public-key operations', () => {
+  for (const value of ['0', '1', '2', '4']) {
+    const key = forge.pki.setRsaPublicKey(keys.publicKey.n, new forge.jsbn.BigInteger(value, 10));
+    assert.throws(() => key.encrypt('probe'), /Invalid RSA public key/);
+  }
+});

@@ -22,8 +22,8 @@ function reviewedMinimatch(installationRoot = root) {
   const consumer = require.resolve('@expo/fingerprint/package.json', { paths: [path.dirname(expo)] });
   const search = { paths: [path.dirname(consumer)] };
   const metadata = require.resolve('minimatch/package.json', search);
-  assert.equal(JSON.parse(fs.readFileSync(metadata, 'utf8')).version, '11.0.8',
-    'Expo fingerprint must resolve the reviewed minimatch 11.0.8');
+  assert.equal(JSON.parse(fs.readFileSync(metadata, 'utf8')).version, '11.0.10',
+    'Expo fingerprint must resolve the reviewed minimatch 11.0.10');
   const entry = require.resolve('minimatch', search);
   const relative = path.relative(path.dirname(metadata), entry);
   assert.ok(relative && !path.isAbsolute(relative) && !relative.startsWith('..'),
@@ -38,7 +38,9 @@ test('December advisory policy rejects every affected major and mixed vulnerable
   for (const [name, bad, fixed] of [
     ['cross-spawn', ['5.1.0', '6.0.6', '6.0.7', '7.0.6', '7.1.0', '8.0.0'], ['6.0.8', '7.1.1', '7.1.2']],
     ['ws', ['5.2.7', '6.2.6', '7.5.13', '8.22.1'], ['5.2.8', '6.2.7', '7.5.14', '8.23.0']],
-    ['minimatch', ['11.0.1', '11.0.5', '11.0.6', '11.0.7'], ['3.1.5', '11.0.8']],
+    ['minimatch', ['11.0.1', '11.0.5', '11.0.6', '11.0.7', '11.0.8', '11.0.9'], ['3.1.5', '11.0.10']],
+    ['semver', ['7.6.3', '7.7.3', '7.8.5'], ['6.3.2', '7.8.6']],
+    ['glob', ['13.0.5', '14.0.2', '14.0.5'], ['14.0.6']],
     ['tar', ['7.5.21', '7.5.24', '8.0.0', '8.0.1'], ['8.0.2']],
   ]) {
     for (const version of bad) assert.ok(auditLock(smallLock(name, [version])).outstanding.includes(name), name + '@' + version);
@@ -51,15 +53,18 @@ test('frozen pins cover all ws majors and minimatch copies; unused tar is absent
   assert.equal(manifest.resolutions['react-native/ws'], '6.2.7');
   assert.equal(manifest.resolutions['@react-native/dev-middleware/ws'], '6.2.7');
   assert.deepEqual(entries.filter(x => x.name === 'ws').map(x => x.version).sort(), ['6.2.7', '7.5.14', '8.23.0']);
-  assert.deepEqual(entries.filter(x => x.name === 'minimatch').map(x => x.version).sort(), ['11.0.8', '3.1.5']);
+  assert.deepEqual(entries.filter(x => x.name === 'minimatch').map(x => x.version).sort(), ['11.0.10', '3.1.5']);
   assert.equal(manifest.resolutions.tar, undefined);
   for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) assert.equal(manifest[field]?.tar, undefined);
   assert.deepEqual(entries.filter(x => x.name === 'tar' || x.dependencies.includes('tar')), []);
-  assert.equal(auditLock(lock).advisory_snapshot, '2026-12-12');
+  assert.equal(auditLock(lock).advisory_snapshot, '2026-12-18');
   assert.deepEqual(auditLock(lock).outstanding, []);
   assert.equal(snapshot.reviewed_on, '2026-12-11');
-  for (const id of ['node-forge@1.4.4', 'minimatch@11.0.8', 'ws@6.2.7', 'ws@7.5.14', 'ws@8.23.0']) {
-    const artifact = snapshot.reviewed_artifacts[id];
+  const current = require('./security/advisory-snapshot-20261218.json');
+  assert.equal(current.reviewed_on, auditLock(lock).advisory_snapshot);
+  const reviewed = { ...snapshot.reviewed_artifacts, ...current.reviewed_artifacts };
+  for (const id of ['node-forge@1.4.5', 'minimatch@11.0.10', 'glob@14.0.6', 'semver@7.8.6', 'ws@6.2.7', 'ws@7.5.14', 'ws@8.23.0']) {
+    const artifact = reviewed[id];
     const [name, version] = id.split('@');
     const matching = lock.split(/\n\s*\n/).find(s => s.startsWith(name + '@') && s.includes('  version "' + version + '"'));
     assert.ok(matching, id);
@@ -172,5 +177,28 @@ test('Expo preserves quoted arguments and rejects multiline Windows batch argume
     for (const separator of ['\r', '\n', '\r\n']) {
       assert.throws(() => encode('line one' + separator + 'line two'), /line breaks/);
     }
+  }
+});
+
+test('Expo resolves patched glob while native codegen keeps its callback API', () => {
+  const { createRequire } = require('node:module');
+  for (const name of ['@expo/cli', '@expo/config-plugins', '@expo/config',
+    '@expo/fingerprint', '@expo/metro-config']) {
+    const from = createRequire(require.resolve(name + '/package.json'));
+    assert.equal(from('glob/package.json').version, '14.0.6', name);
+    assert.ok(from('glob').globSync('app/*layout.tsx', { cwd: root }).includes('app/_layout.tsx'), name);
+  }
+  for (const name of ['@react-native/codegen', 'react-native', 'rimraf', 'test-exclude']) {
+    const from = createRequire(require.resolve(name + '/package.json'));
+    assert.equal(typeof from('glob'), 'function', name);
+  }
+});
+
+test('router and animation packages resolve the reviewed semver release', () => {
+  const { createRequire } = require('node:module');
+  for (const name of ['expo-router', 'react-native-reanimated', 'react-native-worklets']) {
+    const from = createRequire(require.resolve(name + '/package.json'));
+    assert.equal(from('semver/package.json').version, '7.8.6', name);
+    assert.ok(from('semver').satisfies('0.83.10', '^0.83.0'), name);
   }
 });

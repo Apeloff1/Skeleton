@@ -5,7 +5,7 @@ const { qualifiesCanonicalRsaVerifier } = require('./security/node-forge-rsa-ver
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-// Bounded fingerprint of the actual published v1.4.4 RSA verifier, without
+// Bounded fingerprint of the actual published v1.4.5 RSA verifier, without
 // executing third-party crypto code or trusting a version-string assertion.
 const canonical = `
 var _encodeDigestInfo = function(oid, digest, withParameters) {
@@ -31,7 +31,7 @@ if(d.substring(0, withParameters.length) !== withParameters &&
 }
 return digest === capture.digest;
 `;
-test('reviewed 1.4.4 RSA canonical-DER verifier qualifies by source contract', () => {
+test('reviewed 1.4.5 RSA canonical-DER verifier qualifies by source contract', () => {
   assert.equal(qualifiesCanonicalRsaVerifier(canonical), true);
 });
 test('missing or altered security checks cannot enter the frontend image', () => {
@@ -46,7 +46,7 @@ test('missing or altered security checks cannot enter the frontend image', () =>
     canonical.replace('if(d.substring', 'return digest === capture.digest;\nif(d.substring'),
     canonical + '\n// skeleton GHSA-86w9-cpqp-85rv',
     canonical + '\nobj.value[0].value.length !== 2',
-    'node-forge 1.4.4',
+    'node-forge 1.4.5',
   ];
   for (const input of mutations) {
     assert.equal(qualifiesCanonicalRsaVerifier(input), false,
@@ -70,7 +70,7 @@ test('release security smoke demands both forged RSA rejection and strict upstre
   assert.match(script, /node-forge accepted nested DigestAlgorithm garbage/);
   assert.match(script, /_parseAllDigestBytes: true/);
   assert.match(script, /_skipPaddingChecks: true/);
-  assert.match(script, /version === '1\.4\.4'/);
+  assert.match(script, /version === '1\.4\.5'/);
   assert.match(script, /verifyReviewedForgeRsa\(version, rsaSource\)/);
   assert.match(script, /node-forge nested DigestAlgorithm source guard is missing/);
 });

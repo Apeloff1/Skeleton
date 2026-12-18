@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Reviewed immutable upstream RSA source custody for node-forge 1.4.4.
+ * Reviewed immutable upstream RSA source custody for node-forge 1.4.5.
  *
  * The repo's legacy 1.4.0/1.4.2 local DigestInfo patch must NOT be injected
  * into a newer audited upstream implementation: doing so could corrupt or
@@ -12,12 +12,12 @@
 const crypto = require('node:crypto');
 const { qualifiesCanonicalRsaVerifier } = require('./security/node-forge-rsa-verifier.cjs');
 
-const EXPECTED_VERSION = '1.4.4';
-// Exact upstream digitalbazaar/forge v1.4.4 lib/rsa.js SHA-256.
-// The published GitHub v1.4.4 tag and npm archive were independently compared
-// on 2026-12-11. Each build compares a fresh npm archive against this reviewed
+const EXPECTED_VERSION = '1.4.5';
+// Exact upstream digitalbazaar/forge v1.4.5 lib/rsa.js SHA-256.
+// The published GitHub v1.4.5 tag and npm archive were independently compared
+// on 2026-12-18. Each build compares a fresh npm archive against this reviewed
 // tag-derived source pin and the frozen lock integrity; it does not refetch GitHub.
-const REVIEWED_UPSTREAM_SHA256 = '7de298acd2ecc2124763430c9d139a2c4cdf9958b1402962f7455703e992cb63';
+const REVIEWED_UPSTREAM_SHA256 = '8e16bfec1e90ebdf93faeb9c043fcd8667a27e97bd20c897f005f2ae0336b52b';
 
 function verifyReviewedForgeRsa(version, source) {
   if (version !== EXPECTED_VERSION || typeof source !== 'string') {
@@ -25,7 +25,7 @@ function verifyReviewedForgeRsa(version, source) {
   }
   const digest = crypto.createHash('sha256').update(source, 'utf8').digest('hex');
   if (digest !== REVIEWED_UPSTREAM_SHA256) {
-    throw new Error('[node-forge] upstream RSA source differs from reviewed 1.4.4 tag');
+    throw new Error('[node-forge] upstream RSA source differs from reviewed 1.4.5 tag');
   }
   if (!qualifiesCanonicalRsaVerifier(source)) {
     throw new Error('[node-forge] canonical RSA verifier is unqualified');
