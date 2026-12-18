@@ -26,6 +26,44 @@ _collections: Dict[str, Any] = {}
 _trusted_full_configuration = None
 _full_guarded_required = False
 _service_lock = threading.Lock()
+_MAX_CONTEXT_PASSAGES = 64
+
+
+def _context_passages(document: str) -> list[str]:
+    """Bound MiniLM input without loading a second tokenizer in the backend.
+
+    Retain a short overlap on long lines. Cut on code point boundaries, with
+    preference for whitespace. No silent truncation of the original document.
+    """
+    data = document.encode("utf-8")
+    if len(data) > 8192:
+        raise ValueError("Co-coding source exceeds the projection budget")
+    passages = []
+    while data:
+        part = data[:240].decode("utf-8", errors="ignore")
+        end = len(part.encode())
+        if end < len(data):
+            split = max(data.rfind(b" ", 192, end), data.rfind(b"\n", 192, end))
+            if split >= 0:
+                end = split + 1
+                part = data[:end].decode()
+        if part.strip():
+            passages.append(part)
+        if end == len(data):
+            break
+        offset = end - 32
+        while data[offset] & 0xC0 == 0x80:
+            offset += 1
+        data = data[offset:]
+    if not 1 <= len(passages) <= _MAX_CONTEXT_PASSAGES:
+        raise ValueError("Invalid projection passage count")
+    return passages
+
+
+def _passage_id(session_id: str, index: int) -> str:
+    if index == 0:
+        return session_id
+    return "passage-" + hashlib.sha256(f"{session_id}\0{index}".encode()).hexdigest()
 
 
 def require_full_guarded_rag():
@@ -368,6 +406,21 @@ class RAGService:
                 projection.update({"embedding_identity": self._embedding_identity["digest"],
                                    "namespace": collection_name,
                                    "source_sha256": hashlib.sha256(document.encode("utf-8")).hexdigest()})
+                if collection_name == "cocoding_context":
+                    from skeleton.memory.local_embeddings import MAX_BATCH
+                    passages = _context_passages(document)
+                    vectors = []
+                    for start in range(0, len(passages), MAX_BATCH):
+                        vectors.extend(self._embed(passages[start:start + MAX_BATCH]))
+                    # Only vectors and digests are needed for recall. Keep private text in Mongo.
+                    collection.upsert(
+                        ids=[_passage_id(record_id, i) for i in range(len(passages))],
+                        metadatas=[{**projection, "session_id": record_id, "passage_index": i,
+                                    "passage_sha256": hashlib.sha256(text.encode()).hexdigest()}
+                                   for i, text in enumerate(passages)],
+                        embeddings=vectors,
+                    )
+                    return True
                 collection.upsert(documents=[document], metadatas=[projection], ids=[record_id],
                                   embeddings=self._embed([document]))
                 return True
@@ -393,6 +446,9 @@ class RAGService:
 
     @staticmethod
     def _canonical_cocoding_content(row: Dict[str, Any]) -> str:
+        if row.get("project_note") is True:
+            parts = [row["context"], *row["code_snippets"], *row["decisions"]]
+            return "\n\n".join(parts)
         content = f"Context: {row.get('context', '')}\n\nCode:\n"
         content += "\n---\n".join(str(item) for item in row.get("code_snippets", []))
         content += "\n\nDecisions:\n"
@@ -675,7 +731,11 @@ class RAGService:
             decisions=decisions,
             timestamp=self._utc_now(),
         )
-        self._project_add(
+        self._project_context(row)
+        return row["session_id"]
+
+    def _project_context(self, row):
+        return self._project_add(
             "cocoding_context",
             document=self._canonical_cocoding_content(row),
             metadata={
@@ -683,14 +743,45 @@ class RAGService:
                 "user_id": row["user_id"],
                 "tenant_id": row["tenant_id"],
                 "pipeline": row["pipeline"],
-                "snippet_count": len(row["code_snippets"]),
-                "decision_count": len(row["decisions"]),
+                "project_note": row.get("project_note") is True,
+                "snippet_count": len(row.get("code_snippets") or []),
+                "decision_count": len(row.get("decisions") or []),
                 "timestamp": row["timestamp"],
                 "authority": "mongo",
             },
             record_id=row["session_id"],
         )
-        return row["session_id"]
+
+    def _remove_projection(self, session_id: str) -> bool:
+        try:
+            self._get_collection("cocoding_context").delete(
+                ids=[_passage_id(session_id, i) for i in range(_MAX_CONTEXT_PASSAGES)])
+            return True
+        except Exception:
+            self._projection_failures += 1
+            return False
+
+    @_current_guarded_mode
+    def save_project_note(self, **fields) -> tuple[dict, bool]:
+        if not self._full_guarded:
+            raise ValueError("Project notes require full guarded retrieval")
+        row = self.state.save_project_note(**fields)
+        indexed = self._project_context(row)
+        # A concurrent retirement can commit between the insert and Chroma's reply.
+        if self.state.get_cocoding_context(
+            row["session_id"], user_id=row["user_id"], tenant_id=row["tenant_id"]
+        ) is None:
+            self._remove_projection(row["session_id"])
+            raise RAGStateConflict("Project note was retired")
+        return row, indexed
+
+    @_current_guarded_mode
+    def retire_project_note(self, **fields) -> bool | None:
+        if not self._full_guarded:
+            raise ValueError("Project notes require full guarded retrieval")
+        if not self.state.retire_project_note(**fields):
+            return None
+        return self._remove_projection(fields["session_id"])
 
     @_current_guarded_mode
     def get_relevant_context(
@@ -701,6 +792,7 @@ class RAGService:
         limit: int = 3,
         *,
         tenant_id: str | None = None,
+        project_notes: bool = False,
     ) -> List[Dict]:
         """Retrieve via Chroma but validate every hit against Mongo authority."""
         if not isinstance(tenant_id, str) or not tenant_id.strip() or not isinstance(user_id, str) or not user_id.strip():
@@ -711,10 +803,19 @@ class RAGService:
         clauses = [{"user_id": user_id}, {"tenant_id": tenant_id}]
         if pipeline:
             clauses.append({"pipeline": pipeline})
+        if project_notes:
+            if not self._full_guarded or not pipeline:
+                raise ValueError("Guarded project scope required")
+            clauses.append({"project_note": True})
         where_filter = {"$and": clauses}
 
         try:
-            results = self._query(collection, text=query, limit=limit, where=where_filter)
+            # Reserve a fixed candidate budget. Retired projections and many
+            # matching passages from one source must not consume the result limit.
+            if self._full_guarded and limit > 64:
+                raise ValueError("Semantic retrieval limit must be 1..64")
+            results = self._query(collection, text=query, limit=64 if self._full_guarded else limit,
+                                  where=where_filter)
         except Exception:
             if self._full_guarded:
                 raise
@@ -724,15 +825,36 @@ class RAGService:
         ids = (results.get("ids") or [[]])[0] if results else []
         distances = (results.get("distances") or [[]])[0] if results else []
 
+        seen: set[str] = set()
         for i, projected_id in enumerate(ids):
-            canonical = (self._resolve_hit("cocoding_context", str(projected_id),
-                {"tenant_id": tenant_id, "user_id": user_id, "namespace": "cocoding_context"},
-                (results.get("metadatas") or [[]])[0][i]) if self._full_guarded else self.state.get_cocoding_context(
-                str(projected_id),
-                user_id=user_id,
-                tenant_id=tenant_id,
-            ))
+            passage = None
+            if self._full_guarded:
+                projection = results["metadatas"][0][i]
+                key = projection.get("session_id", projected_id)
+                index = projection.get("passage_index", 0)
+                if (type(key) is not str or not key or len(key) > 512 or key in seen
+                        or type(index) is not int or not 0 <= index < _MAX_CONTEXT_PASSAGES
+                        or projected_id != _passage_id(key, index)
+                        or projection.get("project_note", False) is not project_notes
+                        or projection.get("user_id") != user_id or projection.get("tenant_id") != tenant_id):
+                    continue
+                canonical = self._resolve_hit("cocoding_context", key,
+                    {"tenant_id": tenant_id, "user_id": user_id, "namespace": "cocoding_context"}, projection)
+                if canonical is None or canonical.get("project_note", False) is not project_notes:
+                    continue
+                if "passage_index" in projection or project_notes:
+                    parts = _context_passages(self._canonical_cocoding_content(canonical))
+                    if (index >= len(parts) or projection.get("passage_sha256")
+                            != hashlib.sha256(parts[index].encode()).hexdigest()):
+                        continue
+                    passage = parts[index]
+                seen.add(key)
+            else:
+                canonical = self.state.get_cocoding_context(
+                    str(projected_id), user_id=user_id, tenant_id=tenant_id)
             if canonical is None:
+                continue
+            if canonical.get("project_note", False) is not project_notes:
                 continue
             if canonical.get("user_id") != user_id or canonical.get("tenant_id") != tenant_id:
                 continue
@@ -740,6 +862,7 @@ class RAGService:
                 continue
             contexts.append({
                 "content": self._canonical_cocoding_content(canonical),
+                **({"note": canonical, "passage": passage} if project_notes else {}),
                 "metadata": {
                     "session_id": canonical["session_id"],
                     "user_id": canonical["user_id"],
@@ -750,6 +873,8 @@ class RAGService:
                 },
                 "relevance": 1 - (distances[i] if i < len(distances) else 0),
             })
+            if len(contexts) == limit:
+                break
 
         if contexts:
             return contexts[:limit]
@@ -1002,21 +1127,7 @@ class RAGService:
         for row in inventory["cocoding_context"]:
             if not row.get("tenant_id") or not row.get("user_id"):
                 continue
-            ok = self._project_add(
-                "cocoding_context",
-                document=self._canonical_cocoding_content(row),
-                metadata={
-                    "session_id": row["session_id"],
-                    "user_id": row["user_id"],
-                    "tenant_id": row["tenant_id"],
-                    "pipeline": row["pipeline"],
-                    "snippet_count": len(row.get("code_snippets") or []),
-                    "decision_count": len(row.get("decisions") or []),
-                    "timestamp": row["timestamp"],
-                    "authority": "mongo",
-                },
-                record_id=row["session_id"],
-            )
+            ok = self._project_context(row)
             rebuilt["cocoding_context" if ok else "failed"] += 1
 
         for row in inventory["feedback"]:

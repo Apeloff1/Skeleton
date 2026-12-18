@@ -8,7 +8,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { useChatController } from '../../product/useChatController';
-import { getAuthToken } from '../../auth/gameforgeAuth';
+import { getAuthEpoch, getAuthToken, subscribeAuthChanges } from '../../auth/gameforgeAuth';
 import { resolveAssistantMemoryReference, type ConversationMemoryReference, type ConversationMessage, type ConversationThread } from '../../product/governedConversationClient';
 import { attachmentCapabilities, CHAT_ATTACHMENT_MIMES, deleteChatAttachment, readPickedAttachment, uploadAllChatAttachments, uploadChatAttachment } from './chatFiles';
 import MessageContent from './MessageContent';
@@ -18,6 +18,7 @@ import ChatAnswerDetails from './ChatAnswerDetails';
 import ChatCooperationDetails from './ChatCooperationDetails';
 import ChatResponseReviewControl from './ChatResponseReviewControl';
 import ChatMemoryControl from './ChatMemoryControl';
+import ProjectNotesPanel from './ProjectNotesPanel';
 import WorkflowTemplatePicker from './WorkflowTemplatePicker';
 import type { WorkflowTemplate } from '../../product/aiWorkflowClient';
 import { cooperationConfigurationIssues, reviewedResponsePolicy } from '../../product/chatCooperation';
@@ -191,6 +192,8 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [archived, setArchived] = useState(false);
+  const notesEpoch = React.useSyncExternalStore(subscribeAuthChanges, getAuthEpoch, getAuthEpoch);
+  const [notesOpenedAt, setNotesOpenedAt] = useState<number | null>(null);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [reviewResponse, setReviewResponse] = useState(false);
   const [rememberVerifiedReplies, setRememberVerifiedReplies] = useState(false);
@@ -377,6 +380,7 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
   }, [toast]);
   useEffect(() => {
     if (state.error?.kind !== 'authorization') return;
+    setNotesOpenedAt(null);
     uploadController.current?.abort();
     setFiles({}); setManage(null); setAttachmentConsent(false); setFiletreeOpen(false);
     setSelectedMemories({}); setSelectingMemory(false); memorySelectionOperation.current = null;
@@ -701,7 +705,9 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
             onPress={() => { setManage({ thread: state.activeThread!, action: 'menu' }); setDialogError(null); }} />}
         </View>
         <JeevesRuntimeStatus readiness={readiness} refresh={refreshChatConnection} readinessError={readinessError?.message} observedAt={readinessObservedAt} />
-        <View style={s.companionToggle}><MiniButton icon="sparkles-outline" label={companionOpen ? 'Hide companion' : 'Show companion'} onPress={() => setCompanionOpen(open => !open)} /></View>
+        <View style={[s.companionToggle, { flexDirection: 'row', flexWrap: 'wrap' }]}>
+          <MiniButton icon="book-outline" label="Project notes" disabled={!accountToken || state.error?.kind === 'authorization'} onPress={() => setNotesOpenedAt(notesEpoch)} />
+          <MiniButton icon="sparkles-outline" label={companionOpen ? 'Hide companion' : 'Show companion'} onPress={() => setCompanionOpen(open => !open)} /></View>
         </View>
         {companionOpen && <ScrollView style={[s.companionDock, { top: headerHeight + 8, bottom: composerHeight + 12 }, compact && s.companionDockCompact]} keyboardShouldPersistTaps="handled">
           <DragonCompanionPanel draft={draft}
@@ -828,6 +834,10 @@ export default function ChatWorkspace({ initialThreadId }: ChatWorkspaceProps = 
     </KeyboardAvoidingView>
     {compact && sidebarOpen && <Modal visible animationType="slide" onRequestClose={() => setSidebarOpen(false)}>
       <SafeAreaView style={s.root}>{sidebar}</SafeAreaView></Modal>}
+    {notesOpenedAt === notesEpoch && !!accountToken && state.error?.kind !== 'authorization' &&
+      <Dialog title="Project notes" close={() => setNotesOpenedAt(null)}>
+        <ProjectNotesPanel epoch={notesEpoch} />
+      </Dialog>}
     {modelsOpen && <Dialog title="Choose a model" close={() => setModelsOpen(false)}>
       <Text style={s.dialogBody}>Jeeves permits exactly one local primary model. Multimodal inputs are advisory evidence only; remote providers, verifiers and other models cannot generate this chat. Resuming a saved turn preserves its original model identity.</Text>
       <ScrollView style={s.dialogScroll} contentContainerStyle={s.modelList} keyboardShouldPersistTaps="handled">
