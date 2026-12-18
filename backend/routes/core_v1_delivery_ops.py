@@ -1,11 +1,13 @@
 """Backend core v1 — delivery log, DLQ, retry-policy and secrets-admin HTTP adapter.
 
 Same auth/tenancy/error contract as ``routes.core_v1_webhooks`` (shares its
-``_scope`` dependency and error handler). Not registered in
-``core.routes_registry``; mounting is owned by Middleware.
+``_scope`` dependency and error handler). Both routers are mounted through
+``core.routes_registry``. Cross-tenant key administration also requires an
+explicitly configured installation operator.
 """
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -13,19 +15,18 @@ from fastapi.responses import JSONResponse, Response
 
 from core.core_v1 import render
 from core.core_v1.delivery_ops import DeliveryOps, render_attempt, render_policy
-from core.core_v1.errors import conflict, validation
+from core.core_v1.errors import forbidden, unavailable, validation
 from core.core_v1.models import Scope
 from core.core_v1.pagination import parse_limit
-from core.core_v1_webhooks import CoreRuntime, get_runtime
-from routes.core_v1_webhooks import _json_object, _scope
+from routes.core_v1_webhooks import _json_object, _rt, _scope
 
 router = APIRouter(prefix="/api/v1/core", tags=["Backend Core v1 — delivery ops"])
 
 
 def _ops() -> DeliveryOps:
-    rt: CoreRuntime = get_runtime()
+    rt = _rt()
     if rt.ops is None:  # pragma: no cover - build_runtime always wires ops
-        raise conflict("CORE.STORE.UNAVAILABLE", "delivery ops not wired")
+        raise unavailable("Delivery operations unavailable")
     return rt.ops
 
 
@@ -123,19 +124,30 @@ def delete_policy(webhook_id: str, scope: Scope = Depends(_scope), ops: Delivery
 
 
 # ----------------------------------------------------------- secrets admin
+def _installation_operator(scope: Scope = Depends(_scope)) -> Scope:
+    # Key migration scans the whole installation. A tenant administrator can
+    # manage that tenant's retry policies, but cannot authorize global changes.
+    actor = os.environ.get("SKELETON_BACKEND_CORE_OPERATOR", "").strip()
+    tenant = os.environ.get("SKELETON_BACKEND_CORE_OPERATOR_TENANT", "").strip()
+    if (not actor or not tenant or scope.role not in {"admin", "owner"}
+            or scope.tenant_id != tenant or scope.actor_id != actor):
+        raise forbidden("Installation operator required")
+    return scope
+
+
 @router.get("/admin/secrets/status")
-def secrets_status(scope: Scope = Depends(_scope), ops: DeliveryOps = Depends(_ops)):
+def secrets_status(scope: Scope = Depends(_installation_operator), ops: DeliveryOps = Depends(_ops)):
     return ops.secrets_status(scope)
 
 
 @router.post("/admin/secrets/encrypt")
-async def secrets_encrypt(request: Request, scope: Scope = Depends(_scope),
+async def secrets_encrypt(request: Request, scope: Scope = Depends(_installation_operator),
                           ops: DeliveryOps = Depends(_ops)):
     return ops.secrets_job(scope, "encrypt", await _optional_object(request))
 
 
 @router.post("/admin/secrets/rewrap")
-async def secrets_rewrap(request: Request, scope: Scope = Depends(_scope),
+async def secrets_rewrap(request: Request, scope: Scope = Depends(_installation_operator),
                          ops: DeliveryOps = Depends(_ops)):
     return ops.secrets_job(scope, "rewrap", await _optional_object(request))
 
