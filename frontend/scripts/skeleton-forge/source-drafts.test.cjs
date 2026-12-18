@@ -203,3 +203,35 @@ test('account changes during a device write restore the old content and stale vi
   await assert.rejects(f.act({ revision: previous.revision, draft: draft('Disk unavailable') }), /verified/);
   assert.deepEqual(await f.act(), previous);
 });
+
+test('switching saved briefs replaces the editor and review even within one project version', () => {
+  const selected = { job_id: 'build-one', request_digest: sha('first') };
+  const mounted = model.sourceEditorKey(project, 3, selected);
+  assert.equal(mounted, model.sourceEditorKey({ ...project }, 3, { ...selected }));
+  assert.notEqual(mounted, model.sourceEditorKey(project, 3, null));
+  assert.notEqual(mounted, model.sourceEditorKey(project, 4, selected));
+  assert.notEqual(mounted, model.sourceEditorKey({ ...project, version: 6 }, 3, selected));
+  assert.notEqual(mounted, model.sourceEditorKey(project, 3, { ...selected, job_id: 'build-two' }));
+  assert.notEqual(mounted, model.sourceEditorKey(project, 3, { ...selected, request_digest: sha('second') }));
+});
+
+test('oversize drafts support confirmed deletion only against their complete current contents', async () => {
+  const f = store();
+  await f.act({ revision: null, draft: draft() });
+  const [key] = f.rows.keys();
+  const prefix = 'x'.repeat(model.SOURCE_DRAFT_LIMIT * 2);
+  f.rows.set(key, prefix + 'a');
+  const stale = await f.act();
+  assert.equal(stale.status, 'damaged');
+  assert.match(stale.revision, /^[a-f0-9]{64}$/);
+  await assert.rejects(f.act({ revision: stale.revision, draft: draft() }), /damaged/);
+  f.rows.set(key, prefix + 'b');
+  await assert.rejects(f.act({ revision: stale.revision, draft: null }), /changed/);
+  assert.equal(f.rows.get(key), prefix + 'b');
+  const current = await f.act();
+  assert.equal(current.status, 'damaged');
+  assert.notEqual(current.revision, stale.revision);
+  assert.equal((await f.act({ revision: current.revision, draft: null })).status, 'empty');
+  assert.equal(f.rows.size, 0);
+  assert.equal((await f.act({ revision: null, draft: draft() })).status, 'ready');
+});

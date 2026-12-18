@@ -18,6 +18,7 @@ export type SavedForgeJob = {
   error?: string | { code?: string; message?: string } | null;
   created_at?: string; updated_at?: string;
 };
+export type ForgeSubmissionRef = { key: string; projectId: string; version: number };
 export type ForgeBuildPage = { builds: SavedForgeJob[]; next_cursor: string | null };
 export type ForgeProjectDetail = { project: ForgeProject; builds: SavedForgeJob[]; next_cursor?: string | null };
 
@@ -143,12 +144,28 @@ export async function listForgeBuilds(projectId: string, before: string, signal?
   if (new Set(builds.map(item => item.job_id)).size !== builds.length || result.next_cursor === before) reject('The source-build history cursor did not advance.');
   return { builds, next_cursor: result.next_cursor as string | null };
 }
+/** Compare against the admitted revision, even when browsing newer project history. */
+export function matchesForgeSubmission(job: SavedForgeJob, admission: ForgeSubmissionRef): boolean {
+  return job.project_id === admission.projectId && job.project_version === admission.version
+    && job.request_id === admission.key;
+}
+
+export function verifyForgeContinuation(original: SavedForgeJob, next: SavedForgeJob): SavedForgeJob {
+  if (original.job_id !== next.job_id || original.request_digest !== next.request_digest
+      || !matchesForgeSubmission(next, {
+        key: original.request_id, version: original.project_version, projectId: original.project_id,
+      })) reject('The saved build receipt changed. Reopen its original project history.');
+  return next;
+}
+
 export async function submitForgeBuild(project: ForgeProject, run: SavedForgeRequest, key: string, signal?: AbortSignal): Promise<SavedForgeJob> {
   const result = await data(api.post<{ job: unknown }>(projectPath(project.project_id) + '/builds', {
     expected_version: project.version, idempotency_key: key, run, timeout_seconds: 60,
   }, options(signal)), getAuthEpoch());
   const job = checkedForgeJob(result.job, project.project_id);
-  if (job.request_id !== key) reject('The saved build returned a different request identity.');
+  if (!matchesForgeSubmission(job, { key, projectId: project.project_id, version: project.version })) {
+    reject('The saved build returned a different request identity or project revision.');
+  }
   return job;
 }
 export async function getForgeBuild(projectId: string, jobId: string, signal?: AbortSignal): Promise<SavedForgeJob> {

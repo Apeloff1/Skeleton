@@ -1,7 +1,7 @@
 /** Editable design settings only. Never serialize a submission, receipt or approval. */
 import { normalisePresetState } from './designPresets';
 import { buildRunRequest, INITIAL_STATE, type QuestionnaireState } from './questionnaire';
-import type { ForgeProject, SavedForgeRequest } from './durableForgeClient';
+import type { ForgeProject, SavedForgeJob, SavedForgeRequest } from './durableForgeClient';
 import type { RunRequest } from './types';
 
 type SourceSettings = Pick<QuestionnaireState,
@@ -96,6 +96,13 @@ export function sourceProjectKey(project: ProjectRef): string {
       || !Number.isSafeInteger(project.version) || project.version < 1
       || (project.tree_digest !== undefined && !/^[a-f0-9]{64}$/.test(project.tree_digest))) refuse();
   return JSON.stringify([project.project_id, project.version, project.tree_digest ?? null]);
+}
+
+// A different saved brief starts a fresh editor and requires a new review,
+// even when two builds belong to the same project revision.
+export function sourceEditorKey(project: ProjectRef, epoch: number,
+  saved: Pick<SavedForgeJob, 'job_id' | 'request_digest'> | null): string {
+  return JSON.stringify([epoch, sourceProjectKey(project), saved?.job_id, saved?.request_digest]);
 }
 
 /** Volatile comparison only. A change to any submitted field invalidates the review. */

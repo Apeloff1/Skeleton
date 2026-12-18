@@ -18,6 +18,18 @@ async function hash(input: string): Promise<string> {
   return digest;
 }
 
+// Oversize records still need an exact revision for confirmed removal. Keep
+// them out of the decoder and bound the input to each native digest call.
+async function storedRevision(raw: string, check: () => void): Promise<string> {
+  if (raw.length <= SOURCE_DRAFT_LIMIT + 65) return hash(raw);
+  let digest = 'oversize:' + raw.length;
+  for (let offset = 0; offset < raw.length; offset += SOURCE_DRAFT_LIMIT) {
+    digest = await hash(digest + ':' + raw.slice(offset, offset + SOURCE_DRAFT_LIMIT));
+    check();
+  }
+  return digest;
+}
+
 export async function sourceDraftOperation(project: ForgeProject, epoch: number, current: () => boolean,
   change?: { revision: string | null; draft: SourceDraft | null }): Promise<DraftSnapshot> {
   const check = () => {
@@ -38,13 +50,11 @@ export async function sourceDraftOperation(project: ForgeProject, epoch: number,
     check();
     const previous = await AsyncStorage.getItem(key);
     check();
-    if (previous !== null && previous.length > SOURCE_DRAFT_LIMIT + 65) {
-      throw new Error('The device draft exceeds its safe size.');
-    }
-    const revision = previous === null ? null : await hash(previous);
+    const revision = previous === null ? null : await storedRevision(previous, check);
     check();
     const read = async (raw: string | null, digest: string | null): Promise<DraftSnapshot> => {
       if (raw === null || digest === null) return { status: 'empty', revision: null };
+      if (raw.length > SOURCE_DRAFT_LIMIT + 65) return { status: 'damaged', revision: digest };
       const body = raw.slice(65);
       if (raw[64] !== ':' || await hash(body) !== raw.slice(0, 64)) return { status: 'damaged', revision: digest };
       try {

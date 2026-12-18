@@ -24,6 +24,7 @@ type Props = {
   blocked: boolean;
   onSubmit: (request: Request, review: string) => Promise<void>;
   onQuestionnaire?: () => void;
+  onProtectEdits?: (protectedEdits: boolean) => void;
 };
 
 export function SourceSettingsEditor({ editor, dispatch, disabled }: {
@@ -112,7 +113,7 @@ export function SourceSettingsEditor({ editor, dispatch, disabled }: {
 type Confirmation = 'delete' | 'replace' | 'reopen' | 'close';
 
 /** The parent keys this component to the active account and exact project revision. */
-export default function SourceDraftPanel({ project, epoch, request, busy, blocked, onSubmit, onQuestionnaire }: Props) {
+export default function SourceDraftPanel({ project, epoch, request, busy, blocked, onSubmit, onQuestionnaire, onProtectEdits }: Props) {
   const [snapshot, setSnapshot] = React.useState<DraftSnapshot | null>(null);
   const [editor, setEditor] = React.useState<QuestionnaireState | null>(null);
   const [review, setReview] = React.useState<string | null>(null);
@@ -132,6 +133,11 @@ export default function SourceDraftPanel({ project, epoch, request, busy, blocke
     try { return JSON.stringify(sourceSettings(editor)) !== JSON.stringify(snapshot.draft.settings); }
     catch { return true; }
   }, [editor, snapshot]);
+
+  React.useEffect(() => {
+    onProtectEdits?.(dirty || working);
+    return () => onProtectEdits?.(false);
+  }, [dirty, working, onProtectEdits]);
 
   // Storage is deliberately lazy. An unavailable device store cannot disable
   // the server library or open a compiler request.
