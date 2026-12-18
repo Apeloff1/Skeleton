@@ -77,6 +77,12 @@ export function checkedForgeJob(value: unknown, projectId: string): SavedForgeJo
       || typeof value.request_digest !== 'string' || !SHA.test(value.request_digest)
       || !Number.isSafeInteger(value.project_version) || Number(value.project_version) < 1
       || !object(value.brief) || value.brief.target !== 'godot' || value.brief.playtest !== 'off'
+      || typeof value.brief.vision !== 'string' || value.brief.vision.length > 4000
+      || typeof value.brief.archetype !== 'string' || !object(value.brief.answers)
+      || ['era', 'generation', 'playable_archetype'].some(key => {
+        const field = (value.brief as Record<string, unknown>)[key];
+        return field != null && typeof field !== 'string';
+      })
       || value.brief.include_files !== true || !finiteJson(value.brief)
       || JSON.stringify(value).length > 2 * 1024 * 1024) reject('The saved build receipt does not belong to this source project.');
   if (value.result != null && (!object(value.result) || typeof value.result.state !== 'string')) reject('The saved build result is invalid.');
