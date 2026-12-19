@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useWorkspaceHydrated } from '../src/product/useWorkspaceLayout';
 
 import { capabilityById } from '../src/product/productCatalog';
 import { getProductReadiness } from '../src/product/productControlClient';
@@ -23,8 +24,9 @@ const PILLAR_COPY = {
 
 export default function CapabilityRoute() {
   const router = useRouter();
+  const hydrated = useWorkspaceHydrated();
   const params = useLocalSearchParams<{ id?: string | string[] }>();
-  const id = Array.isArray(params.id) ? params.id[0] : params.id;
+  const id = hydrated && typeof params.id === 'string' ? params.id : undefined;
   const capability = useMemo(() => (id ? capabilityById(id) : undefined), [id]);
   const [readiness, setReadiness] = useState<readonly PublicActionReadiness[] | null>(null);
 
@@ -51,7 +53,7 @@ export default function CapabilityRoute() {
   );
   const nativeReadyCount = capabilityReadiness?.filter((item) => item.state === 'native_ready').length ?? null;
 
-  if (params.id === undefined) return <WorkspaceChooser />;
+  if (!hydrated || params.id === undefined) return <WorkspaceChooser />;
   if (!capability) {
     return (
       <SafeAreaView style={styles.safe}>

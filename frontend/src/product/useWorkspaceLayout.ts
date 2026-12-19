@@ -9,10 +9,15 @@ const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
 
-/** Expo prerenders without a viewport. Keep the initial HTML stable until hydration. */
+/** Static Expo pages lack both a viewport and the browser's deep-link query.
+ * Match that HTML for the first render, then resolve the client inputs. */
+export function useWorkspaceHydrated() {
+  return useSyncExternalStore(subscribe, client, server);
+}
+
 export function useWorkspaceWidth() {
   const { width } = useWindowDimensions();
-  const measured = useSyncExternalStore(subscribe, client, server);
+  const measured = useWorkspaceHydrated();
   return measured ? width : 0;
 }
 

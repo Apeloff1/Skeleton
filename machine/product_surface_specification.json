@@ -2560,7 +2560,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "09693205ea49784fbf2605485cedbd1be6ca3bb68284ae4b3983c77b5b6df495",
+      "source_sha256": "892e7f14ba6e04cedb964cf86c60504246d1b90e1e81f7f0f6ff17db6500f0c8",
       "interaction_count": 6,
       "backend_surfaces": [],
       "navigation_targets": [
@@ -4508,10 +4508,12 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "api",
-      "source_sha256": "9d1d57082df8dbf1a54f54c14a9882668e037db80456b0b26500988f086f35de",
+      "source_sha256": "ea7755aee62838e77324446bc2523d773a9068dcc395f38d832f4eeb0e9e8175",
       "interaction_count": 4,
       "backend_surfaces": [
-        "/api/health"
+        "/api/health",
+        "/api/v1/core/deliveries",
+        "/api/v1/core/dlq"
       ],
       "navigation_targets": [
         "/top"
@@ -4527,7 +4529,16 @@
       },
       "validation_evidence": [
         "frontend/app/health.tsx",
-        "scripts/check_product_surface_specification.py"
+        "scripts/check_product_surface_specification.py",
+        "frontend/src/features/deliveryHistory.ts",
+        "frontend/src/product/DeliveryInspector.tsx",
+        "frontend/scripts/test-delivery-history.cjs"
+      ],
+      "backend_delegates": [
+        {
+          "source": "frontend/src/features/deliveryHistory.ts",
+          "source_sha256": "452924d3fcf7a5d13f6d8b4a71e095fc7d38bfb4b3f8116b4f406943590a4488"
+        }
       ]
     },
     {
@@ -5474,7 +5485,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "a517ee6fff6582b30e83277f20df5afed0682a11147751909440cb5ea85084ad",
+      "source_sha256": "25face0b69b10f0b483279656d988ea3b135d7f1801c791b0b52233e29b27b33",
       "interaction_count": 11,
       "backend_surfaces": [],
       "navigation_targets": [
@@ -5660,7 +5671,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "bb9fbb02734de4a2d20b7ab620fb6a8d7d9b2a19d0ac65528cac510719182bd4",
+      "source_sha256": "8b2e195a4c0e3140be4fe32782721e7feec9e4943706ca859c0ab338b7cd2543",
       "interaction_count": 13,
       "backend_surfaces": [],
       "navigation_targets": [
@@ -5807,7 +5818,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "ad868d004fce8f32667f9c4d8b856f76c8ce249dcb0ef3b9d7aead3ffef85d39",
+      "source_sha256": "10ecd1e16a1edeb85985f6551cf60b43f22484f64c2acb9ed52040754e3c3ce5",
       "interaction_count": 6,
       "backend_surfaces": [],
       "navigation_targets": [],
@@ -6094,7 +6105,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "955f614300fa013d0344723d6d8c10a3ade6169e1e8afbe4bce80af466b4212e",
+      "source_sha256": "d2a7be6f30537d7d4af62482eebdb85c96779d996a0dea4e88f8197ca1bf7a4f",
       "interaction_count": 11,
       "backend_surfaces": [],
       "navigation_targets": [
@@ -6113,7 +6124,10 @@
       },
       "validation_evidence": [
         "frontend/app/product.tsx",
-        "scripts/check_product_surface_specification.py"
+        "scripts/check_product_surface_specification.py",
+        "frontend/src/product/StudioStart.tsx",
+        "frontend/src/product/WorkspaceBar.tsx",
+        "frontend/scripts/test-workspace-index.mjs"
       ]
     },
     {
@@ -7263,7 +7277,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "421ffaa48e9d81232e4160dff8994d7face98169437fe81f4c1d6d4199f5a37d",
+      "source_sha256": "60739c2e8eeeb789bf79f095bd6085db6a96d419d8b1ed8961553239d24f137f",
       "interaction_count": 5,
       "backend_surfaces": [],
       "navigation_targets": [
@@ -7834,7 +7848,7 @@
       "runtime_ready_claim": false,
       "action_mode": "informational",
       "backend_mode": "api",
-      "source_sha256": "7eba6853ea7db6fa8a6c28e773acee4902b2db04784cd3b8a4de1f22e57fa841",
+      "source_sha256": "b85d67f795922be7c940afaae4a74fb36565b3177ecc763a30107ff699e23d32",
       "interaction_count": 0,
       "backend_surfaces": [
         "/api/forge-gateway"

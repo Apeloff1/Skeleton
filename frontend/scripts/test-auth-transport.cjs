@@ -62,7 +62,7 @@ test('API, envelope and SSE clients hydrate the canonical token before the first
   for (const call of calls) { assert.equal(call.init.headers.Authorization, 'Bearer stored-account'); assert.equal(call.init.redirect, 'error'); }
 });
 
-test('automatic product JWT stays inside the configured backend API and conversations exception', async t => {
+test('automatic product JWT stays inside the configured backend API and explicitly routed v1 namespaces', async t => {
   const calls = [], f = fixture('account-1');
   replace(t, 'fetch', async (url, init) => { calls.push({ url, init }); return new Response('{}'); });
   const excluded = [
@@ -70,11 +70,14 @@ test('automatic product JWT stays inside the configured backend API and conversa
     'https://backend.test:444/api/private', 'http://backend.test/api/private',
     'https://user@backend.test/api/private', 'https://backend.test/public',
     '/api/v1/ai/execute', '/api/v1', '/api//v1/ai/execute', '/api/%76%31/ai/execute',
+    '/api/v1/core', '/api/v1/core-other/deliveries', '/api/v1/core%2f..%2fai/execute',
+    'https://external.test/api/v1/core/deliveries', '/api/v1/core/%2e%2e/ai/execute',
     '/api/v1/conversations-foreign', '/api/v1/conversations%2f..%2fai/execute',
   ];
   for (const url of excluded) await f.safeFetch(url, { retries: 0 });
   for (const { init } of calls) assert.equal(init.headers.Authorization, undefined);
-  for (const url of ['/api/private', '/api/v1/conversations', '/api/v1/conversations/thread-1/messages']) {
+  for (const url of ['/api/private', '/api/v1/conversations', '/api/v1/conversations/thread-1/messages',
+    '/api/v1/core/deliveries?limit=10', '/api/v1/core/webhooks', '/api/v1/core/dlq']) {
     await f.safeFetch(url, { retries: 0 }); assert.equal(calls.at(-1).init.headers.Authorization, 'Bearer account-1');
   }
 });

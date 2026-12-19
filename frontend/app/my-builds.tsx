@@ -21,6 +21,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useWorkspaceHydrated } from '../src/product/useWorkspaceLayout';
 import RecentBuilds from '../src/forgeGateway/RecentBuilds';
 import * as Haptics from 'expo-haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -93,8 +94,9 @@ const statusIcon = (status: string): keyof typeof Ionicons.glyphMap => {
 
 export default function MyBuildsScreen() {
   const router = useRouter();
+  const hydrated = useWorkspaceHydrated();
   const params = useLocalSearchParams<{ source?: string }>();
-  const forge = params.source === 'forge';
+  const forge = hydrated && params.source === 'forge';
   const [tab, setTab] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [builds, setBuilds] = useState<BuildRow[]>([]);
@@ -123,11 +125,11 @@ export default function MyBuildsScreen() {
   }, []);
 
   useEffect(() => {
-    if (forge) return;
+    if (!hydrated || forge) return;
     setLoading(true);
     const t = STATUS_TABS.find((x) => x.id === tab);
     fetchBuilds(t?.query || '');
-  }, [tab, fetchBuilds, forge]);
+  }, [tab, fetchBuilds, forge, hydrated]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);

@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useWorkspaceHydrated } from '../src/product/useWorkspaceLayout';
 
 import { actionById, capabilityById } from '../src/product/productCatalog';
 import {
@@ -26,9 +27,10 @@ import { resolveCreatorPrincipal } from '../src/product/creatorIdentity';
 
 export default function OperationRoute() {
   const router = useRouter();
+  const hydrated = useWorkspaceHydrated();
   const params = useLocalSearchParams<{ capability?: string | string[]; action?: string | string[] }>();
-  const capabilityId = Array.isArray(params.capability) ? params.capability[0] : params.capability;
-  const actionId = Array.isArray(params.action) ? params.action[0] : params.action;
+  const capabilityId = hydrated && typeof params.capability === 'string' ? params.capability : undefined;
+  const actionId = hydrated && typeof params.action === 'string' ? params.action : undefined;
   const capability = useMemo(() => capabilityId ? capabilityById(capabilityId) : undefined, [capabilityId]);
   const action = useMemo(() => capabilityId && actionId ? actionById(capabilityId, actionId) : undefined, [capabilityId, actionId]);
   const [principal, setPrincipal] = useState('');
@@ -51,7 +53,7 @@ export default function OperationRoute() {
     return () => { current = false; };
   }, [action]);
 
-  if (params.capability === undefined && params.action === undefined) return <WorkspaceChooser actions />;
+  if (!hydrated || (params.capability === undefined && params.action === undefined)) return <WorkspaceChooser actions />;
 
   // Deep links are untrusted: navigation-only entries must never be sent to
   // the governed operation admission endpoint.

@@ -89,7 +89,7 @@ export default function StudioStart({ wide }: { wide: boolean }) {
       {MAIN_DESKS.map(({ title, href, description }) =>
         <Pressable key={href} accessibilityRole="button" testID={'studio-open-' + title.toLowerCase()}
           onPress={() => open(href)} style={({ pressed }) => [s.tool, wide && s.toolWide, pressed && s.pressed]}>
-          <Text style={s.title}>{title}  ↗</Text>
+          <Text style={s.title}>{title}  →</Text>
           <Text style={s.detail}>{description}</Text>
         </Pressable>)}
     </View>

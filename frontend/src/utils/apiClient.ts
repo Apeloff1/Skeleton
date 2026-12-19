@@ -61,7 +61,7 @@ function invalidateSessionReads(abortPending = true): void {
 
 /** Only the configured application backend's API namespace receives the JWT.
  * The shared-origin /api/v1 engine namespace keeps its own authority boundary;
- * conversation persistence is the documented backend exception. */
+ * conversations and delivery operations have explicit backend locations. */
 function trustedBackendApi(url: string): boolean {
   try {
     const backend = new URL(BACKEND);
@@ -76,8 +76,10 @@ function trustedBackendApi(url: string): boolean {
     if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return false;
     const engine = `${prefix}/v1`;
     const conversations = `${engine}/conversations`;
+    const core = `${engine}/core/`;
     return !(pathname === engine || pathname.startsWith(`${engine}/`))
-      || pathname === conversations || pathname.startsWith(`${conversations}/`);
+      || pathname === conversations || pathname.startsWith(`${conversations}/`)
+      || pathname.startsWith(core);
   } catch { return false; }
 }
 

@@ -15,7 +15,7 @@ export default function WorkspaceChooser({ actions = false }: { actions?: boolea
       {items.map(item => (
         <Pressable key={item.href} accessibilityRole="button" onPress={() => router.push(item.href as never)}
           style={({ pressed }) => [s.card, pressed && s.pressed]}>
-          <Text style={s.label}>{item.title}  ↗</Text>
+          <Text style={s.label}>{item.title}  →</Text>
           <Text style={s.body}>{'detail' in item ? item.detail : item.description}</Text>
         </Pressable>
       ))}
