@@ -168,6 +168,15 @@ func _run() -> void:
     assert(InputMap.action_has_event("forge_effects", key))
     game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
     assert(game.paused and not game.reduced_effects)
+    assert(game.emitters.size() == 3)
+    for emitter: Dictionary in game.content["vfx"]:
+        var key_name: String = emitter["emitter_id"].get_slice("-", 0)
+        var budget: Dictionary = game.emitters[key_name]
+        assert(budget["limit"] == emitter["max_particles"])
+        assert(is_equal_approx(budget["life"] * 1000, emitter["lifetime_ms"]))
+        game._burst(game.player, Color.WHITE, 999, key_name)
+        game._burst(game.player, Color.WHITE, 999, key_name)
+    assert(game.particles.size() == 144)
     var location: Vector2 = game.player
     var clock: float = game.elapsed
     var state: Dictionary = game.profile.duplicate(true)
@@ -177,6 +186,8 @@ func _run() -> void:
     Input.action_release("forge_effects")
     await physics_frame
     assert(game.reduced_effects and game.profile == state)
+    game._burst(game.player, Color.WHITE, 16)
+    assert(game.particles.is_empty())
     assert(game.paused and game.elapsed == clock and game.player == location)
     game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
     assert(game.paused)
@@ -382,3 +393,118 @@ def test_real_puzzle_wrong_pads_reset_cost_vitality_lose_and_restart(built, godo
     output = engine(godot, destination, "--fixed-fps", "60", "--script", "res://scripts/runtime/puzzle_acceptance.gd")
     assert "FORGE_GAMEPLAY_RESULT genre=puzzle outcome=lost" in output
     assert "FORGE_PUZZLE_ACCEPTANCE_OK" in output
+
+
+def test_live_loadouts_consume_emitted_recipes_and_freeze_venting_on_pause(built, godot):
+    result, destination = built["top_down_shooter"]
+    assert "loadout" in runtime_manifest(result["spec"])["controls"]
+    script = destination / "scripts/runtime/weapon_acceptance.gd"
+    script.write_text('''extends SceneTree
+func _initialize() -> void:
+    call_deferred("_run")
+
+func _press(action: String) -> void:
+    Input.action_press(action)
+    await physics_frame
+    Input.action_release(action)
+    await physics_frame
+
+func _run() -> void:
+    change_scene_to_file("res://scenes/gameplay.tscn")
+    await process_frame
+    await physics_frame
+    var game: Node2D = current_scene
+    var manager: Node = root.get_node("ForgeManager")
+    var heat: Node = root.get_node("HeatSystem")
+    var state: Node = root.get_node("GameState")
+    assert(state.current_room == game.content["levels"][0]["id"])
+    assert(state.phase == state.RunPhase.RUNNING)
+    assert(game.enemies[0]["loot"] == game.content["encounters"][0]["loot"])
+    for index: int in [1, 2, 0]:
+        while game.shot_timer > 0:
+            await physics_frame
+        await _press("forge_weapon_%d" % (index + 1))
+        assert(manager.current_weapon == manager.known_recipes[index])
+        await _press("forge_fire")
+        var projectile: Dictionary = game.bullets.back()
+        assert(projectile["damage"] == manager.current_weapon["damage"])
+        assert(projectile["pulse"] == (index == 2))
+        assert(game.shot_timer > 60.0 / manager.current_weapon["rpm"] - 0.05)
+    assert(heat.current_heat > 0)
+    await _press("forge_vent")
+    await _press("forge_pause")
+    var remaining: float = game.vent_time
+    var paused_heat: float = heat.current_heat
+    assert(game.paused and remaining > 0)
+    for tick: int in range(12):
+        await physics_frame
+    assert(game.vent_time == remaining and heat.current_heat == paused_heat)
+    await _press("forge_pause")
+    var shots: int = game.shots_fired
+    await _press("forge_fire")
+    assert(game.shots_fired == shots)
+    for tick: int in range(50):
+        await physics_frame
+    assert(game.vent_time == 0 and heat.current_heat == 0)
+    await _press("forge_fire")
+    assert(game.shots_fired == shots + 1)
+    await _press("forge_restart")
+    assert(heat.current_heat == 0 and game.shots_fired == 0)
+    assert(manager.current_weapon == manager.known_recipes[0])
+    print("WEAPONS_OK")
+    quit(0)
+''')
+    output = engine(godot, destination, "--fixed-fps", "60", "--quit-after", "360",
+                    "--script", "res://scripts/runtime/weapon_acceptance.gd")
+    assert "WEAPONS_OK" in output
+
+
+@pytest.mark.parametrize(("scope", "difficulty", "speed", "gaps"), [
+    ("small", "easy", 360, 3), ("medium", "normal", 180, 5), ("large", "hard", 120, 8),
+])
+def test_native_platform_course_uses_accepted_gap_table(tmp_path, godot, scope, difficulty, speed, gaps):
+    result = build_playable_game(
+        f"A {scope} platformer. Scope: {scope}. Difficulty: {difficulty}. Player speed: {speed}.",
+        playtest_mode="off", out=str(tmp_path),
+    )
+    assert result["ok"] and len(result["content"]["platforms"]) == gaps
+    assert "loadout" not in runtime_manifest(result["spec"])["controls"]
+    script = tmp_path / "scripts/runtime/course_acceptance.gd"
+    script.write_text('''extends SceneTree
+func _initialize() -> void:
+    call_deferred("_run")
+func _run() -> void:
+    change_scene_to_file("res://scenes/gameplay.tscn")
+    await process_frame
+    await physics_frame
+    var game: Node2D = current_scene
+    var steps: Array = game.content["platforms"]
+    assert(game.platforms.size() == 2 * (steps.size() + 1))
+    for i: int in range(steps.size()):
+        var gap: float = game.platforms[i * 2 + 2].position.x - game.platforms[i * 2].end.x
+        assert(gap == 40 + 16 * steps[i]["gap"])
+    assert(game.checkpoints.size() == steps.size() - 1)
+    assert(game.goal_x == game.course_end - 78)
+    print("COURSE_OK")
+    quit(0)
+''')
+    engine(godot, tmp_path, "--import")
+    output = engine(godot, tmp_path, "--fixed-fps", "60", "--quit-after", "60",
+                    "--script", "res://scripts/runtime/course_acceptance.gd")
+    assert "COURSE_OK" in output
+    output = engine(godot, tmp_path, "--fixed-fps", "60", "--script", "res://" + SMOKE_PATH)
+    assert "FORGE_INTERACTIVE_OK" in output
+
+
+@pytest.mark.parametrize(("loop", "landmark"), [
+    ("Ring the copper bell at the summit", "bell"),
+    ("Run to light a blue beacon", "beacon"),
+    ("Open the treasure chest", "chest"),
+    ("Collect bellflowers and jump", "gate"),
+    ("Enter res://custom.gd", "gate"),
+])
+def test_goal_art_only_uses_closed_landmarks(loop, landmark):
+    spec = compile_brief(f"A small platformer. Core loop: {loop}.")
+    guide = runtime_manifest(spec)["guide"]
+    assert guide["landmark"] == landmark
+    assert landmark in guide["goal"] and "res://" not in guide["goal"]
