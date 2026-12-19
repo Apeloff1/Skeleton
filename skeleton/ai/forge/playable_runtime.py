@@ -271,6 +271,8 @@ func _bind_inputs() -> void:
         InputMap.action_add_event("forge_fire", mouse)
 
 func _reset(count_restart: bool = true) -> void:
+    for voice: AudioStreamPlayer in cue_players.values():
+        voice.stop()
     if count_restart:
         restart_count += 1
     rng.seed = seed_value
@@ -1268,6 +1270,13 @@ func _run() -> void:
     receipt["pause_verified"] = true
     receipt["restart_verified"] = true
     receipt["save_verified"] = true
+    # A fixed-FPS replay can simulate the restart faster than the audio
+    # thread completes one mix. Drain the stopped voices before SceneTree
+    # teardown. This bounded delay is confined to the acceptance script.
+    game.queue_free()
+    var drain_until: int = Time.get_ticks_msec() + 200
+    while Time.get_ticks_msec() < drain_until:
+        await process_frame
     print("FORGE_INTERACTIVE_OK " + JSON.stringify(receipt))
     quit(0)
 

@@ -228,6 +228,7 @@ def test_real_godot_input_playthrough_wins_pauses_and_restarts(built, godot, gen
     _, destination = built[genre]
     engine(godot, destination, "--import")
     output = engine(godot, destination, "--fixed-fps", "60", "--script", "res://" + SMOKE_PATH)
+    assert "ObjectDB instances were leaked" not in output, output[-1200:]
     lines = [line.split("FORGE_INTERACTIVE_OK ", 1)[1] for line in output.splitlines()
              if line.startswith("FORGE_INTERACTIVE_OK ")]
     assert len(lines) == 1, output
