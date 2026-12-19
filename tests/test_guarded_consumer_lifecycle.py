@@ -182,3 +182,79 @@ def test_daily_identity_admission_needs_no_download_or_account_paths(tmp_path, m
     (tmp_path/'operator.env').write_bytes(b'CHANGED=1\n')
     with pytest.raises(OperatorError, match='Compose inputs changed'):
         lifecycle._load_existing(args, state)
+
+
+@pytest.mark.parametrize("state", [
+    {"ExitCode": 137}, {"ExitCode": False}, {"OOMKilled": True}, {"Pid": 123},
+    {"Dead": True}, {"Restarting": True}, {"Error": "failed"},
+])
+def test_stop_cannot_clear_a_prior_forced_or_uncertain_exit(configured, state):
+    operator, states, commands = configured
+    for value in states.values():
+        value.update(Running=False, Pid=0)
+    states["backend"].update(state)
+    with pytest.raises(OperatorError, match="uncertain prior"):
+        lifecycle.stop(operator)
+    assert commands == []
+
+
+def test_stop_rechecks_earlier_exits_at_the_end_of_shutdown(configured, monkeypatch):
+    operator, states, commands = configured
+    observations = iter([source(), source("closed")])
+    monkeypatch.setattr(lifecycle, "_source_observation", lambda op: next(observations))
+    original = operator.compose
+
+    def stop(*args, **kwargs):
+        original(*args, **kwargs)
+        if args[-1] == "mongo-2":
+            states["frontend"].update(Running=True, Pid=876)
+
+    operator.compose = stop
+    with pytest.raises(OperatorError, match="during shutdown"):
+        lifecycle.stop(operator)
+    assert commands[-1][-1] == "mongo-2"
+
+
+def test_repeat_start_observes_current_replica_and_writer_without_restart(configured, monkeypatch):
+    operator, states, commands = configured
+    monkeypatch.setattr(lifecycle, "_ready", lambda: True)
+    monkeypatch.setattr(lifecycle, "_source_observation", lambda op: source())
+    receipt = lifecycle.start(operator)
+    assert receipt["already_started"]
+    assert receipt["replica_observed"]["replica_set_id"] == "retained"
+    assert receipt["source_session_observed"] == source()
+    monkeypatch.setattr(lifecycle, "_source_observation", lambda op: source("closed"))
+    with pytest.raises(OperatorError, match="current source custody"):
+        lifecycle.start(operator)
+    assert commands == []
+
+
+@pytest.mark.parametrize("change", [{"id": "e" * 64}, {"Paused": True}, {"Running": False}])
+def test_repeat_start_holds_on_service_drift_during_shell_wait(configured, monkeypatch, change):
+    operator, states, commands = configured
+    monkeypatch.setattr(lifecycle, "_ready", lambda: True)
+    monkeypatch.setattr(lifecycle.installer, "_wait_frontend", lambda deadline: states["backend"].update(change) or {})
+    with pytest.raises(OperatorError, match="changed during admission"):
+        lifecycle.start(operator)
+    assert commands == []
+
+
+@pytest.mark.parametrize("held", ["phase", "replica", "source", "frontend", "none"])
+def test_status_reports_service_health_separately_from_real_readiness(configured, monkeypatch, held):
+    operator, states, commands = configured
+
+    def require(step, value=None):
+        if held == step:
+            raise OperatorError("private reason")
+        return value
+
+    monkeypatch.setattr(lifecycle, "_completed", lambda op: require("phase"))
+    monkeypatch.setattr(lifecycle, "_observe_replica", lambda op: require("replica"))
+    monkeypatch.setattr(lifecycle, "_ready", lambda: True)
+    monkeypatch.setattr(lifecycle, "_source_observation", lambda op: require("source", source()))
+    monkeypatch.setattr(lifecycle.installer, "_wait_frontend", lambda deadline: require("frontend", {}))
+    report = lifecycle.status(operator)
+    assert report["ready"] is (held == "none")
+    assert report["services"] == {name: True for name in states}
+    assert "private reason" not in str(report)
+    assert commands == []

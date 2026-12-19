@@ -379,3 +379,73 @@ def test_bootstrap_owner_cli_is_explicit_and_defaults_false(monkeypatch, capsys)
     assert installer.main([*arguments, "--bootstrap-owner"]) == 0
     assert choices == [False, True]
     assert "qualified" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("target", ["ssh://remote", "tcp://remote:2375", "npipe:////host/pipe/docker",
+                                     "npipe:////./pipe/", "unix:////remote/socket", None])
+def test_local_host_cannot_mask_remote_or_ambiguous_docker_context(target, monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    monkeypatch.setenv("DOCKER_CONTEXT", "selected")
+    commands = []
+
+    def observe(command):
+        commands.append(command)
+        return [{"Endpoints": {"docker": {"Host": target}}}]
+
+    monkeypatch.setattr(compose, "json_run", observe)
+    with pytest.raises(OperatorError, match="local native Docker"):
+        with compose.local_session():
+            pytest.fail("must not contact the unverified daemon")
+    assert commands == [["docker", "context", "inspect"]]
+
+
+@pytest.mark.parametrize("endpoint", ["unix:///var/run/docker.sock", "npipe:////./pipe/dockerDesktopLinuxEngine"])
+def test_session_pins_local_socket_for_every_child_only(endpoint, tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    operator = _operator(tmp_path)
+    captures = []
+    monkeypatch.setenv("DOCKER_CONTEXT", "active")
+    monkeypatch.setenv("COMPOSE_REMOVE_ORPHANS", "1")
+    monkeypatch.setattr(compose, "_local_endpoint", lambda: endpoint)
+
+    def capture(command, **kwargs):
+        captures.append(kwargs["env"])
+        return SimpleNamespace(poll=lambda: 0, returncode=0)
+
+    monkeypatch.setattr(subprocess, "Popen", capture)
+    with compose.local_session():
+        monkeypatch.setenv("DOCKER_CONTEXT", "changed")
+        compose.run(["docker", "info"])
+        operator.compose("stop", "frontend")
+    assert all(env["DOCKER_HOST"] == endpoint and "DOCKER_CONTEXT" not in env for env in captures)
+    assert captures[1]["COMPOSE_REMOVE_ORPHANS"] == "0"
+    assert os.environ["DOCKER_CONTEXT"] == "changed" and os.environ["COMPOSE_REMOVE_ORPHANS"] == "1"
+    assert compose._LOCAL_ENDPOINT.get() is None
+
+
+def test_actual_compose_render_ignores_ambient_image_volume_port_and_profile_overrides(tmp_path, monkeypatch):
+    import shutil
+    if not shutil.which("docker"):
+        pytest.skip("requires Docker Compose CLI for daemon-free rendering")
+    operator = _operator(tmp_path)
+    (tmp_path / "guarded-images.env").write_bytes(installer._images_env(operator.state["images"]))
+    (tmp_path / "operator.env").write_bytes(installer._operator_env(operator.state))
+    (tmp_path / "operator.compose.json").write_text(json.dumps(compose.override_model(
+        operator.nonce, operator.state["source"]["commit"], operator.volumes)))
+    monkeypatch.setenv("SKL_GUARDED_NATIVE_DIR", "/foreign/bind")
+    monkeypatch.setenv("SKL_GUARDED_BACKEND_ROLE_VOLUME", "foreign-volume")
+    monkeypatch.setenv("SKL_GUARDED_BACKEND_IMAGE", "foreign-image")
+    monkeypatch.setenv("COMPOSE_PROFILES", "invalid profile value")
+    monkeypatch.setenv("BACKEND_PORT", "8991")
+    monkeypatch.setenv("FRONTEND_PORT", "3355")
+    monkeypatch.setenv("SKELETON_PORT", "8992")
+    model = json.loads(operator.compose("config", "--format", "json"))
+    assert set(model["services"]) == set(compose.SERVICES)
+    backend = model["services"]["backend"]
+    assert backend["image"] == operator.state["images"]["backend"]
+    assert model["volumes"]["backend_role"]["name"] == operator.volumes["backend_role"]
+    assert next(mount for mount in backend["volumes"] if mount["target"] == "/app/local-ai")["type"] == "volume"
+    for service, port in (("backend", 8001), ("frontend", 3000), ("skeleton", 8010)):
+        published = model["services"][service]["ports"][0]
+        assert int(published["published"]) == port and published["host_ip"] == "127.0.0.1"

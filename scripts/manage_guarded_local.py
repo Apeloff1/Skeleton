@@ -10,6 +10,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 
@@ -96,17 +97,62 @@ def _ready():
     return status == 200 and health.backend_ready(backend) and engine_status == 200 and health.engine_ready(engine)
 
 
+def _running(state):
+    return (state.get("Running") is True and type(state.get("Pid")) is int and state["Pid"] > 0
+            and not any(state.get(key) for key in ("Dead", "Paused", "Restarting", "OOMKilled", "Error")))
+
+
+def _clean_exit(name, state):
+    return (state.get("Running") is False and type(state.get("Pid")) is int and state["Pid"] == 0
+            and not any(state.get(key) for key in ("Dead", "Paused", "Restarting", "OOMKilled", "Error"))
+            and type(state.get("ExitCode")) is int
+            and state["ExitCode"] in ({0, 143} if name in SUPERVISED else {0}))
+
+
+def _observe_running(operator, current):
+    """Recheck the same retained containers after startup and readiness waits."""
+    after = _containers(operator)
+    if (set(after) != set(current)
+            or any(state["id"] != after[name]["id"] or not _running(after[name])
+                   for name, state in current.items())):
+        raise OperatorError("service identity or running state changed during admission")
+    source = _source_observation(operator)
+    if source.get("status") != "active" or source.get("writing_absent") is not True:
+        raise OperatorError("current source custody is not stable and active")
+    return source
+
+
+def status(operator):
+    containers = _containers(operator)
+    services = {name: _running(value) for name, value in containers.items()}
+    result = {"action": "status", "services": services, "ready": False}
+    if set(containers) == set(compose.SERVICES) and all(services.values()):
+        try:
+            _completed(operator)
+            if _ready():
+                _observe_replica(operator)
+                _observe_running(operator, containers)
+                result.update(installer._wait_frontend(time.monotonic() + 5))
+                result["ready"] = True
+        except (OperatorError, mongo.MongoOperatorError):
+            # Preserve the useful service observations on a held installation.
+            result["status"] = "held"
+    return result
+
+
 def start(operator):
     current = _containers(operator)
     if set(current) != set(compose.SERVICES):
         raise OperatorError("all original completed-installation service containers are required; no replacement or adoption")
     for name, state in current.items():
-        if (not state.get("Running") and (state.get("OOMKilled") or state.get("Error")
-                or state.get("ExitCode") not in ({0, 143} if name in SUPERVISED else {0}))):
+        if not _running(state) and not _clean_exit(name, state):
             raise OperatorError("uncertain prior service exit requires explicit operator review")
-    if all(value.get("Running") for value in current.values()) and _ready():
+    if all(_running(value) for value in current.values()) and _ready():
+        replica = _observe_replica(operator)
+        frontend = installer._wait_frontend(time.monotonic() + 30)
+        source = _observe_running(operator, current)
         return {"action": "start", "ready": True, "already_started": True,
-            **installer._wait_frontend(time.monotonic() + 30)}
+            "replica_observed": replica, "source_session_observed": source, **frontend}
     operator.compose("start", "mongo-0", "mongo-1", "mongo-2", timeout=90)
     replica = _observe_replica(operator)
     prior_source = _source_observation(operator)
@@ -120,12 +166,11 @@ def start(operator):
     installer._wait_services(deadline)
     operator.compose("start", "frontend", timeout=60)
     frontend = installer._wait_frontend(time.monotonic() + 30)
-    source = _source_observation(operator)
-    if source.get("status") != "active" or source.get("writing_absent") is not True:
-        raise OperatorError("current source custody is not stable and active")
+    source = _observe_running(operator, current)
+    if source.get("binding_sha256") != prior_source.get("binding_sha256"):
+        raise OperatorError("source binding changed during service startup")
     if (not current["backend"].get("Running") and source.get("session_sha256") == prior_source.get("session_sha256")):
         raise OperatorError("new source process session was not independently observed")
-    operator.verify_custody()
     return {"action": "start", "ready": True, "prior_source_session_observed": prior_source, "replica_observed": replica,
         "source_session_observed": source, **frontend}
 
@@ -136,15 +181,15 @@ def _stop_service(operator, name, current):
         operator.compose("stop", "--timeout", "120", name, timeout=135)
     after = _containers(operator)
     stopped = after.get(name)
-    if (stopped is None or stopped["id"] != state["id"] or stopped.get("Running") is not False
-            or stopped.get("Pid") != 0 or stopped.get("OOMKilled") or stopped.get("Error")
-            or stopped.get("ExitCode") not in ({0, 143} if name in SUPERVISED else {0})):
+    if (stopped is None or stopped["id"] != state["id"] or not _clean_exit(name, stopped)):
         raise OperatorError("exact service exit is uncertain; private state retained for operator review")
     return stopped["ExitCode"]
 
 
 def stop(operator):
     current = _containers(operator)
+    if any(not _running(state) and not _clean_exit(name, state) for name, state in current.items()):
+        raise OperatorError("uncertain prior service exit requires explicit operator review")
     if not any(value.get("Running") for value in current.values()):
         return {"action": "stop", "ready": False, "physical_containers_stopped": True,
             "already_stopped": True, "source_session_closure_observed": False}
@@ -166,7 +211,11 @@ def stop(operator):
     for name in ("local-reviewer", "chroma", "mongo-0", "mongo-1", "mongo-2"):
         if name in current:
             exits[name] = _stop_service(operator, name, current)
-    operator.verify_custody()
+    after = _containers(operator)
+    if (set(after) != set(current)
+            or any(after[name]["id"] != state["id"] or not _clean_exit(name, after[name])
+                   for name, state in current.items())):
+        raise OperatorError("service identity or physical exit changed during shutdown")
     return {"action": "stop", "ready": False, "physical_containers_stopped": True,
         "source_session_closed": source_after, "exit_codes": exits,
         "internal_engine_drain_independently_qualified": False}
@@ -183,7 +232,8 @@ def _load_existing(args, state):
             or type(state["cache"]) is not dict or type(state["embedding_cache"]) is not dict):
         raise OperatorError("existing completed installation identity differs")
     operator = compose.DockerOperator(args.repository, args.operator_root, state)
-    for relative in (*installer.OPERATOR_FILES, "scripts/manage_guarded_local.py", "scripts/windows/guarded-app.ps1"):
+    for relative in (*installer.OPERATOR_FILES, "scripts/manage_guarded_local.py",
+                     "scripts/windows/guarded-app.ps1", "scripts/windows/SkeletonFirstInstall.psm1"):
         installer._source_bytes(args.repository, source["commit"], relative)
     installer._policy_bytes(installer._source_bytes(args.repository, source["commit"], "backend/routes/ai.py"))
     for filename, expected in (("guarded-images.env", installer._images_env(images)),
@@ -215,9 +265,7 @@ def manage(args):
         elif args.command == "stop":
             result = stop(operator)
         else:
-            containers = _containers(operator)
-            result = {"action": "status", "services": {name: bool(value.get("Running")) for name, value in containers.items()},
-                "ready": set(containers) == set(compose.SERVICES) and all(value.get("Running") for value in containers.values()) and _ready()}
+            result = status(operator)
         return {"schema": SCHEMA, **result, "qualified": False}
 
 
@@ -230,13 +278,14 @@ def main(argv=None):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(manage(args), sort_keys=True))
+        with compose.local_session():
+            print(json.dumps(manage(args), sort_keys=True))
         return 0
     except (OperatorError, mongo.MongoOperatorError):
         print(json.dumps({"schema": SCHEMA, "action": args.command, "status": "held",
             "message": "Guarded app lifecycle held. Inspect retained private installation and source custody; no automatic recovery was attempted.", "qualified": False}))
         return 2
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         print(json.dumps({"schema": SCHEMA, "action": args.command, "status": "held",
             "message": "Guarded installation inputs or local runtime could not be verified.", "qualified": False}))
         return 2

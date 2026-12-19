@@ -25,7 +25,7 @@ def test_guarded_roles_have_no_cyclic_http_startup_or_secret_mounts():
         service = services[name]
         assert 'build' not in service
         assert service['user'] == uid
-        assert service['command'] == ['python', '-m', 'skeleton.app.guarded_stack', role, '--manifest', f'/run/skeleton/{role}.json']
+        assert service['command'] == ['python', '-m', 'skeleton.app.guarded_stack', role, '--supervise', '--manifest', f'/run/skeleton/{role}.json']
         assert service['read_only'] is True and service['cap_drop'] == ['ALL']
         assert service['security_opt'] == ['no-new-privileges:true']
         assert f'{role}_role:/run/skeleton:ro' in service['volumes']

@@ -449,3 +449,72 @@ Describe 'API process tracking' {
         }
     }
 }
+
+Describe 'Guarded daily launcher' {
+    BeforeAll {
+        $script:GuardedLauncher = Join-Path (Split-Path -Parent $PSScriptRoot) 'guarded-app.ps1'
+        $errors = $tokens = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:GuardedLauncher, [ref]$tokens, [ref]$errors)
+        if ($errors) { throw 'Guarded daily launcher failed to parse' }
+        # Exercise the deployed probe with controlled local CLI observations.
+        # Loading just this function avoids starting Docker or a real browser.
+        $probe = $ast.Find({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-LocalDocker'
+        }, $true)
+        . ([scriptblock]::Create($probe.Extent.Text))
+        function Invoke-DockerDiagnostic([string]$Arguments) {
+            $script:Requests.Add($Arguments)
+            if ($Arguments.StartsWith('context inspect')) { return $script:Endpoint }
+            return 'linux'
+        }
+    }
+
+    BeforeEach {
+        $script:Requests = New-Object System.Collections.Generic.List[string]
+    }
+
+    It 'rejects non-local Docker metadata before querying a daemon' -TestCases @(
+        @{ endpoint = 'tcp://remote:2375' }, @{ endpoint = 'npipe:////server/pipe/remote' },
+        @{ endpoint = 'npipe:////./pipe/name --context remote' }, @{ endpoint = $null }
+    ) {
+        param($endpoint)
+        $script:Endpoint = $endpoint
+        { Test-LocalDocker } | Should -Throw '*local Docker Desktop Linux context*'
+        $script:Requests.Count | Should -Be 1
+    }
+
+    It 'binds the Linux readiness request to the observed Docker Desktop pipe' {
+        $script:Endpoint = 'npipe:////./pipe/dockerDesktopLinuxEngine'
+        Test-LocalDocker | Should -BeTrue
+        $script:Requests.Count | Should -Be 2
+        $script:Requests[1] | Should -BeExactly '--host npipe:////./pipe/dockerDesktopLinuxEngine info --format "{{.OSType}}"'
+    }
+
+    It 'runs the status command with a system Python and no native .venv' {
+        $root = Join-Path $TestDrive 'guarded installation'
+        $scripts = Join-Path $root 'scripts'
+        $windows = Join-Path $scripts 'windows'
+        $bin = Join-Path $root 'Docker/Docker/resources/bin'
+        New-Item -ItemType Directory -Path $windows, $bin -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $script:GuardedLauncher) 'SkeletonFirstInstall.psm1') -Destination $windows
+        New-Item -ItemType File -Path (Join-Path $bin 'docker.exe') | Out-Null
+        @'
+import json, sys
+assert sys.flags.isolated and sys.flags.no_site
+assert sys.argv[1] == 'status' and sys.argv[2] == '--repository'
+assert sys.argv[4] == '--source-ref' and sys.argv[5] == 'a' * 40
+assert sys.argv[6:] == ['--images-env', 'images env', '--build-receipt', 'build receipt', '--operator-root', 'operator root']
+print(json.dumps({'schema':'skeleton.guarded-local-lifecycle.v1', 'action':'status', 'qualified':False, 'ready':False}))
+'@ | Set-Content -LiteralPath (Join-Path $scripts 'manage_guarded_local.py') -Encoding ASCII
+        $original = @($env:ProgramFiles, $env:LOCALAPPDATA, $env:PATH)
+        try {
+            $env:ProgramFiles = $env:LOCALAPPDATA = $root
+            $result = & $script:GuardedLauncher -Action Status -RepoRoot $root -SourceRef ('a' * 40) -OperatorRoot 'operator root' -ImagesEnv 'images env' -BuildReceipt 'build receipt'
+            $LASTEXITCODE | Should -Be 0
+            ($result | ConvertFrom-Json).ready | Should -BeFalse
+        } finally {
+            $env:ProgramFiles, $env:LOCALAPPDATA, $env:PATH = $original
+        }
+    }
+}

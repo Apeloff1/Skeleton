@@ -522,7 +522,8 @@ def main(argv=None):
     try:
         if sys.version_info[:2] != (3, 11):
             raise OperatorError("native host Python 3.11 required")
-        result = install(args)
+        with compose.local_session():
+            result = install(args)
     except (OperatorError, mongo.MongoOperatorError) as error:
         print("Guarded local installation held: " + str(error), file=sys.stderr)
         return 2

@@ -18,11 +18,22 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath $RepoRoot).Path
-$python = Join-Path $repo '.venv\Scripts\python.exe'
 $manager = Join-Path $repo 'scripts\manage_guarded_local.py'
-if (-not (Test-Path -LiteralPath $python -PathType Leaf) -or -not (Test-Path -LiteralPath $manager -PathType Leaf)) {
+$bootstrap = Join-Path $repo 'scripts\windows\SkeletonFirstInstall.psm1'
+if (-not (Test-Path -LiteralPath $manager -PathType Leaf) -or -not (Test-Path -LiteralPath $bootstrap -PathType Leaf)) {
     throw 'The installed application runtime is missing. Run the maintained installer.'
 }
+# The guarded installer uses only the Python standard library. An all-users
+# Python installation may have no checkout-local native Studio environment.
+Import-Module -Name $bootstrap -Force
+$venv = Join-Path $repo '.venv\Scripts\python.exe'
+$runtime = if (Test-Path -LiteralPath $venv -PathType Leaf) {
+    Find-SkeletonPython -Explicit $venv
+} else {
+    Find-SkeletonPython
+}
+if (-not $runtime) { throw 'Python 3.11 or newer is required for guarded application controls.' }
+$python = $runtime.Path
 $docker = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
 $desktop = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
 if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { throw 'Docker Desktop is not installed.' }
@@ -32,10 +43,10 @@ $bundledGit = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'GitHubDes
     Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'resources\app\git\cmd\git.exe' } |
     Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 if ($bundledGit) { $env:PATH = (Split-Path -Parent $bundledGit) + ';' + $env:PATH }
-function Test-LocalDocker {
+function Invoke-DockerDiagnostic([string]$Arguments) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $docker
-    $info.Arguments = 'info --format "{{.OSType}}"'
+    $info.Arguments = $Arguments
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -43,14 +54,26 @@ function Test-LocalDocker {
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $info
     try {
-        if (-not $process.Start()) { return $false }
+        if (-not $process.Start()) { return $null }
+        $outputTask = $process.StandardOutput.ReadToEndAsync()
+        $errorTask = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit(5000)) {
             $process.Kill()
             if (-not $process.WaitForExit(5000)) { throw 'The owned Docker diagnostic did not exit.' }
-            return $false
+            return $null
         }
-        return $process.ExitCode -eq 0 -and $process.StandardOutput.ReadToEnd().Trim() -eq 'linux'
+        if (-not $outputTask.Wait(1000) -or -not $errorTask.Wait(1000) -or $process.ExitCode -ne 0) { return $null }
+        return $outputTask.Result.Trim()
     } finally { $process.Dispose() }
+}
+function Test-LocalDocker {
+    # The context is local CLI metadata. Check it before even a diagnostic
+    # daemon request, including on machines used for remote Docker work.
+    $endpoint = Invoke-DockerDiagnostic 'context inspect --format "{{.Endpoints.docker.Host}}"'
+    if ($endpoint -cnotmatch '^npipe:////\./pipe/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$') {
+        throw 'Select the local Docker Desktop Linux context in Docker Desktop before starting Skeleton.'
+    }
+    return (Invoke-DockerDiagnostic "--host $endpoint info --format `"{{.OSType}}`"") -ceq 'linux'
 }
 try {
     if ($Action -in @('Open','Start') -and -not (Test-LocalDocker)) {
@@ -65,7 +88,7 @@ try {
         if (-not $available) { throw 'Docker Linux runtime did not become available. Open Docker Desktop and inspect its status.' }
     }
     $command = if ($Action -eq 'Open') { 'start' } else { $Action.ToLowerInvariant() }
-    $arguments = @($manager, $command, '--repository', $repo, '--source-ref', $SourceRef,
+    $arguments = @('-I', '-S', $manager, $command, '--repository', $repo, '--source-ref', $SourceRef,
         '--images-env', $ImagesEnv, '--build-receipt', $BuildReceipt, '--operator-root', $OperatorRoot)
     $output = & $python @arguments
     if ($LASTEXITCODE -ne 0) {
@@ -73,12 +96,13 @@ try {
         throw 'Guarded application is held. Its retained source and installation require review; no reset was attempted.'
     }
     $receipt = ($output -join "`n") | ConvertFrom-Json
-    if ($receipt.schema -ne 'skeleton.guarded-local-lifecycle.v1' -or $receipt.action -ne $command -or $receipt.qualified -ne $false) {
+    if ($receipt -isnot [pscustomobject] -or $receipt.schema -cne 'skeleton.guarded-local-lifecycle.v1' -or
+        $receipt.action -cne $command -or $receipt.qualified -isnot [bool] -or $receipt.qualified) {
         throw 'The application lifecycle receipt was not recognized.'
     }
     $output | Write-Output
     if ($Action -eq 'Open') {
-        if ($receipt.ready -ne $true) { throw 'The application is not currently ready.' }
+        if ($receipt.ready -isnot [bool] -or -not $receipt.ready) { throw 'The application is not currently ready.' }
         Start-Process 'http://127.0.0.1:3000/'
     }
 } catch {

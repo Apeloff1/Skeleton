@@ -1,6 +1,8 @@
 """Native Docker CLI orchestration and exact labelled resource custody."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
@@ -23,12 +25,21 @@ VOLUMES = ("operator_state", "native_assets", "semantic_assets", "mongo_secrets"
 MONGO_IMAGE = "mongo:7.0.41@sha256:b096b4cb9269f3ebcf363be63f1c50920f786879d03a1890347a3bf33f1f0df0"
 CHROMA_IMAGE = "chromadb/chroma:latest@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6"
 IMAGE_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_LOCAL_ENDPOINT = ContextVar("guarded_operator_endpoint", default=None)
 
 
 def run(command, *, data=None, timeout=30, cwd=None, maximum=1048576, env=None):
     """Bound time/output and suppress raw tool failures, which may echo secrets."""
     if type(timeout) not in (int, float) or not 0 < timeout <= 7200:
         raise OperatorError("bounded local command deadline required")
+    endpoint = _LOCAL_ENDPOINT.get()
+    if endpoint is not None and command[0] == "docker":
+        # The active Docker Desktop context can change while the operation
+        # runs. Keep every child on the originally admitted socket. A context
+        # variable takes precedence over DOCKER_HOST in Docker's CLI.
+        env = dict(os.environ if env is None else env)
+        env.pop("DOCKER_CONTEXT", None)
+        env["DOCKER_HOST"] = endpoint
     with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         if data is not None:
             source.write(data.encode() if type(data) is str else data)
@@ -61,13 +72,33 @@ def json_run(command, **kwargs):
         raise OperatorError("local command observation was not JSON") from None
 
 
-def inspect_daemon():
+def _local_endpoint():
+    # Inspect the effective context without contacting the engine. Never
+    # substitute an inherited DOCKER_HOST for the selected context's address.
     contexts = json_run(["docker", "context", "inspect"])
-    if type(contexts) is not list or len(contexts) != 1:
+    if type(contexts) is not list or len(contexts) != 1 or type(contexts[0]) is not dict:
         raise OperatorError("unambiguous local Docker context required")
-    endpoint = os.environ.get("DOCKER_HOST") or contexts[0].get("Endpoints", {}).get("docker", {}).get("Host")
-    if type(endpoint) is not str or not endpoint.startswith(("unix:///", "npipe:////./pipe/")):
+    targets = contexts[0].get("Endpoints")
+    target = targets.get("docker") if type(targets) is dict else None
+    endpoint = target.get("Host") if type(target) is dict else None
+    if type(endpoint) is not str or not re.fullmatch(
+            r"unix:///[^/\x00\r\n][^\x00\r\n]*|npipe:////\./pipe/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", endpoint):
         raise OperatorError("local native Docker socket or Windows named pipe required")
+    return endpoint
+
+
+@contextmanager
+def local_session():
+    token = _LOCAL_ENDPOINT.set(_local_endpoint())
+    try:
+        yield
+    finally:
+        _LOCAL_ENDPOINT.reset(token)
+
+
+def inspect_daemon():
+    if _LOCAL_ENDPOINT.get() is None:
+        _local_endpoint()
     daemon = json_run(["docker", "info", "--format", "{{json .}}"])
     if type(daemon) is not dict or daemon.get("OSType") != "linux" or daemon.get("Architecture") not in {"x86_64", "amd64"}:
         raise OperatorError("connected Linux amd64 Docker engine required")
@@ -99,8 +130,11 @@ def inspect_image(reference):
 
 
 def validate_build(repository, source_ref, images_env, build_receipt):
-    from scripts.build_guarded_images import source_identity
-    identity = source_identity(repository, source_ref)
+    from scripts.build_guarded_images import ImageBuildError, source_identity
+    try:
+        identity = source_identity(repository, source_ref)
+    except ImageBuildError:
+        raise OperatorError("committed application source could not be verified") from None
     receipt = closed_json(read_bounded(build_receipt))
     if (receipt.get("schema") != "skeleton.guarded-role-image-build.v1" or receipt.get("phase") != "built-and-import-probed"
             or receipt.get("source") != identity or receipt.get("platform") != "linux/amd64"
@@ -160,7 +194,14 @@ class DockerOperator:
             "--env-file", str(self.root / "guarded-images.env"), "--env-file", str(self.root / "operator.env"),
             "-f", str(self.repository / "docker-compose.guarded.yml"), "-f", str(self.root / "operator.compose.json"),
             "--profile", "full-guarded-local", *arguments]
-        return run(command, data=data, timeout=timeout, cwd=self.repository)
+        # Shell variables have higher priority than both --env-file inputs.
+        # A previous development session must never redirect a role, data
+        # volume or loopback port, load other profiles, or delete orphans.
+        env = {key: value for key, value in os.environ.items()
+               if not key.upper().startswith(("SKL_GUARDED_", "COMPOSE_"))
+               and key.upper() not in {"BACKEND_PORT", "SKELETON_PORT", "FRONTEND_PORT"}}
+        env["COMPOSE_REMOVE_ORPHANS"] = "0"
+        return run(command, data=data, timeout=timeout, cwd=self.repository, env=env)
 
     def verify_custody(self):
         for key, name in self.volumes.items():

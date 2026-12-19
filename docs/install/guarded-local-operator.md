@@ -223,9 +223,28 @@ stopped installation reports physical absence without inventing a historical
 source-close receipt. `status` and `stop` can inspect exact partially started
 installations without modifying held phase markers.
 
+On every invocation the operator inspects Docker's current endpoint before
+contacting the daemon and keeps all commands on that local socket or named
+pipe. Select the Docker Desktop Linux context before launch. Existing shell
+settings for development ports, Compose, image references and volume aliases
+are ignored. The installation uses its original private volumes and published
+loopback ports. A change to a different Docker context during startup cannot
+redirect an in-progress operation.
+
+Reopening an already running stack checks the replica identity, live source
+writer, retained services and frontend again. A status response can report
+individual running services while readiness is false. Check that all original
+installation phases completed, the frontend is responding, and the original
+replica and writer are available. A forced prior exit still requires inspection
+even when all containers have since stopped.
+
 The Windows wrapper `scripts/windows/guarded-app.ps1` exposes `-Action Open`,
 `Start`, `Stop` and `Status`, with `-OperatorRoot`, `-ImagesEnv`, `-BuildReceipt`
-and the exact `-SourceRef`. It can open the installed Docker Desktop and wait
+and the exact `-SourceRef`. It uses the checkout's native Python environment
+when available and can run the daily controls with an existing system Python
+3.11 or newer, including an all-users Python installation. Keep each operator
+directory private to the Windows account that created it. The wrapper can
+open the installed Docker Desktop and wait
 for its local Linux runtime. `Open` launches only `http://127.0.0.1:3000/` after
 current readiness. Desktop shortcuts contain these nonsecret paths; private
 credentials and tokens never belong in shortcut arguments. A per-process

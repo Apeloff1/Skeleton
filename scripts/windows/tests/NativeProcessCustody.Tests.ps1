@@ -52,9 +52,9 @@ Describe 'Exact Windows native command grammar' {
             $identity.command_sha256 | Should -BeExactly $digest
         }
     }
-    It 'rejects controls, Unicode whitespace and extra arguments: <tail>' -TestCases @(
-        @{ tail = "`n" }, @{ tail = "`r" }, @{ tail = ([string][char]0) },
-        @{ tail = ([string][char]0xa0) }, @{ tail = ' --foreign' }, @{ tail = '; calc.exe' }
+    It 'rejects controls, Unicode whitespace and extra arguments: <scenario>' -TestCases @(
+        @{ scenario = 'LF'; tail = "`n" }, @{ scenario = 'CR'; tail = "`r" }, @{ scenario = 'NUL'; tail = ([string][char]0) },
+        @{ scenario = 'nonbreaking space'; tail = ([string][char]0xa0) }, @{ scenario = 'unrecognized flag'; tail = ' --foreign' }, @{ scenario = 'second command'; tail = '; calc.exe' }
     ) {
         param($tail)
         $process = New-TestNativeProcess -Number 77 -Started ([DateTime]::UtcNow)
