@@ -161,6 +161,119 @@ class TrackedRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing declared application module"):
             build_from_git(self.root, trace=True)
 
+    def test_literal_loader_aliases_relative_paths_shadowing_and_package_priority(self):
+        self.write("skeleton/main.py", (
+            "from importlib import import_module as load\n"
+            "import importlib as library\n"
+            "load('.relative', package=__package__)\n"
+            "library.import_module(name='..project', package='skeleton.nested')\n"
+            "load('..outside', package=__package__)\n"
+            "load('.unbound')\n"
+            "load(target)\n"
+            "def import_module(name): return name\n"
+            "import_module('skeleton.unbound')\n"
+            "import skeleton.both\n"
+        ))
+        for path in ("relative", "project", "unbound", "both", "both/__init__"):
+            self.write(f"skeleton/{path}.py", "raise RuntimeError('never execute')\n")
+        self.write("outside.py", "")
+        self.commit()
+        result = build_from_git(self.root, require_trace=(
+            "skeleton/relative.py", "skeleton/project.py", "skeleton/both/__init__.py",
+        ))
+        rows = {r["path"]: r["runtime"] for r in map(json.loads, result["files.jsonl"].splitlines())}
+        for name in ("skeleton/relative.py", "skeleton/project.py"):
+            self.assertEqual(rows[name]["edge"], "literal-loader")
+        for name in ("skeleton/unbound.py", "outside.py", "skeleton/both.py"):
+            self.assertEqual(rows[name]["state"], "untraced-source")
+
+    def test_gameforge_optional_loader_requires_a_literal_and_forwarded_module(self):
+        router = "backend/routes/gameforge_studio.py"
+        self.write("backend/server.py", self.files["backend/server.py"] + "from routes import gameforge_studio\n")
+        self.write("backend/gameforge/real.py", "raise RuntimeError('never execute')\n")
+        self.write("backend/gameforge/dynamic.py", "")
+        source = (
+            "def _try(path, attr):\n"
+            "    try:\n"
+            "        mod = __import__(path, fromlist=[attr])\n"
+            "        return getattr(mod, attr)\n"
+            "    except Exception: return None\n"
+            "optional = _try('gameforge.real', 'run') or _try('gameforge.absent', 'run')\n"
+            "dynamic = 'gameforge.dynamic'\n"
+            "_try(dynamic, 'run')\n"
+        )
+        self.write(router, source)
+        self.commit()
+        result = build_from_git(self.root, require_trace=("backend/gameforge/real.py",))
+        rows = {r["path"]: r["runtime"] for r in map(json.loads, result["files.jsonl"].splitlines())}
+        self.assertEqual(rows["backend/gameforge/real.py"]["edge"], "studio-optional-loader")
+        self.assertEqual(rows["backend/gameforge/dynamic.py"]["state"], "untraced-source")
+        issues = json.loads(result["manifest.json"])["runtime_trace"]["issues"]
+        self.assertEqual(issues["missing-optional-loader"], ["backend/gameforge/absent.py"])
+        self.write(router, source.replace("__import__(path", "__import__(other"))
+        self.commit()
+        with self.assertRaisesRegex(TrackedAtlasError, "no static application path"):
+            build_from_git(self.root, require_trace=("backend/gameforge/real.py",))
+
+    def test_explicit_package_data_matches_are_independent_of_resource_reads(self):
+        self.write("pyproject.toml", (
+            '[project.scripts]\napp = "skeleton.main:run"\n[tool.setuptools.package-data]\n'
+            '"skeleton.lib" = ["*.json", "cases/*/*.json", "cases/a/*.json", "absent/*.json"]\n'
+        ))
+        self.write("skeleton/main.py", (
+            "from importlib import resources\n"
+            "from importlib.resources import files as data\n"
+            "resources.files('skeleton.lib').joinpath('catalog.json').read_text()\n"
+            "data('skeleton.lib').joinpath('cases', 'a', '1.json').read_bytes()\n"
+            "data('skeleton.lib').joinpath('missing.json').read_bytes()\n"
+            "data('skeleton.lib').joinpath('escape.py').read_text()\n"
+            "data('skeleton.lib').joinpath('..', 'outside.json').read_text()\n"
+        ))
+        catalog = "skeleton/lib/catalog.json"
+        case = "skeleton/lib/cases/a/1.json"
+        unused = "skeleton/lib/cases/b/2.json"
+        excluded = ("skeleton/lib/.dot.json", "skeleton/lib/cases/3.json", "skeleton/lib/cases/a/b/4.json")
+        for name in (catalog, case, unused, *excluded, "skeleton/outside.json", "skeleton/lib/escape.py"):
+            self.write(name, "{}")
+        self.commit()
+        self.write(unused, "must ignore uncommitted changes")
+        (self.root / catalog).unlink()
+        result = build_from_git(self.root, require_trace=(catalog, case), require_package_data=(catalog, case, unused))
+        rows = {r["path"]: r["runtime"] for r in map(json.loads, result["files.jsonl"].splitlines())}
+        self.assertEqual(rows[case]["package_data"], ["skeleton/lib/cases/*/*.json", "skeleton/lib/cases/a/*.json"])
+        self.assertEqual(rows[catalog]["edge"], "package-resource")
+        self.assertEqual(rows[unused]["state"], "outside-source-trace")
+        self.assertEqual(rows["skeleton/lib/escape.py"]["state"], "untraced-source")
+        self.assertEqual(rows["skeleton/outside.json"]["state"], "outside-source-trace")
+        for name in excluded:
+            self.assertNotIn("package_data", rows[name])
+        meta = json.loads(result["manifest.json"])["runtime_trace"]
+        self.assertEqual(meta["package_data"]["files"], 3)
+        self.assertEqual(meta["package_data"]["unmatched"], ["skeleton/lib/absent/*.json"])
+        self.assertEqual(meta["issues"]["missing-resource"], ["skeleton/lib/missing.json"])
+        with self.assertRaisesRegex(TrackedAtlasError, "no static application path"):
+            build_from_git(self.root, require_trace=(unused,))
+        with self.assertRaisesRegex(TrackedAtlasError, "no explicit package-data match"):
+            build_from_git(self.root, require_package_data=(excluded[0],))
+
+    def test_package_data_refuses_unsafe_globs_and_symlinks(self):
+        project = '[project.scripts]\napp = "skeleton.main:run"\n[tool.setuptools.package-data]\n'
+        self.write("pyproject.toml", project + '"skeleton.lib" = ["../secret.*"]\n')
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "package-data"):
+            build_from_git(self.root, trace=True)
+        self.write("pyproject.toml", project + '"skeleton.lib" = ["*.json"]\n')
+        self.commit()
+        path = "skeleton/lib/symlink.json"
+        self.git("update-index", "--add", "--cacheinfo", "120000", self.git(
+            "rev-parse", "HEAD:machine/manifest.json"
+        ), path)
+        self.git("-c", "user.name=Atlas", "-c", "user.email=atlas@example.invalid", "commit", "-qm", "symlink")
+        args = ["--root", str(self.root), "--output", str(self.root / "output"), "--require-package-data", path]
+        with patch("sys.stderr"):
+            self.assertEqual(main(args), 1)
+        self.assertFalse((self.root / "output").exists())
+
     def test_unlisted_routes_and_duplicate_atlas_entries_are_diagnostics(self):
         self.write("frontend/app/drop.tsx", "")
         path = "frontend/src/product/surfaceAtlas.ts"

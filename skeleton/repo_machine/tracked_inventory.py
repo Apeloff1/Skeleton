@@ -232,6 +232,7 @@ def build_artifacts(
 def build_from_git(
     root: str | Path, *, max_files: int = 250_000, trace: bool = False,
     require_trace: tuple[str, ...] = (),
+    require_package_data: tuple[str, ...] = (),
 ) -> dict[str, bytes]:
     """Pin HEAD before scanning and fail if it changes before publication."""
     git = _PinnedIndex(root, max_files=max_files, timeout_seconds=90)
@@ -250,8 +251,12 @@ def build_from_git(
     if not rule or rule["mode"] not in ("100644", "100755") or int(rule["size"]) > MAX_CONFIG_BYTES:
         raise TrackedAtlasError("expected a bounded, regular machine config at HEAD")
     config = parse_machine_config(read([policy])[policy])
-    runtime = trace_runtime(records, read, min(config.max_file_bytes, 2_000_000)) if trace or require_trace else None
-    if runtime is not None:
+    runtime = None
+    if trace or require_trace or require_package_data:
+        runtime = trace_runtime(records, read, min(config.max_file_bytes, 2_000_000))
+        for path in require_package_data:
+            if path not in runtime.package_data:
+                raise TrackedAtlasError(f"no explicit package-data match for {path!r}")
         for path in require_trace:
             if path not in runtime.parents:
                 raise TrackedAtlasError(f"no static application path to {path!r}")
@@ -295,10 +300,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trace-runtime", action="store_true", help="trace app declarations and imports at HEAD")
     parser.add_argument("--require-trace", action="append", default=[], metavar="PATH",
                         help="require static evidence for this tracked path (repeatable, implies --trace-runtime)")
+    parser.add_argument("--require-package-data", action="append", default=[], metavar="PATH",
+                        help="require a tracked regular file matching an explicit setuptools package-data "
+                             "pattern (repeatable, implies --trace-runtime). Does not check wheel contents.")
     args = parser.parse_args(argv)
     try:
         artifacts = build_from_git(args.root, max_files=args.max_files, trace=args.trace_runtime,
-                                   require_trace=tuple(args.require_trace))
+                                   require_trace=tuple(args.require_trace),
+                                   require_package_data=tuple(args.require_package_data))
         publish(artifacts, args.output, check=args.check)
         summary = json.loads(artifacts["manifest.json"])
         print(json.dumps({
@@ -307,7 +316,11 @@ def main(argv: list[str] | None = None) -> int:
             "exact_duplicate_groups": summary["exact_duplicate_groups"],
             "groups": summary["groups"],
             "checked": args.check,
-            **({"trace": summary["runtime_trace"]["states"]} if "runtime_trace" in summary else {}),
+            **({
+                "trace": summary["runtime_trace"]["states"],
+                "package_data_files": summary["runtime_trace"]["package_data"]["files"],
+                "unmatched_package_data": summary["runtime_trace"]["package_data"]["unmatched"],
+            } if "runtime_trace" in summary else {}),
         }, sort_keys=True))
     except (TrackedAtlasError, GitIndexError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"tracked atlas: {exc}", file=sys.stderr)

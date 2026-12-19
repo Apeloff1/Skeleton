@@ -2306,7 +2306,7 @@
       "source": "skeleton/repo_machine",
       "destination": "skeleton/ai/build/repo_machine",
       "kind": "tree",
-      "source_git_object_sha": "2617e7379da7f9eb04a7e12f2616ebdb9de7c3e7",
+      "source_git_object_sha": "ef55d94993d46f4e61d9771319ffe614da959fe7",
       "role": "Repository model, impact, workgraph, governance, stewardship, ownership-aware maintenance, and bounded cleanup authority for autonomous repository engineering.",
       "work_package_refs": [
         "WP-W11",

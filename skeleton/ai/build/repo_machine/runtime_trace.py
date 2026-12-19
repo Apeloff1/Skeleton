@@ -9,6 +9,7 @@ import ast
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 import json
 from pathlib import PurePosixPath
 import re
@@ -26,6 +27,7 @@ ROOT_CONTRACTS = (
     "machine/architecture.json", "machine/manifest.json", "machine/ai_file_tree.json",
     "skeleton/app/manifest.json", "frontend/tsconfig.json",
 )
+_STUDIO_ROUTER = "backend/routes/gameforge_studio.py"
 _ROUTE_REGISTRY = "backend/core/routes_registry.py"
 _SURFACES = "frontend/src/product/surfaceAtlas.ts"
 _WEB_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
@@ -50,10 +52,122 @@ _WEB_IMPORT = re.compile(
 _HREF = re.compile(r"""^\s*href:\s*['"](/[^'"\s]*)['"]""", re.MULTILINE)
 
 
+def _literal(node: ast.AST | None) -> str:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+
+
+def _loader_names(module: ast.Module) -> dict[str, str]:
+    """Only accept unambiguous bindings to the standard import machinery."""
+    names = {"__import__": "builtins.__import__"}
+    blocked: set[str] = set()
+    for node in ast.walk(module):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                key = alias.asname or alias.name.split(".")[0]
+                if isinstance(node, ast.Import):
+                    value = alias.name if alias.asname else key
+                else:
+                    value = "." * node.level + (node.module or "") + "." + alias.name
+                if key in names and names[key] != value:
+                    blocked.add(key)
+                elif value in {
+                    "builtins.__import__", "importlib", "importlib.import_module",
+                    "importlib.resources", "importlib.resources.files",
+                }:
+                    names[key] = value
+                else:
+                    blocked.add(key)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            blocked.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            blocked.add(node.id)
+        elif isinstance(node, ast.arg):
+            blocked.add(node.arg)
+    return {key: value for key, value in names.items() if key not in blocked}
+
+
+def _qualified_name(node: ast.AST, bindings: dict[str, str]) -> str:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name) or node.id not in bindings:
+        return ""
+    return ".".join((bindings[node.id], *reversed(parts)))
+
+
+def _import_call(node: ast.Call, loader: str) -> str | None:
+    named = {arg.arg: arg.value for arg in node.keywords}
+    if None in named:
+        return None
+    value = _literal(node.args[0] if node.args else named.get("name"))
+    if loader == "builtins.__import__":
+        # __import__ has a separate level parameter, not dotted relative syntax.
+        if "level" in named or len(node.args) > 4:
+            return None
+    elif loader == "importlib.import_module":
+        if value.startswith("."):
+            tail = value.lstrip(".")
+            if tail and not _MODULE.fullmatch(tail):
+                return None
+            package = node.args[1] if len(node.args) > 1 else named.get("package")
+            if isinstance(package, ast.Name) and package.id == "__package__":
+                return value
+            prefix = _literal(package)
+            levels = len(value) - len(tail)
+            if _MODULE.fullmatch(prefix) and levels <= prefix.count(".") + 1:
+                base = prefix.rsplit(".", levels - 1)[0]
+                return base + "." + tail if tail else base
+            return None
+    else:
+        return None
+    return value if _MODULE.fullmatch(value) else None
+
+
+def _resource_read(node: ast.Call, bindings: dict[str, str]) -> str | None:
+    """Recognize literal, package-relative reads. Never follow file or directory links."""
+    if not isinstance(node.func, ast.Attribute) or node.func.attr not in {"read_text", "read_bytes"}:
+        return None
+    join = node.func.value
+    if not isinstance(join, ast.Call) or not isinstance(join.func, ast.Attribute) or join.func.attr != "joinpath":
+        return None
+    files = join.func.value
+    if not isinstance(files, ast.Call) or _qualified_name(files.func, bindings) != "importlib.resources.files":
+        return None
+    if len(files.args) != 1 or files.keywords or not join.args or join.keywords:
+        return None
+    package = _literal(files.args[0])
+    parts = [_literal(arg) for arg in join.args]
+    if not _MODULE.fullmatch(package) or not all(re.fullmatch(r"[A-Za-z0-9_-][\w.-]*", part) for part in parts):
+        return None
+    return "/".join([package.replace(".", "/"), *parts])
+
+
+def _has_studio_loader(module: ast.Module) -> bool:
+    """Verify the Gameforge router's specific optional loader still imports its argument."""
+    definitions = [node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_try"]
+    if len(definitions) != 1:
+        return False
+    definition = definitions[0]
+    if definition.decorator_list or not definition.args.args:
+        return False
+    argument = definition.args.args[0].arg
+    for scope, name in ((module, "_try"), (definition, argument)):
+        if any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == name for n in ast.walk(scope)):
+            return False
+    return any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "__import__"
+        and len(n.args) == 1 and isinstance(n.args[0], ast.Name) and n.args[0].id == argument
+        for n in ast.walk(definition)
+    )
+
+
 def _python_imports(path: str, content: bytes) -> Iterator[tuple[str, str]]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         module = ast.parse(content.decode("utf-8-sig"))
+    bindings = _loader_names(module) if b"importlib" in content or b"__import__" in content else {}
+    studio = path == _STUDIO_ROUTER and "__import__" in bindings and _has_studio_loader(module)
     for node in ast.walk(module):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -64,15 +178,16 @@ def _python_imports(path: str, content: bytes) -> Iterator[tuple[str, str]]:
             for alias in node.names:
                 if alias.name != "*":
                     yield base + ("." if node.module else "") + alias.name, "python-from-member"
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            if (isinstance(func, ast.Name) and func.id in ("__import__", "import_module")) or (
-                isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                and func.value.id == "importlib" and func.attr == "import_module"
-            ):
-                arg = node.args[0]
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and _MODULE.fullmatch(arg.value):
-                    yield arg.value, "literal-loader"
+        elif isinstance(node, ast.Call):
+            loader = _qualified_name(node.func, bindings)
+            if loader and (name := _import_call(node, loader)):
+                yield name, "literal-loader"
+            elif studio and isinstance(node.func, ast.Name) and node.func.id == "_try" and len(node.args) == 2:
+                name = _literal(node.args[0])
+                if _MODULE.fullmatch(name) and _literal(node.args[1]).isidentifier():
+                    yield name, "studio-optional-loader"
+            elif resource := _resource_read(node, bindings):
+                yield resource, "package-resource"
     if path == _ROUTE_REGISTRY:
         names = set()
         for node in module.body:
@@ -100,22 +215,31 @@ def _python_imports(path: str, content: bytes) -> Iterator[tuple[str, str]]:
 
 
 def _python_target(name: str, source: str, paths: set[str]) -> str | None:
+    """Prefer a package over its same-named module, as Python's FileFinder does."""
+    def resolve(module: str) -> str | None:
+        target = _internal_target(module, source, paths)
+        if target and not target.endswith("/__init__.py"):
+            package = target.removesuffix(".py") + "/__init__.py"
+            if package in paths:
+                return package
+        return target
+
     # Uvicorn starts the application API with backend/ on its module path.
     if source.startswith("backend/") and not name.startswith("."):
-        local = _internal_target("backend." + name, source, paths)
+        local = resolve("backend." + name)
         if local:
             return local
-    return _internal_target(name, source, paths)
+    return resolve(name)
 
 
 def _operator_entries(
-    manifest: dict, app: dict, paths: set[str], contracts: dict[str, bytes]
+    manifest: dict, app: dict, paths: set[str], contracts: dict[str, bytes], project_config: dict | None,
 ) -> Iterator[tuple[str, str]]:
     """Recognise installed CLI and local entrypoints declared by the application."""
     def require_module(name: str) -> str:
         if not _MODULE.fullmatch(name):
             raise ValueError("invalid entrypoint module")
-        path = _internal_target(name, "__main__.py", paths)
+        path = _python_target(name, "__main__.py", paths)
         if not path:
             raise ValueError(f"missing declared application module {name}")
         return path
@@ -132,8 +256,8 @@ def _operator_entries(
     for key, profile in app.items():
         if key.startswith("guarded_local_stack_"):
             yield require_module(profile["trusted_entrypoint"]), "guarded-stack"
-    if "pyproject.toml" in contracts:
-        project = tomllib.loads(contracts["pyproject.toml"].decode("utf-8"))["project"]
+    if project_config is not None:
+        project = project_config["project"]
         for command, spec in sorted(project["scripts"].items()):
             module, colon, entry = spec.partition(":")
             if not colon or not _MODULE.fullmatch(entry):
@@ -146,6 +270,55 @@ def _operator_entries(
             raise ValueError("unrecognised Windows installer entrypoints")
         for name in sorted(launchers):
             yield name.replace("\\", "/"), "windows-installer"
+
+
+def _declared_data(config: dict, paths: set[str]) -> tuple[dict[str, list[str]], Counter[str]]:
+    """Match the project's explicit setuptools package-data subset against pinned regular blobs.
+
+    This records distribution intent independently of source reachability. Never
+    rely on the working tree, follow symlinks or expand a shell expression.
+    """
+    data = config.get("tool", {}).get("setuptools", {}).get("package-data", {})
+    if not isinstance(data, dict):
+        raise ValueError("invalid setuptools package-data declarations")
+    patterns: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)
+    counts: Counter[str] = Counter()
+    for package, globs in data.items():
+        if not _MODULE.fullmatch(package) or not isinstance(globs, list):
+            raise ValueError("unsupported package-data owner")
+        directory = package.replace(".", "/")
+        for pattern in globs:
+            if not isinstance(pattern, str) or len(pattern) > 512 or "**" in pattern:
+                raise ValueError("unsupported package-data pattern")
+            parts = pattern.split("/")
+            if any(part in (".", "..") or not re.fullmatch(r"[\w.*?-]+", part) for part in parts):
+                raise ValueError("unsafe or unsupported package-data path")
+            spec = directory + "/" + pattern
+            if spec not in counts:
+                counts[spec] = 0
+                patterns[directory].append((spec, parts))
+            if len(counts) > 256:
+                raise ValueError("package-data pattern budget exceeded")
+    matches: dict[str, list[str]] = {}
+    if patterns:
+        depths = sorted({name.count("/") + 1 for name in patterns})
+        prefixes = tuple(directory + "/" for directory in patterns)
+        for path in paths:
+            if not path.startswith(prefixes):
+                continue
+            components = path.split("/")
+            for i in depths:
+                if i >= len(components):
+                    break
+                directory = "/".join(components[:i])
+                for spec, globs in patterns.get(directory, ()):
+                    if len(globs) == len(components) - i and all(
+                        (not name.startswith(".") or glob.startswith(".")) and fnmatchcase(name, glob)
+                        for name, glob in zip(components[i:], globs)
+                    ):
+                        counts[spec] += 1
+                        matches.setdefault(path, []).append(spec)
+    return matches, counts
 
 
 def _href(path: str) -> str:
@@ -191,12 +364,16 @@ class RuntimeTrace:
     edge_counts: Counter[str] = field(default_factory=Counter)
     source_examples: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
     entries: dict[str, str] = field(default_factory=dict)
+    package_data: dict[str, list[str]] = field(default_factory=dict)
+    package_patterns: Counter[str] = field(default_factory=Counter)
     parsed: int = 0
 
-    def describe(self, path: str, mode: str, zone: str) -> dict[str, str]:
+    def describe(self, path: str, mode: str, zone: str) -> dict[str, object]:
         role = _roles(path, mode)
         self.roles[role] += 1
-        detail = {"role": role}
+        detail: dict[str, object] = {"role": role}
+        if path in self.package_data:
+            detail["package_data"] = self.package_data[path]
         if path in self.mirrors:
             detail["mapped_source"] = self.mirrors[path]
         if path in self.parents:
@@ -228,7 +405,13 @@ class RuntimeTrace:
                 "A trace does not prove execution or admission. Absence of a trace does not prove dead code.",
                 "Mapped source means an existing declared counterpart. It grants no parity or cutover approval.",
                 "Python and JavaScript/TypeScript sources are traversed. Other languages, seed data and assets need separate verification.",
+                "Package data declarations describe regular tracked files matching pyproject.toml. They do not prove wheel contents, installation or execution.",
             ],
+            "package_data": {
+                "files": len(self.package_data),
+                "patterns": dict(self.package_patterns),
+                "unmatched": sorted(spec for spec, count in self.package_patterns.items() if not count),
+            },
             "entries": self.entries,
             "parsed_sources": self.parsed,
             "roles": dict(self.roles),
@@ -297,7 +480,12 @@ def trace_runtime(
     additional = [p for p in ("pyproject.toml", _WINDOWS_BUILD) if p in sizes]
     if any(sizes[p] > max_bytes for p in additional):
         raise ValueError("oversized installer contract")
-    for owner, label in _operator_entries(manifest, app, paths, read(additional)):
+    operator_contracts = read(additional)
+    project_config = None
+    if "pyproject.toml" in operator_contracts:
+        project_config = tomllib.loads(operator_contracts["pyproject.toml"].decode("utf-8"))
+        trace.package_data, trace.package_patterns = _declared_data(project_config, paths)
+    for owner, label in _operator_entries(manifest, app, paths, operator_contracts, project_config):
         trace.entries.setdefault(owner, label)
     if any(services[root]["kind"] != "fastapi" for root in ("skeleton", "backend")) or services["frontend"]["kind"] != "expo":
         raise ValueError("unexpected application service type")
@@ -316,11 +504,18 @@ def trace_runtime(
     def edges(path: str, data: bytes) -> Iterator[tuple[str, str]]:
         if path.endswith(".py"):
             for name, kind in _python_imports(path, data):
+                if kind == "package-resource":
+                    if name in paths and not name.endswith(_SOURCE):
+                        yield name, kind
+                    elif name not in paths and name.startswith("skeleton/"):
+                        trace.issues["missing-resource"].add(name)
+                    continue
                 target = _python_target(name, path, paths)
                 if target:
                     yield target, kind
-                elif kind == "backend-registry":
-                    trace.issues["missing-router"].add("backend/" + name.replace(".", "/") + ".py")
+                elif kind in ("backend-registry", "studio-optional-loader"):
+                    problem = "missing-router" if kind == "backend-registry" else "missing-optional-loader"
+                    trace.issues[problem].add("backend/" + name.replace(".", "/") + ".py")
             for parent in PurePosixPath(path).parents:
                 init = str(parent / "__init__.py")
                 if init in paths and init != path:
