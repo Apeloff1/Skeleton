@@ -73,6 +73,15 @@ function client(state = fixture()) {
       source_review_required: true, history_only: true, automatic_promotion: false, training_allowed: false,
     } : url.includes('/candidates/') ? state.reopened : state.found;
     return { ok: true, status: 200, data };
+  }, post: async (url, body, options) => {
+    calls.push({ url, body });
+    assert.equal(options.retries, 0);
+    assert.equal(options.headers.Authorization, 'Bearer source-reviewer');
+    await state.beforeResponse?.();
+    return { ok: true, status: 200, data: {
+      schema_version: 'skeleton.dragon.creator_citation.v1', candidate: state.reopened.candidate,
+      truth_verified: false, training_allowed: false, network_executed: false, ...state.overrides,
+    } };
   } };
   const dragon = load('src/product/dragonKnowledgeClient.ts', {
     '../utils/apiClient': api, './chatErrors': errors,
@@ -174,4 +183,60 @@ test('query bounds reject locally and an empty page does not preserve previous m
   c.state.found.references = [];
   c.state.found.evidence_refs = [];
   assert.deepEqual((await c.searchDragonReferences('no results')).references, []);
+});
+
+test('a creator saves four metadata fields and checks the exact design revision without sending the URL', async () => {
+  const c = client();
+  const { references: [ref] } = await c.searchDragonReferences('movement');
+  const saved = c.dragonCreatorCitation(ref);
+  const { source_id, revision_digest } = ref.review_pin;
+  assert.deepEqual(saved, { source_id, revision_digest, title: ref.citation.source_title, url: ref.source_url });
+  assert.deepEqual(await c.resolveDragonCitation(saved, undefined, ref), c.state.reopened.candidate);
+  assert.deepEqual(await c.resolveDragonCitation(JSON.parse(JSON.stringify(saved))), c.state.reopened.candidate);
+  assert.deepEqual(c.calls.slice(1), Array(2).fill({
+    url: '/api/dragon-academy/knowledge/citations/resolve', body: { source_id, revision_digest },
+  }));
+  const project = load('src/product/dragonCreatorProject.ts');
+  assert.equal(project.validCreatorCitations([saved]), true);
+  for (const key of ['approved', 'review', 'statement', 'exact_quote', 'training_allowed', 'source_ref']) {
+    assert.equal(project.validCreatorCitations([{ ...saved, [key]: true }]), false);
+  }
+  assert.equal(project.validCreatorCitations(Array(33).fill(saved)), false);
+});
+
+test('creator citations bound Unicode titles and reject changed or fabricated metadata and permissions', async () => {
+  const c = client();
+  const ref = c.state.found.references[0];
+  ref.citation.source_title = c.state.reopened.candidate.title = '🌿'.repeat(300);
+  const saved = c.dragonCreatorCitation(ref);
+  assert.equal(saved.title, '🌿'.repeat(199) + '…');
+  await c.resolveDragonCitation(saved, undefined, ref);
+  for (const fields of [
+    { title: 'other' }, { url: 'https://example.com/other' },
+    { source_id: 'crawler-review:' + hash('other') }, { revision_digest: hash('other') },
+  ]) await assert.rejects(c.resolveDragonCitation({ ...saved, ...fields }), protocol);
+  for (const overrides of [
+    { schema_version: 'other' }, { truth_verified: true }, { training_allowed: true }, { network_executed: true },
+  ]) {
+    c.state.overrides = overrides;
+    await assert.rejects(c.resolveDragonCitation(saved), protocol);
+  }
+  c.state.overrides = {};
+  c.state.reopened.candidate.review.review_id = hash('new decision');
+  await assert.rejects(c.resolveDragonCitation(saved, undefined, ref), protocol);
+  c.state.reopened.candidate.current_source_usable = false;
+  await assert.rejects(c.resolveDragonCitation(saved), protocol);
+});
+
+test('manual citations never trigger a lookup and interrupted checks cannot cross accounts or drafts', async () => {
+  const c = client();
+  const saved = c.dragonCreatorCitation(c.state.found.references[0]);
+  await assert.rejects(c.resolveDragonCitation({ ...saved, source_id: 'manual' }), { kind: 'validation' });
+  await assert.rejects(c.resolveDragonCitation({ ...saved, revision_digest: 'bad' }), { kind: 'validation' });
+  assert.equal(c.calls.length, 0);
+  const control = new AbortController();
+  c.state.beforeResponse = () => control.abort();
+  await assert.rejects(c.resolveDragonCitation(saved, control.signal), { kind: 'authorization' });
+  c.state.beforeResponse = () => { c.auth.epoch++; };
+  await assert.rejects(c.resolveDragonCitation(saved), { kind: 'authorization' });
 });

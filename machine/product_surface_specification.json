@@ -3496,7 +3496,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "api",
-      "source_sha256": "f6266576d32549d2c6d4e482af02fefc7f8071a494fe9ec9e42a0d2358e18794",
+      "source_sha256": "bd1fcbb1f76ae101e3337f3fc1329a2fe7118dfaf96d5774df6977518e5fcb8c",
       "interaction_count": 23,
       "backend_surfaces": [
         "/api/dragon-academy/native/production"
@@ -3525,7 +3525,10 @@
         "scripts/qualify_dragon_creator_browser.py",
         "frontend/src/features/Jeeves/companion/DragonCreatorComparison.tsx",
         "frontend/src/product/dragonCreatorComparison.ts",
-        "frontend/scripts/test-dragon-creator-comparison.mjs"
+        "frontend/scripts/test-dragon-creator-comparison.mjs",
+        "frontend/src/features/Jeeves/companion/DragonCreatorCitations.tsx",
+        "backend/tests/test_dragon_reviewed_search.py",
+        "frontend/scripts/test-dragon-reviewed-references.cjs"
       ]
     },
     {

@@ -42,6 +42,11 @@ class ResumeReviewRequest(Request):
     review_id: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
 
 
+class ResolveCitationRequest(Request):
+    source_id: str = Field(min_length=79, max_length=79, pattern=r"^crawler-review:[0-9a-f]{64}$")
+    revision_digest: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
 class PracticeRequest(Request):
     expected_version: int = Field(ge=1, le=3, strict=True)
     seed: int = Field(default=0, ge=0, le=2**31 - 1, strict=True)
@@ -317,6 +322,15 @@ def register_knowledge_routes(router):
     ):
         response.headers["Cache-Control"] = "private, no-store"
         return await call(runtime.search_reviewed_references(scope(user), q, limit))
+
+    @router.post("/knowledge/citations/resolve")
+    async def resolve_citation(
+        body: ResolveCitationRequest, response: Response, user: dict = Depends(get_current_user)
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
+        return await call(
+            runtime.resolve_creator_citation(scope(user), body.source_id, body.revision_digest)
+        )
 
     @router.post("/knowledge/candidates/{candidate_id}/practice")
     async def practice(candidate_id: str, body: PracticeRequest, user: dict = Depends(get_current_user)):

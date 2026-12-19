@@ -3,6 +3,7 @@ import api, { type ApiResult } from '../utils/apiClient';
 import { authHeaders, getAuthToken, getAuthEpoch } from '../auth/gameforgeAuth';
 import { ChatClientError, chatApiError } from './chatErrors';
 import { crawlRequestKey,validateDeepArchiveSearch,type DeepArchiveSearch } from './crawlerClient';
+import type { CreatorCitation } from './dragonCreatorProject';
 
 export type DragonMechanic = { id: string; label: string; practice_supported: boolean };
 export type DragonKnowledgeReadiness = {
@@ -241,8 +242,14 @@ export async function searchDragonReferences(query: string, signal?: AbortSignal
 export async function reopenDragonReference(ref: DragonDesignReference, signal?: AbortSignal) {
   const pin = ref.review_pin;
   const current = await getDragonCandidate(pin.candidate_id, signal);
+  return verifiedReview(current, ref);
+}
+
+function verifiedReview(current: DragonKnowledgeCandidate, ref: DragonDesignReference) {
+  const pin = ref.review_pin;
   const { review, knowledge } = current;
-  if (current.state !== 'approved' || current.current_source_usable !== true || current.current_source_error != null
+  if (current.candidate_id !== pin.candidate_id || current.state !== 'approved'
+    || current.current_source_usable !== true || current.current_source_error != null
     || !(Date.parse(current.valid_until) > Date.now()) || current.valid_until !== ref.valid_until
     || !sameSource(current.source_ref, pin.crawler_reference)
     || review?.decision !== 'approve_design_reference' || review.review_id !== pin.review_id
@@ -256,6 +263,48 @@ export async function reopenDragonReference(ref: DragonDesignReference, signal?:
     invalid('This review changed or its source is unavailable. Search again for current references.');
   }
   return current;
+}
+
+// Project titles are limited to 200 Unicode characters. The unabridged
+// title stays with the original source and appears only after revalidation.
+function creatorTitle(title: string) {
+  const characters = Array.from(title.replace(/[\n\t]/g, ' '));
+  return characters.length <= 200 ? characters.join('') : characters.slice(0, 199).join('') + '…';
+}
+export function dragonCreatorCitation(ref: DragonDesignReference): CreatorCitation {
+  return {
+    source_id: ref.review_pin.source_id, revision_digest: ref.review_pin.revision_digest,
+    title: creatorTitle(ref.citation.source_title), url: ref.source_url,
+  };
+}
+
+/** Use just the saved identifiers for lookup. A project URL is never fetched,
+ * and no quotation, approval or live authority travels inside a saved brief. */
+export async function resolveDragonCitation(saved: CreatorCitation, signal?: AbortSignal, expected?: DragonDesignReference) {
+  const { source_id, revision_digest } = saved;
+  if (!/^crawler-review:[0-9a-f]{64}$/.test(source_id) || !SHA.test(revision_digest)) {
+    throw new ChatClientError('Choose a citation from Dragon review.', { kind: 'validation' });
+  }
+  const response = await request<{
+    schema_version: string; candidate: DragonKnowledgeCandidate;
+    training_allowed: boolean; truth_verified: boolean; network_executed: boolean;
+  }>('post', '/knowledge/citations/resolve', { source_id, revision_digest }, signal);
+  if (!response || response.schema_version !== 'skeleton.dragon.creator_citation.v1'
+    || response.training_allowed !== false || response.truth_verified !== false || response.network_executed !== false) {
+    invalid('The citation check is missing its design-use limits.');
+  }
+  const current = candidate(response.candidate, source_id.slice('crawler-review:'.length));
+  const { review, knowledge } = current;
+  if (current.state !== 'approved' || current.current_source_usable !== true || current.current_source_error != null
+    || !(Date.parse(current.valid_until) > Date.now()) || review?.decision !== 'approve_design_reference'
+    || !SHA.test(review.review_id) || !review.rights_reference || !review.rationale.trim()
+    || knowledge?.source_id !== source_id || knowledge.revision_digest !== revision_digest
+    || knowledge.note_id !== 'note-' + current.candidate_id || !SHA.test(knowledge.source_text_digest)
+    || !current.title.trim() || Array.from(current.title).length > 300 || creatorTitle(current.title) !== saved.title
+    || current.source_url !== saved.url || !/^https:\/\/[^\s]+$/.test(saved.url)) {
+    invalid('This citation does not match a current reviewed source. Search again before using it.');
+  }
+  return expected ? verifiedReview(current, expected) : current;
 }
 
 export async function getDragonPracticeHistory(candidateId: string, signal?: AbortSignal) {

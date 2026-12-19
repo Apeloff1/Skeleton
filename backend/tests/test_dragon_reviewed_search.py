@@ -208,6 +208,57 @@ def test_private_reference_does_not_cross_account_or_tenant(reviewed_app, change
     assert client.get(ROOT + "/search?q=Windcatchers").json()["references"] == []
     assert client.get(ROOT + "/candidates").json()["candidates"] == []
     assert client.get(ROOT + "/candidates/" + approved["candidate_id"]).status_code == 404
+    assert client.post(ROOT + "/citations/resolve", json=citation_pin(approved)).status_code == 404
+
+
+def citation_pin(candidate):
+    return {key: candidate["knowledge"][key] for key in ("source_id", "revision_digest")}
+
+
+def test_creator_resolves_only_the_exact_reviewed_revision_without_crawling(reviewed_app):
+    client, row, account = reviewed_app
+    path = ROOT + "/citations/resolve"
+    empty = {"source_id": "crawler-review:" + "0" * 64, "revision_digest": "0" * 64}
+    assert client.post(path, json=empty).status_code == 401
+    sign_in(client, account)
+    proposal = client.post(ROOT + "/candidates", json=draft(row)).json()["candidate"]
+    unknown = {"source_id": "crawler-review:" + proposal["candidate_id"], "revision_digest": "0" * 64}
+    pending = client.post(path, json=unknown)
+    assert pending.status_code == 409 and QUOTE not in pending.text
+    approved = approve(client, row, account)
+    pin = citation_pin(approved)
+    account["role"] = "viewer"
+    result = client.post(path, json=pin)
+    assert result.status_code == 200, result.text
+    assert result.headers["cache-control"] == "private, no-store"
+    data = result.json()
+    assert data["schema_version"] == "skeleton.dragon.creator_citation.v1"
+    assert data["candidate"] == approved
+    assert data["candidate"]["exact_quote"] == QUOTE
+    assert data["network_executed"] is data["training_allowed"] is data["truth_verified"] is False
+    assert client.post(path, json=unknown).status_code == 409
+    for mutation in (
+        {"source_id": "local-notes"}, {"revision_digest": "bad"},
+        {"url": "https://example.com/other"}, {"approved": True}, {"owner_id": "other"},
+    ):
+        assert client.post(path, json={**pin, **mutation}).status_code == 422
+    assert client.post(path, json=pin).json() == data
+
+
+def test_creator_rechecks_consent_at_materialization(reviewed_app, monkeypatch):
+    client, row, account = reviewed_app
+    pin = citation_pin(approve(client, row, account))
+    original = runtime.assert_reviewed_references
+
+    async def withdraw(*args):
+        row["status"] = "cancelled"
+        return await original(*args)
+
+    monkeypatch.setattr(runtime, "assert_reviewed_references", withdraw)
+    result = client.post(ROOT + "/citations/resolve", json=pin)
+    assert result.status_code == 409
+    assert QUOTE not in result.text
+    assert result.json()["detail"]["code"] == "dragon_reviewed_reference_withdrawn"
 
 
 def test_withdrawn_then_reenabled_capture_does_not_restore_old_note(reviewed_app):
@@ -226,6 +277,8 @@ def test_withdrawn_then_reenabled_capture_does_not_restore_old_note(reviewed_app
         assert client.get(query).json()["evidence_refs"] == []
         retrieved = client.get(ROOT + "/candidates/" + approved["candidate_id"]).json()["candidate"]
         assert retrieved["current_source_usable"] is False
+        result = client.post(ROOT + "/citations/resolve", json=citation_pin(approved))
+        assert result.status_code == 409 and QUOTE not in result.text
         with pytest.raises(GameLearningError, match="no longer usable"):
             asyncio.run(runtime.assert_reviewed_references(authenticated_scope(account), pins))
 

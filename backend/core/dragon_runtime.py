@@ -333,6 +333,42 @@ async def get_candidate(scope: dict, identifier: str) -> dict:
         raise _error(exc) from exc
 
 
+async def resolve_creator_citation(scope: dict, source_id: str, revision_digest: str) -> dict:
+    """Resolve one saved design citation without trusting the project's title or URL.
+
+    The review inbox intentionally retains withdrawn passages. The creator may
+    only see the exact active revision after the live source check succeeds.
+    """
+    owner = _scope(scope)
+    prefix = "crawler-review:"
+    if not isinstance(source_id, str) or not source_id.startswith(prefix):
+        raise GameLearningError("dragon_citation_invalid", "Choose a Dragon review citation.")
+    identifier = _identifier(source_id[len(prefix):])
+    _identifier(revision_digest)
+    try:
+        value = await asyncio.to_thread(_candidate, owner, identifier)
+        knowledge = value.get("knowledge") or {}
+        if (
+            value["state"] != "approved"
+            or knowledge.get("source_id") != source_id
+            or knowledge.get("revision_digest") != revision_digest
+            or knowledge.get("note_id") != "note-" + identifier
+        ):
+            raise GameLearningError(
+                "dragon_citation_unavailable", "The saved Dragon revision is unavailable. Search again.", 409
+            )
+        await _assert_candidate(scope, value, approved=True)
+        return {
+            "schema_version": "skeleton.dragon.creator_citation.v1",
+            "candidate": {**_public(value), "current_source_usable": True, "current_source_error": None},
+            "truth_verified": False,
+            "training_allowed": False,
+            "network_executed": False,
+        }
+    except (KnowledgeError, LookupError, sqlite3.Error) as exc:
+        raise _error(exc) from exc
+
+
 async def list_candidates(
     scope: dict, *, state: str | None = None, cursor: str | None = None, limit: int = 20
 ) -> dict:
@@ -659,6 +695,7 @@ async def assert_reviewed_references(scope: dict, pins: list[dict]) -> None:
                     or not CapturedSourceReviews.unexpired(binding)
                     or source["revision_digest"] != binding["revision_digest"]
                     or source["status"] != "active"
+                    or "design_reference" not in source["allowed_scopes"]
                 ):
                     raise KnowledgeError("reviewed reference is unavailable")
                 entries = [entry for entry in source["notes"] if entry["note"]["note_id"] == pin["note_id"]]

@@ -16,6 +16,7 @@ import { API_BASE } from '../src/utils/apiBase';
 import DragonOriginalPuzzleEditor from '../src/components/DragonOriginalPuzzleEditor';
 import {saveNativeSourceZip} from '../src/features/Jeeves/companion/saveNativeSourceZip';
 import DragonCreatorProjects from '../src/features/Jeeves/companion/DragonCreatorProjects';
+import DragonCreatorCitations from '../src/features/Jeeves/companion/DragonCreatorCitations';
 import {normalizeCreatorDocument, type CreatorProjectDocument} from '../src/product/dragonCreatorProject';
 
 type PlatformCapability = {
@@ -458,7 +459,9 @@ function NativeSourceEditor() {
           <TextInput testID="dragon-native-brief" accessibilityLabel="Saved original game design brief"
             multiline style={[stylesUi.input, {minHeight: 120}]} value={briefText}
             onChangeText={setBriefText} maxLength={12000} editable={!busy} />
-          <Text style={stylesUi.label}>Citation references (JSON)</Text>
+          <DragonCreatorCitations key={editorEpoch} raw={citationText} disabled={busy} readOnly={!isEditor}
+            onChange={(previous, next) => setCitationText(current => current === previous ? next : current)} />
+          <Text style={stylesUi.label}>Advanced citation references (JSON)</Text>
           <Text style={stylesUi.hint}>Optional references from a cited brief: source_id, revision_digest, title and URL. Stored references do not restore source approval or permission.</Text>
           <TextInput testID="dragon-native-citations" accessibilityLabel="Saved citation reference JSON"
             multiline style={[stylesUi.input, {minHeight: 90}]} value={citationText}
