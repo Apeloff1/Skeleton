@@ -43,13 +43,11 @@ export default function InstalledSurfacesRoute() {
   const width = useWorkspaceWidth();
   const surfaces = useWorkspaceSurfaces();
   const wide = width >= 760;
-  const [query, setQuery] = useState(() => firstQuery(params.q));
+  const [query, setQuery] = useState('');
   const [pillar, setPillar] = useState<PillarFilter>('all');
 
-  useEffect(() => {
-    const incoming = firstQuery(params.q);
-    if (incoming) setQuery(incoming);
-  }, [params.q]);
+  const incoming = firstQuery(params.q).slice(0, 180);
+  useEffect(() => { setQuery(incoming); }, [incoming]);
 
   const visible = useMemo(() => {
     const pool = pillar === 'all' ? surfaces : surfaces.filter(item => item.pillar === pillar);
@@ -95,6 +93,7 @@ export default function InstalledSurfacesRoute() {
             accessibilityLabel="Search installed surfaces"
             accessibilityHint="Filters titles, descriptions, routes and pillars"
             value={query}
+            maxLength={180}
             onChangeText={setQuery}
             placeholder="Try “forge”, “academy”, “/playable”…"
             placeholderTextColor="#667085"

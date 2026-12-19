@@ -7277,7 +7277,7 @@
       "runtime_ready_claim": false,
       "action_mode": "interactive",
       "backend_mode": "local_or_navigation",
-      "source_sha256": "60739c2e8eeeb789bf79f095bd6085db6a96d419d8b1ed8961553239d24f137f",
+      "source_sha256": "3409949d0957143d93354760aecea032ec72c5810db7a1b045ee17064f0a06a2",
       "interaction_count": 5,
       "backend_surfaces": [],
       "navigation_targets": [
