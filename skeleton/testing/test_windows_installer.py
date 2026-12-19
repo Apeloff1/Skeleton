@@ -90,10 +90,10 @@ def test_bundled_installer_disables_external_python_requirements(monkeypatch, tm
     assert "bundled runtime" in python_phase.detail
 
 
-def test_inno_setup_contract_is_per_user_and_uninstallable():
+def test_inno_setup_defaults_to_per_user_and_allows_machine_install():
     source = Path("packaging/windows/SkeletonSetup.iss").read_text(encoding="utf-8")
 
-    assert "DefaultDirName={localappdata}\\Programs\\Skeleton" in source
+    assert "DefaultDirName={autopf}\\Skeleton" in source
     assert "PrivilegesRequired=lowest" in source
     assert "ArchitecturesAllowed=x64compatible" in source
     assert "Uninstallable=yes" in source
@@ -102,8 +102,15 @@ def test_inno_setup_contract_is_per_user_and_uninstallable():
     # Uninstall retains database volumes: credentials must survive for reinstall.
     assert 'Type: files; Name: "{app}\\.env"' not in source
     assert "User-generated .env intentionally remains" in source
-    assert "{userdesktop}\\Skeleton" in source
-    assert "{commondesktop}" not in source
+    assert "{autodesktop}\\Skeleton" in source
+    assert "PrivilegesRequiredOverridesAllowed=commandline dialog" in source
+    assert "UsePreviousPrivileges=no" in source
+    assert "not IsAdminInstallMode" in source and "not IsAdmin" in source
+    assert source.count("Check: CanRunUserApp") == 2
+    assert "Target := ExpandConstant('{commonpf}\\Skeleton')" in source
+    assert "CompareText(WizardDirValue, Target) <> 0" in source
+    assert "DirExists(Target) or FileExists(Target)" in source
+    assert "Permissions:" not in source
 
 
 def test_windows_launcher_is_bundled_runtime_control_surface():
@@ -721,3 +728,154 @@ def test_open_app_denies_nonlocal_or_credentialed_setup_urls(monkeypatch, host):
     allowed, detail = launcher.open_running_application()
     assert allowed is False
     assert "local HTTP endpoint" in detail
+
+
+@pytest.fixture
+def desktop_state(tmp_path, monkeypatch):
+    from skeleton.app import assembly, preloader, setup_runtime, windows_launcher
+
+    program = tmp_path / "Program Files" / "Skeleton"
+    profile = tmp_path / "Alice" / "Skeleton Desktop"
+    program.mkdir(parents=True)
+    profile.mkdir(parents=True)
+    shutil.copyfile(".env.example", program / ".env.example")
+    shutil.copyfile("docker-compose.yml", program / "docker-compose.yml")
+    for module in (assembly, preloader, setup_runtime, windows_launcher):
+        monkeypatch.setattr(module, "runtime_directory", lambda root: profile if root == program else root)
+    return program, profile
+
+
+def test_machine_profile_keeps_private_state_out_of_program_files(desktop_state):
+    from skeleton.app import assembly, setup_runtime
+
+    program, profile = desktop_state
+    before = set(program.iterdir())
+    first = setup_runtime.ensure_runtime_environment(program)
+    assert first.created and first.env_path == profile / ".env"
+    assert (profile / ".skeleton-setup.lock").is_file()
+    assert (profile / "data/local-ai").is_dir()
+    assert set(program.iterdir()) == before
+    fingerprint = setup_runtime.runtime_source_fingerprint(program)
+    assert not setup_runtime.ensure_runtime_environment(program).created
+    assert setup_runtime.runtime_source_fingerprint(program) == fingerprint
+    with first.env_path.open("a") as stream:
+        stream.write("\nFRONTEND_PORT=3993\n")
+    assert assembly.public_service_urls(program, environ={})["frontend"].endswith(":3993")
+    assert setup_runtime.runtime_source_fingerprint(program) != fingerprint
+
+
+def test_real_compose_scopes_machine_services_and_named_volumes_to_one_profile(desktop_state, monkeypatch):
+    import json
+    from skeleton.app import setup_runtime, windows_launcher
+
+    if not shutil.which("docker"):
+        pytest.skip("needs Docker Compose CLI, no daemon required")
+    program, profile = desktop_state
+    setup_runtime.ensure_runtime_environment(program)
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "development")
+    monkeypatch.setenv("COMPOSE_REMOVE_ORPHANS", "1")
+    base = ["docker", "compose", "-f", "docker-compose.yml"]
+    result = windows_launcher._hidden_runner(
+        [*base, "--profile", "full", "config", "--format", "json"], cwd=program,
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0
+    model = json.loads(result.stdout)
+    assert model["name"].startswith("skeleton-desktop-")
+    for name, service in model["services"].items():
+        assert service["container_name"] == model["name"] + "-" + name
+    for volume in model["volumes"].values():
+        assert volume["name"].startswith(model["name"] + "_")
+    bind = next(mount for mount in model["services"]["skeleton"]["volumes"]
+                if mount["target"] == "/app/local-ai")
+    assert Path(bind["source"]) == profile / "data/local-ai"
+    stop = windows_launcher.compose_command("down")
+    scoped, env, _ = windows_launcher._machine_compose(stop, program, profile, {})
+    assert scoped[-1] == "stop" and model["name"] in scoped
+    assert env["COMPOSE_REMOVE_ORPHANS"] == "0"
+    second_profile = profile.parent.parent / "Bob" / profile.name
+    second_profile.mkdir(parents=True)
+    (second_profile / ".env").write_text("")
+    second, _, _ = windows_launcher._machine_compose(stop, program, second_profile, {})
+    assert model["name"] not in second
+
+
+def test_machine_launcher_rejects_foreign_frontend_and_unverified_acl(desktop_state, monkeypatch):
+    from skeleton.app import windows_launcher as launcher
+
+    program, profile = desktop_state
+    monkeypatch.setattr(launcher, "_windows_folder", lambda identifier: program)
+    monkeypatch.setattr(launcher, "_hidden_runner", lambda *args, **kwargs:
+                        subprocess.CompletedProcess([], 0, stdout=b""))
+    monkeypatch.setattr(launcher, "probe_local_setup", lambda *args, **kwargs: pytest.fail("foreign UI"))
+    with pytest.raises(OSError, match="could not be verified"):
+        launcher._prepare_machine_profile(program)
+    assert launcher.open_running_application(program)[0] is False
+    (program / ".env").write_text("shared")
+    with pytest.raises(OSError, match="shared configuration"):
+        launcher._prepare_machine_profile(program)
+
+
+def test_machine_profile_cannot_follow_a_user_directory_redirect(desktop_state, tmp_path):
+    from skeleton.app import windows_launcher as launcher
+
+    program, profile = desktop_state
+    profile.rmdir()
+    try:
+        profile.symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("account cannot create directory symlinks")
+    with pytest.raises(OSError, match="linked user profile"):
+        launcher._prepare_machine_profile(program)
+
+
+def test_machine_state_is_selected_only_for_the_shared_frozen_executable(tmp_path, monkeypatch):
+    from skeleton.app import assembly
+
+    program = tmp_path / "Program Files" / "Skeleton"
+    profile = tmp_path / "Private"
+    monkeypatch.setattr(assembly, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(assembly, "sys", SimpleNamespace(executable=str(program / "Skeleton.exe"), frozen=True))
+    monkeypatch.setattr(assembly, "_windows_folder", {0x26: program.parent, 0x1C: profile}.__getitem__)
+    assert assembly.runtime_directory(program) == profile / "Skeleton Desktop"
+    assert assembly.runtime_directory(tmp_path) == tmp_path
+    assembly.sys.frozen = False
+    assert assembly.runtime_directory(program) == program
+
+
+@pytest.mark.parametrize("actual_port", [3000, 4000])
+def test_machine_open_requires_this_accounts_published_port(desktop_state, actual_port, monkeypatch):
+    import json
+    from skeleton.app import windows_launcher as launcher
+    from skeleton.app.health import ProbeResult
+
+    program, _ = desktop_state
+    opened = []
+    running = {"Service": "frontend", "State": "running",
+               "Publishers": [{"URL": "127.0.0.1", "PublishedPort": actual_port, "Protocol": "tcp"}]}
+    monkeypatch.setattr(launcher, "_hidden_runner", lambda *args, **kwargs:
+                        subprocess.CompletedProcess([], 0, stdout=json.dumps([running])))
+    monkeypatch.setattr(launcher, "probe_local_setup", lambda *args, **kwargs:
+                        ProbeResult("frontend", "", True, 200, "setup ready"))
+    monkeypatch.setattr(launcher.webbrowser, "open", lambda url: opened.append(url) or True)
+    assert launcher.open_running_application(program)[0] is (actual_port == 3000)
+    assert bool(opened) is (actual_port == 3000)
+
+
+def test_public_package_verification_never_creates_an_admin_profile(monkeypatch):
+    from skeleton.app import windows_launcher as launcher
+
+    monkeypatch.setattr(launcher, "_prepare_machine_profile", lambda root: pytest.fail("privileged state access"))
+    monkeypatch.setattr(launcher, "preflight", lambda *args, **kwargs: ())
+    assert launcher.main(["--verify-payload", "--quiet"]) == 0
+
+
+def test_machine_bind_does_not_expose_credentials_or_shared_application(desktop_state):
+    from skeleton.app.setup_runtime import local_model_directory
+
+    program, profile = desktop_state
+    for invalid in (".", "../another-user", str(program), str(profile), str(profile.parent)):
+        with pytest.raises(ValueError, match="private model"):
+            local_model_directory(program, {"SKELETON_LOCAL_MODEL_DIR": invalid})
+    private = profile / "user-models"
+    assert local_model_directory(program, {"SKELETON_LOCAL_MODEL_DIR": str(private)}) == private

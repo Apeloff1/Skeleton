@@ -118,6 +118,7 @@ jobs:
             Remove-Item -LiteralPath $setupLog -Force
           }
           $install = Start-Process -FilePath $installer.FullName -ArgumentList @(
+            "/CURRENTUSER",
             "/VERYSILENT",
             "/SUPPRESSMSGBOXES",
             "/NORESTART",
@@ -214,6 +215,38 @@ jobs:
           if (Test-Path -LiteralPath $launcher) {
             throw "uninstall left installed launcher behind"
           }
+
+      - name: Verify shared installation and read-only preflight
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem dist/windows/Skeleton-Setup-*-windows-x64.exe | Select-Object -First 1
+          if (-not $installer) { throw "installer missing" }
+          $programs = [Environment]::GetFolderPath('ProgramFiles')
+          if (-not $programs) { throw "Program Files is unavailable" }
+          $shared = Join-Path $programs 'Skeleton'
+          if (Test-Path -LiteralPath $shared) { throw "Shared smoke needs a clean runner" }
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList @(
+            "/ALLUSERS", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"
+          ) -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Shared setup exited $($setup.ExitCode)" }
+          $app = Join-Path $shared "Skeleton.exe"
+          $remove = Join-Path $shared "unins000.exe"
+          foreach ($path in @($app, $remove)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Shared installation incomplete" }
+          }
+          $commonMenu = [Environment]::GetFolderPath('CommonPrograms')
+          if (-not (Test-Path -LiteralPath (Join-Path $commonMenu 'Skeleton\Skeleton.lnk'))) {
+            throw "All-users Start menu shortcut missing"
+          }
+          $probe = Start-Process -FilePath $app -ArgumentList @("--verify-payload") -Wait -PassThru
+          if ($probe.ExitCode -ne 0) { throw "Shared payload preflight exited $($probe.ExitCode)" }
+          if (Test-Path -LiteralPath (Join-Path $shared '.env')) { throw "Private configuration in Program Files" }
+          $removed = Start-Process -FilePath $remove -ArgumentList @(
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          ) -Wait -PassThru
+          if ($removed.ExitCode -ne 0) { throw "Shared uninstall exited $($removed.ExitCode)" }
+          if (Test-Path -LiteralPath $app) { throw "Shared launcher remained after uninstall" }
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

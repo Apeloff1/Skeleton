@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from importlib import resources
@@ -385,8 +386,29 @@ def _read_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _windows_folder(identifier: int) -> Path:
+    """Use shell known folders, independent of the caller's environment."""
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, identifier, None, 0, buffer) != 0:
+        raise OSError("Windows application folder unavailable")
+    path = Path(buffer.value)
+    if not path.is_absolute() or not path.is_dir():
+        raise OSError("Windows application folder is invalid")
+    return path
+
+
+def runtime_directory(root: Path) -> Path:
+    """Keep shared program bytes separate from each Windows account's state."""
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        if Path(sys.executable).resolve().parent == root == _windows_folder(0x26) / "Skeleton":
+            return _windows_folder(0x1C) / "Skeleton Desktop"
+    return root
+
+
 def _runtime_env(root: Path, environ: Mapping[str, str] | None) -> dict[str, str]:
-    values = _read_dotenv(root / ".env")
+    values = _read_dotenv(runtime_directory(root) / ".env")
     source = os.environ if environ is None else environ
     values.update({str(key): str(value) for key, value in source.items()})
     return values
