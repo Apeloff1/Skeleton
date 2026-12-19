@@ -20,8 +20,14 @@ where = ["."]
 include = ["skeleton*"]
 
 [tool.setuptools.package-data]
+# The lazy audio, cue, facet and scatter readers open these next to their own modules.
+"skeleton" = ["*/*/caps/INDEX.csv"]
 "skeleton.acquired.gaming" = ["*.json", "*.jsonl"]
-"skeleton.ai.game_builder" = ["platform_catalog.json", "evolution_lineages.json", "legal_authorities.json"]
+"skeleton.ai.game_builder" = [
+  "platform_catalog.json", "evolution_lineages.json", "legal_authorities.json",
+  "catalogs/studio_ecosystem/v1/index.json", "catalogs/studio_ecosystem/v1/*/*.json",
+  "catalogs/dragon_sources_20261010/manifest.json", "catalogs/dragon_sources_20261010/sources-*.jsonl",
+]
 "skeleton.native" = ["asm/*.S", "asm/*.md", "asm/*.h"]
 "skeleton.app" = ["manifest.json", "local_studio_assets/*"]
 "skeleton.game.gameplay" = ["fixtures/*.json"]
