@@ -2680,12 +2680,14 @@ async def _backend_lifespan(app: FastAPI, _BOOT_TASKS, _BOOT_THREADS, _BOOT_SCHE
     #   • MAX_RESTARTS_PER_5MIN=3 (rolling window)
     # Combined with a +30s start delay this gives the watchdog plenty of
     # room to "warm up" and recover gracefully without thrashing the box.
-    async def _owned_build_watchdog_start():
-        from core import build_watchdog
-        previous = build_watchdog._watchdog_task
-        await _kick_build_watchdog_start()
-        if build_watchdog._watchdog_task is not previous:
-            _BOOT_TASKS.append(build_watchdog._watchdog_task)
+    def _owned_build_watchdog_start():
+        # Start and retain the worker in a single event-loop turn. Scheduling
+        # errors must reach _kick so the boot registry reports a real failure.
+        from core.build_watchdog import start_watchdog
+        worker = start_watchdog()
+        if worker is not None:
+            _BOOT_TASKS.append(worker)
+            logger.info("[watchdog] Galaxy Studio build watchdog started")
     _kick(30, "build-watchdog", _owned_build_watchdog_start)
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -5364,21 +5366,6 @@ try:
     _start_evictor()
 except Exception as _e:
     logger.warning(f"[cold_storage] evictor not started: {type(_e).__name__}")
-
-
-def _kick_build_watchdog_start():
-    """Galaxy Studio build watchdog — self-heals stuck/orphaned builds.
-
-    Called from lifespan() via ``_kick(30, "build-watchdog", ...)``. Scans
-    every 20s, recovers orphaned runners within admission limits, and
-    requests expired builds to stop while preserving partial work until drain.
-    """
-    try:
-        from core.build_watchdog import start_watchdog
-        start_watchdog()
-        logger.info("[watchdog] Galaxy Studio build watchdog started")
-    except Exception as _e:
-        logger.warning(f"[watchdog] failed to start: {type(_e).__name__}")
 
 
 # ─── Declarative router mounts ───────────────────────────────────────────

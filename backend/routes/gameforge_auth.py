@@ -20,6 +20,7 @@ from fastapi.security import OAuth2PasswordBearer
 import jwt
 from jwt.exceptions import InvalidTokenError
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from pymongo.errors import ConnectionFailure, ExecutionTimeout
 
 from core.auth_security import (
     auth_enforced,
@@ -202,6 +203,13 @@ class TokenOut(BaseModel):
     role: str
 
 
+def _account_store_unavailable() -> HTTPException:
+    # A replica election must not become a logout, an invalid-password notice,
+    # or a traceback containing private deployment addresses.
+    return HTTPException(status_code=503, detail="Account storage is temporarily unavailable.",
+                         headers={"Retry-After": "3"})
+
+
 def get_current_user(token: Annotated[str | None, Depends(oauth2_scheme)]):
     if not token or len(token) > _MAX_BEARER_CHARS:
         return None
@@ -225,6 +233,8 @@ def get_current_user(token: Annotated[str | None, Depends(oauth2_scheme)]):
                 {"email": sess.get("email"), "disabled": {"$ne": True}},
                 {"_id": 0, "password_hash": 0},
             )
+    except (ConnectionFailure, ExecutionTimeout):
+        raise _account_store_unavailable() from None
     except Exception:  # noqa: BLE001
         pass
     # 2) JWT (email/password login).
@@ -237,10 +247,13 @@ def get_current_user(token: Annotated[str | None, Depends(oauth2_scheme)]):
             return None
     except InvalidTokenError:
         return None
-    return _users().find_one(
-        {"email": email, "disabled": {"$ne": True}},
-        {"_id": 0, "password_hash": 0},
-    )
+    try:
+        return _users().find_one(
+            {"email": email, "disabled": {"$ne": True}},
+            {"_id": 0, "password_hash": 0},
+        )
+    except (ConnectionFailure, ExecutionTimeout):
+        raise _account_store_unavailable() from None
 
 
 def require_authenticated_identity(user=Depends(get_current_user)) -> dict[str, str]:
@@ -313,7 +326,10 @@ async def _onboard_guarded_principal(principal: dict) -> None:
 
 @router.post("/register", response_model=TokenOut)
 async def register(body: RegisterIn):
-    principal = await asyncio.to_thread(_register_account, body)
+    try:
+        principal = await asyncio.to_thread(_register_account, body)
+    except (ConnectionFailure, ExecutionTimeout):
+        raise _account_store_unavailable() from None
     await _onboard_guarded_principal(principal)
     return {"access_token": create_access_token(sub=principal["email"], role=principal["role"]), "role": principal["role"]}
 
@@ -333,7 +349,10 @@ def _authenticate_account(body: LoginIn):
 
 @router.post("/login", response_model=TokenOut)
 async def login(body: LoginIn):
-    principal = await asyncio.to_thread(_authenticate_account, body)
+    try:
+        principal = await asyncio.to_thread(_authenticate_account, body)
+    except (ConnectionFailure, ExecutionTimeout):
+        raise _account_store_unavailable() from None
     await _onboard_guarded_principal(principal)
     return {"access_token": create_access_token(sub=principal["email"], role=principal["role"]), "role": principal["role"]}
 
