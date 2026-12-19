@@ -60,6 +60,7 @@ services:
       - SKL_ENGINE_PRESSURE_STATE_PATH=/app/data/engine_pressure.sqlite
       - SKL_GOVERNANCE_LIFECYCLE_PATH=/app/data/governance_lifecycle.sqlite
       - SKL_ORGANISM_STATE_ROOT=/app/data
+      - APP_SERVICES_DATA_DIR=/app/data/app_services
       # Engine-owned forge seals and sealed-vault material persist across
       # container replacement; values come from local setup, never the image.
       - GF_SEAL_SECRET=${GF_SEAL_SECRET:?GF_SEAL_SECRET must be initialized by Skeleton setup}
@@ -149,6 +150,15 @@ services:
       - GALAXY_BUILDS_VAULT_DIR=/app/data/builds_vault
       - CURIOSITY_DATA_ROOT=/app/data/curiosity
       - SKL_ORGANISM_STATE_ROOT=/app/data
+      - PRODUCT_CONTROL_ROOT=/app/data/product-control
+      - SKELETON_BACKEND_CORE_DB=/app/data/backend_core_v1.sqlite3
+      # The webhook owner rejects missing or invalid keys. Global migration
+      # also needs an explicitly named administrator and tenant.
+      - SKELETON_BACKEND_CORE_KEKS=${SKELETON_BACKEND_CORE_KEKS:-}
+      - SKELETON_BACKEND_CORE_ACTIVE_KEK=${SKELETON_BACKEND_CORE_ACTIVE_KEK:-}
+      - SKELETON_BACKEND_CORE_CURSOR_KEY=${SKELETON_BACKEND_CORE_CURSOR_KEY:-}
+      - SKELETON_BACKEND_CORE_OPERATOR=${SKELETON_BACKEND_CORE_OPERATOR:-}
+      - SKELETON_BACKEND_CORE_OPERATOR_TENANT=${SKELETON_BACKEND_CORE_OPERATOR_TENANT:-}
       - CURIOSITY_IDLE_ENABLED=${CURIOSITY_IDLE_ENABLED:-false}
       - GF_SEAL_SECRET=${GF_SEAL_SECRET:?GF_SEAL_SECRET must be initialized by Skeleton setup}
       - GF_KEYHOLDER_SEED=${GF_KEYHOLDER_SEED:?GF_KEYHOLDER_SEED must be initialized by Skeleton setup}
@@ -168,6 +178,7 @@ services:
       - JEEVES_PRIMARY_MODEL_ID=${JEEVES_PRIMARY_MODEL_ID:-jeeves}
       - SKL_DRAGON_PRACTICE_DB_PATH=/app/data/dragon_practice.sqlite
       - SKL_DRAGON_KNOWLEDGE_DB_PATH=/app/data/dragon_knowledge.sqlite
+      - SKL_DRAGON_GAME_CORPUS_DB_PATH=/app/data/dragon_game_corpus.sqlite
       - SKL_DRAGON_RUNTIME_BOOTSTRAP=${SKL_DRAGON_RUNTIME_BOOTSTRAP:-1}
     volumes:
       - backend_data:/app/data

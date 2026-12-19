@@ -233,6 +233,14 @@ def test_fresh_role_tree_uses_dns_independent_fingerprints_and_canonical_parsers
     assert engine["environment"]["GF_SEAL_SECRET"] == backend["environment"]["GF_SEAL_SECRET"] == identity["seal_secret"]
     assert "SKELETON_MASTER_SECRET" not in engine["environment"]
     assert "GF_KEYHOLDER_SEED" not in engine["environment"]
+    from backend.core.core_v1.keys import ACTIVE_ENV, KEYS_ENV, EnvKeyProvider
+    private = backend["environment"]
+    assert EnvKeyProvider(private).active_key_id() == private[ACTIVE_ENV]
+    assert "SKELETON_BACKEND_CORE_OPERATOR" not in private
+    assert "SKELETON_BACKEND_CORE_OPERATOR_TENANT" not in private
+    public = json.dumps([engine, reviewer, receipt])
+    for name in (KEYS_ENV, ACTIVE_ENV, "SKELETON_BACKEND_CORE_CURSOR_KEY"):
+        assert name not in public and private[name] not in public
     assert identity["seal_secret"] not in json.dumps(reviewer)
     assert identity["seal_secret"] not in json.dumps(receipt)
     assert "GAMEFORGE_JWT_SECRET" not in engine["environment"]

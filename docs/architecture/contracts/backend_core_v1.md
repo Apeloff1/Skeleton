@@ -12,21 +12,28 @@ SQLite (`sqlite_store.py`, on `skeleton.persistence.app_foundation.db.Database`,
 public-HTTPS policy from `skeleton.security.outbound_url`, no redirects).
 Nothing under `skeleton/persistence` was modified (that tree is AIFT-mirrored and SHA-pinned).
 
-## Mounting (Middleware-owned)
-The router is **not** registered in `core.routes_registry.KNOWN_ROUTES`. To enable:
-```python
-from routes import core_v1_webhooks
-core_v1_webhooks.install_error_handler(app)
-app.include_router(core_v1_webhooks.router)
-from routes import core_v1_delivery_ops          # 1.1: delivery log, DLQ, retry policy, secrets admin
-app.include_router(core_v1_delivery_ops.router)
-```
-Env: `SKELETON_BACKEND_CORE_DB` (default `data/backend_core_v1.sqlite3`),
-`SKELETON_BACKEND_CORE_CURSOR_KEY` (set in multi-process deployments so cursors survive restarts),
-`SKELETON_BACKEND_CORE_KEKS` / `SKELETON_BACKEND_CORE_ACTIVE_KEK` / `SKELETON_BACKEND_CORE_REQUIRE_KEK`
-(secrets at rest, below).
-Dispatch: call `get_runtime().webhooks.dispatch_due(limit)` periodically (e.g. every 5 s) from a
-worker. Leases (60 s) make concurrent/crashed workers safe; a stale completion is discarded.
+## Application wiring
+
+The application registry mounts both routers and installs their shared error
+handler. The backend uses `SKELETON_BACKEND_CORE_DB`, which Compose places
+on the backend data volume at `/app/data/backend_core_v1.sqlite3`.
+
+Fresh installs generate independent webhook encryption and cursor keys in the
+private setup file. Guarded provisioning stores these only in the backend role
+manifest. Preserve the keyring and `SKELETON_BACKEND_CORE_CURSOR_KEY` across
+restarts and upgrades. A lost keyring must be restored from the matching backup.
+General setup rotation preserves the webhook encryption keys.
+
+Global migration and status require an authenticated owner or administrator
+matching both `SKELETON_BACKEND_CORE_OPERATOR` (email or actor ID from the
+authenticated scope) and `SKELETON_BACKEND_CORE_OPERATOR_TENANT`. Configure
+these only on the backend. The seeded owner receives no automatic migration
+rights. Omit both to disable installation-wide administration.
+
+The local-only profile queues deliveries without initiating public network calls.
+The dispatch adapter `get_runtime().webhooks.dispatch_due(limit)` uses 60-second
+leases and discards stale completions. A separate deployment with authorized
+egress must schedule dispatch for external delivery.
 
 ## Auth
 `routes.gameforge_auth.get_current_user`. Unauthenticated, anonymous and `dev_mode` users get 401
@@ -79,13 +86,13 @@ Codes are listed in `errors.CODES` (stable; additions are minor-version changes)
 | GET | `/webhooks/{id}/attempts` | any | same, one subscription |
 | GET | `/dlq` | any | dead deliveries ordered by time of death (`updated_at`); `?webhook_id&since&until` |
 | POST | `/dlq/redrive` | owner/admin/editor | `{delivery_ids:[≤100]}` **or** `{webhook_id?, since?, until?, limit≤100}`; 202 `{requested, redriven[{delivery_id, replay_id}], skipped[{delivery_id, reason}]}` |
-| POST | `/dlq/purge` | owner/admin | `{older_than_seconds: 3600..31536000, webhook_id?, limit≤1000}`; hard-deletes dead deliveries + attempts; `has_more` when the limit was hit |
+| POST | `/dlq/purge` | installation operator | `{older_than_seconds: 3600..31536000, webhook_id?, limit≤1000}`; hard-deletes dead deliveries + attempts; `has_more` when the limit was hit |
 | GET | `/webhooks/{id}/retry-policy` | any | effective policy + `override` flag |
 | PUT | `/webhooks/{id}/retry-policy` | owner/admin/editor | `{base_seconds 1..3600, factor 1..10, cap_seconds 1..604800 (≥ base), max_age_seconds 60..2592000|null}`; unset fields inherit the service default |
 | DELETE | `/webhooks/{id}/retry-policy` | owner/admin/editor | 204; 404 if no override |
-| GET | `/admin/secrets/status` | owner/admin | `{active_key_id, plaintext_rows, stale_key_rows, rows_by_key, encrypt_job, rewrap_job}` |
-| POST | `/admin/secrets/encrypt` | owner/admin | body optional `{batch_size≤1000, max_batches≤100, force}`; resumable job report |
-| POST | `/admin/secrets/rewrap` | owner/admin | same; rewraps every envelope onto the active key |
+| GET | `/admin/secrets/status` | installation operator | `{active_key_id, plaintext_rows, stale_key_rows, rows_by_key, encrypt_job, rewrap_job}` |
+| POST | `/admin/secrets/encrypt` | installation operator | body optional `{batch_size≤1000, max_batches≤100, force}`; resumable job report |
+| POST | `/admin/secrets/rewrap` | installation operator | same; rewraps every envelope onto the active key |
 
 - Times: ISO-8601 with zone (`Z`/offset) or unix seconds; windows are half-open `[since, until)`.
 - Cursors are additionally bound to a digest of the filter set, so a cursor from one filter is 400
@@ -121,9 +128,8 @@ and the header. Rotation only rewraps the DEK.
   `SKELETON_BACKEND_CORE_KEKS="k2025:<b64 32 bytes>,k2026:<b64>"`,
   `SKELETON_BACKEND_CORE_ACTIVE_KEK=k2026` (required with >1 key). A KMS provider only has to
   implement the same three methods.
-- **No keyring:** secrets stay plaintext (warning logged) unless `SKELETON_BACKEND_CORE_REQUIRE_KEK=1`,
-  which makes `build_runtime` fail. Production should set it. A plaintext runtime refuses to sign
-  with an encrypted row rather than send ciphertext as a key.
+- Without a valid keyring, production webhook access fails closed with HTTP 503.
+  Explicit plaintext composition is limited to isolated migration and development tests.
 - **Migration:** schema migration 4 adds `key_id` ('' = plaintext) to `core_v1_webhook_secrets`,
   plus `core_v1_job_checkpoints` and `core_v1_retry_policies`. Data migration is an online job
   (`secret_migration.SecretMigrator`, or `POST /admin/secrets/encrypt`): batched by `secret_id`,

@@ -105,6 +105,7 @@ services:
       # this existing durable lifecycle database, never in the read-only CWD.
       SKL_GOVERNANCE_LIFECYCLE_PATH: /app/data/governance_lifecycle.sqlite
       SKL_ORGANISM_STATE_ROOT: /app/data
+      APP_SERVICES_DATA_DIR: /app/data/app_services
     mem_limit: 4g
     cpus: 2
     ports:
@@ -146,8 +147,11 @@ services:
       # The flat application source image stays read-only, including /app/.runtime.
       CURIOSITY_DATA_ROOT: /app/data/curiosity
       SKL_ORGANISM_STATE_ROOT: /app/data
+      PRODUCT_CONTROL_ROOT: /app/data/product-control
+      SKELETON_BACKEND_CORE_DB: /app/data/backend_core_v1.sqlite3
       SKL_DRAGON_PRACTICE_DB_PATH: /app/data/dragon_practice.sqlite
       SKL_DRAGON_KNOWLEDGE_DB_PATH: /app/data/dragon_knowledge.sqlite
+      SKL_DRAGON_GAME_CORPUS_DB_PATH: /app/data/dragon_game_corpus.sqlite
     mem_limit: 2g
     cpus: 2
     ports:

@@ -120,6 +120,7 @@ def provision_roles(input_data=None):
     from cryptography.hazmat.primitives.asymmetric import ec, ed25519
     from skeleton.context.instruction_policy import InstructionPolicy, CHAT_EVIDENCE_POLICY
     from skeleton.ai.runtime.inference.reviewer_service import LocalReviewPolicy
+    from skeleton.app.setup_runtime import fresh_webhook_custody
     operator = Path("/run/operator")
     binding = closed_json((operator / "binding.json").read_bytes())
     identity = closed_json((operator / "identity.json").read_bytes())
@@ -223,6 +224,9 @@ def provision_roles(input_data=None):
         "SKELETON_INTERNAL_URL": "http://skeleton:8001", "CORS_ORIGINS": "http://127.0.0.1:3000,http://localhost:3000",
         "SKIP_HEAVY_SEED": "1", "SKL_JEEVES_CANONICAL_CONVERSATIONS": "1", "SKELETON_ENGINE_EXECUTION_TIMEOUT_S": "120",
         "SKELETON_ENGINE_REQUEST_TIMEOUT_S": "30", "SKL_CHROMA_HOST": "chroma", "SKL_CHROMA_PORT": "8000"}
+    # provision_roles admits fresh role volumes only. The backend manifest
+    # holds the persistent keys. No bootstrap account inherits rewrap rights.
+    backend_environment.update(fresh_webhook_custody())
     backend_environment.update(seed_environment)
     backend = {"schema": "skeleton.guarded-backend-role.v2", "profile": "full-guarded-local", "expected_uid": 21029,
         "host": "0.0.0.0", "port": 8001, "environment": backend_environment, "source_binding": binding,

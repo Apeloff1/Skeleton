@@ -54,6 +54,20 @@ _ENVIRONMENT_KEYS=frozenset({
 })
 
 
+_WEBHOOK_ENVIRONMENT = frozenset({
+    "SKELETON_BACKEND_CORE_KEKS", "SKELETON_BACKEND_CORE_ACTIVE_KEK",
+    "SKELETON_BACKEND_CORE_CURSOR_KEY", "SKELETON_BACKEND_CORE_OPERATOR",
+    "SKELETON_BACKEND_CORE_OPERATOR_TENANT",
+})
+
+
+def _clear_webhook_environment():
+    # Caller-provided environment cannot grant global privileges or provide a
+    # replacement for a missing private role file. Preserve Compose DB paths.
+    for key in _WEBHOOK_ENVIRONMENT:
+        os.environ.pop(key, None)
+
+
 def _json(raw: bytes, *, maximum=131072):
     if not 0<len(raw)<=maximum:raise GuardedStackError("role JSON exceeds bound")
     def unique(pairs):
@@ -99,8 +113,9 @@ def _sha(value):
     return type(value) is str and len(value)==64 and all(c in "0123456789abcdef" for c in value)
 
 
-def _environment(value):
-    if (type(value) is not dict or set(value)-_ENVIRONMENT_KEYS
+def _environment(value, *, backend=False):
+    allowed = _ENVIRONMENT_KEYS | _WEBHOOK_ENVIRONMENT if backend else _ENVIRONMENT_KEYS
+    if (type(value) is not dict or set(value)-allowed
             or any(type(item) is not str or len(item)>16384 or "\x00" in item for item in value.values())):
         raise GuardedStackError("closed role environment required")
     for key,expected in {"JEEVES_LOCAL_ONLY":"1","JEEVES_PRIMARY_MODEL_ID":"jeeves",
@@ -205,7 +220,18 @@ def _validate_backend(config):
             or config["schema"] != "skeleton.guarded-backend-role.v2"):
         raise GuardedStackError("closed backend role fields required")
     _listener_and_identity(config, "backend")
-    _environment(config["environment"])
+    environment = config["environment"]
+    _environment(environment, backend=True)
+    if _WEBHOOK_ENVIRONMENT.intersection(environment):
+        if not environment.get("SKELETON_BACKEND_CORE_KEKS", "").strip():
+            raise GuardedStackError("private webhook keyring required")
+        pair = ("SKELETON_BACKEND_CORE_OPERATOR", "SKELETON_BACKEND_CORE_OPERATOR_TENANT")
+        if any(k in environment for k in pair) and not all(
+                environment.get(k) and environment[k] == environment[k].strip() for k in pair):
+            raise GuardedStackError("explicit webhook operator and tenant required")
+        cursor = environment.get("SKELETON_BACKEND_CORE_CURSOR_KEY")
+        if cursor is not None and len(cursor.strip()) < 32:
+            raise GuardedStackError("private webhook cursor key required")
     _binding_and_mongo(config)
     if config["environment"].get("GAMEFORGE_AUTH_ENFORCE") != "1":
         raise GuardedStackError("guarded backend requires enforced application authentication")
@@ -500,6 +526,7 @@ def _apply_engine_environment(config):
         raise GuardedStackError("existing private durable engine state directory required")
     # This known CLI owns its new role process. Never alter another process or
     # accept arbitrary import hooks, executable paths or loader environment.
+    _clear_webhook_environment()
     os.environ.update(values["environment"])
     for name in ["AI_SECONDARY_API_KEY","AI_SECONDARY_BASE_URL","AI_SECONDARY_MODEL","AI_VERIFICATION_MODEL",
                  "AI_LOCAL_MODEL_PATH","AI_LOCAL_DEPLOYMENT_PATH","AI_LOCAL_MODEL_CATALOG_PATH"]:
@@ -514,6 +541,7 @@ def _apply_engine_environment(config):
 def _apply_backend_environment(config):
     values = config.to_dict()
     binding = _binding_and_mongo(values)
+    _clear_webhook_environment()
     os.environ.update(values["environment"])
     os.environ["MONGO_URL"] = values["mongo_uri"]
     os.environ["DB_NAME"] = binding.conversation_database
@@ -534,14 +562,22 @@ def _run_backend_role(config):
     if backend is None:
         raise GuardedStackError("canonical backend application is not installed")
     _apply_backend_environment(config)
+    values = config.to_dict()
     sys.path.insert(0, str(backend))
+    # Validate optional private custody before opening any application state,
+    # using the same backend parser that wraps and unwraps webhook secrets.
+    if "SKELETON_BACKEND_CORE_KEKS" in values["environment"]:
+        from core.core_v1.keys import EnvKeyProvider, KeyProviderError
+        try:
+            EnvKeyProvider(values["environment"])
+        except KeyProviderError:
+            raise GuardedStackError("invalid private webhook keyring") from None
     module = importlib.import_module("server")
     if Path(module.__file__).resolve() != backend / "server.py":
         raise GuardedStackError("canonical backend module identity mismatch")
     application = config.application_config()
     app = module.create_app(trusted_bootstrap=application.bootstrap())
     import uvicorn
-    values = config.to_dict()
     uvicorn.run(app, host=values["host"], port=values["port"], log_level="warning")
 
 
@@ -640,6 +676,7 @@ def main(argv=None):
     parser.add_argument("--supervise", action="store_true",
                         help="restart this exact known role after a completed bounded-session renewal")
     args=parser.parse_args(argv)
+    _clear_webhook_environment()
     if args.supervise:
         return supervise_role(args.role, args.manifest)
     if args.role=="reviewer":

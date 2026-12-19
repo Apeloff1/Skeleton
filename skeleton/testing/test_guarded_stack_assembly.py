@@ -268,6 +268,51 @@ def test_backend_environment_selects_declared_source_before_import(tmp_path, mon
     assert {name: os.environ[name] for name in filesystem} == filesystem
 
 
+def test_private_webhook_configuration_is_role_bound_and_operator_is_explicit(tmp_path, monkeypatch):
+    from skeleton.app.setup_runtime import fresh_webhook_custody
+
+    tmp_path.chmod(0o700)
+    fields = fresh_webhook_custody()
+    operator = {"SKELETON_BACKEND_CORE_OPERATOR": "operator", "SKELETON_BACKEND_CORE_OPERATOR_TENANT": "tenant"}
+    inherited = fields | operator
+    monkeypatch.setattr(os, "environ", dict(os.environ, **inherited))
+    engine = engine_role(tmp_path)
+    for key, value in inherited.items():
+        engine["environment"][key] = value
+        with pytest.raises(GuardedStackError, match="closed role environment"):
+            GuardedEngineConfig.from_dict(engine)
+        del engine["environment"][key]
+    _apply_engine_environment(GuardedEngineConfig.from_dict(engine))
+    assert not set(inherited).intersection(os.environ)
+    os.environ.update(inherited)
+    role = backend_role(tmp_path)
+    _apply_backend_environment(GuardedBackendRoleConfig.from_dict(role))
+    assert not set(inherited).intersection(os.environ)
+    role["environment"].update(fields)
+    _apply_backend_environment(GuardedBackendRoleConfig.from_dict(role))
+    assert all(os.environ[k] == v for k, v in fields.items())
+    assert not set(operator).intersection(os.environ)
+    role["environment"]["SKELETON_BACKEND_CORE_OPERATOR"] = "operator"
+    with pytest.raises(GuardedStackError, match="operator and tenant"):
+        GuardedBackendRoleConfig.from_dict(role)
+    role["environment"].update(operator)
+    _apply_backend_environment(GuardedBackendRoleConfig.from_dict(role))
+    assert all(os.environ[k] == v for k, v in inherited.items())
+
+
+def test_backend_denies_malformed_private_keyring_before_server_import(tmp_path, monkeypatch):
+    import sys
+    from skeleton.app.guarded_stack import _run_backend_role
+
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    value = backend_role(tmp_path)
+    value["environment"]["SKELETON_BACKEND_CORE_KEKS"] = "broken-custody"
+    with pytest.raises(GuardedStackError, match="invalid private webhook keyring") as caught:
+        _run_backend_role(GuardedBackendRoleConfig.from_dict(value))
+    assert "broken-custody" not in str(caught.value)
+
+
 def test_backend_cli_delegates_only_parsed_known_role(tmp_path, monkeypatch):
     import skeleton.app.guarded_stack as module
     tmp_path.chmod(0o700)

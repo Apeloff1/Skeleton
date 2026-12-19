@@ -404,6 +404,66 @@ def test_first_install_bootstraps_stable_forge_and_signing_secrets(tmp_path):
         assert key in repeat.preserved_keys
 
 
+def test_first_install_webhook_ciphertext_survives_restart_and_generic_rotation(tmp_path, monkeypatch):
+    from backend.core.core_v1.envelope import open_, seal, secret_aad
+    from backend.core.core_v1.keys import ACTIVE_ENV, KEYS_ENV, EnvKeyProvider
+
+    cursor = "SKELETON_BACKEND_CORE_CURSOR_KEY"
+    for key in (KEYS_ENV, ACTIVE_ENV, cursor):
+        monkeypatch.delenv(key, raising=False)
+    first = ensure_runtime_environment(tmp_path)
+    before = _read_values(tmp_path / ".env")
+    provider = EnvKeyProvider(before)
+    assert provider.active_key_id() == before[ACTIVE_ENV]
+    assert "SKELETON_BACKEND_CORE_OPERATOR" not in before
+    assert "SKELETON_BACKEND_CORE_OPERATOR_TENANT" not in before
+    aad = secret_aad("tenant", "id")
+    sealed = seal(provider, b"webhook signing secret", aad)
+    assert not ensure_runtime_environment(tmp_path).changed
+    repeat = ensure_runtime_environment(tmp_path, rotate_secrets=True)
+    after = _read_values(tmp_path / ".env")
+    assert open_(EnvKeyProvider(after), sealed, aad) == b"webhook signing secret"
+    for key in (KEYS_ENV, ACTIVE_ENV, cursor):
+        assert key in first.configured_keys and key in repeat.preserved_keys
+        assert before[key] == after[key]
+        assert before[key] not in repr((first.to_dict(), repeat.to_dict()))
+
+
+def test_webhook_custody_upgrade_preserves_explicit_rollover_and_missing_keys(tmp_path, monkeypatch):
+    from backend.core.core_v1.keys import ACTIVE_ENV, KEYS_ENV, encode_key
+
+    monkeypatch.delenv(KEYS_ENV, raising=False)
+    path = tmp_path / ".env"
+    path.write_text(f"{ACTIVE_ENV}=next\n", encoding="utf-8")
+    receipt = ensure_runtime_environment(tmp_path, rotate_secrets=True)
+    assert KEYS_ENV not in _read_values(path)
+    assert any(KEYS_ENV in warning for warning in receipt.warnings)
+    keyring = f"old:{encode_key(bytes(range(32)))},next:{encode_key(bytes(reversed(range(32))))}"
+    path.write_text(path.read_text() + f"{KEYS_ENV}={keyring}\n")
+    ensure_runtime_environment(tmp_path, rotate_secrets=True)
+    values = _read_values(path)
+    assert values[KEYS_ENV] == keyring
+    assert values[ACTIVE_ENV] == "next"
+
+
+def test_setup_never_imports_webhook_privileges_or_shared_keys_from_template(tmp_path):
+    (tmp_path / ".env.example").write_text("SKELETON_BACKEND_CORE_OPERATOR=someone\n")
+    with pytest.raises(ValueError, match="private webhook settings"):
+        ensure_runtime_environment(tmp_path)
+    assert not (tmp_path / ".env").exists()
+
+
+def test_compose_forwards_optional_webhook_custody_only_to_backend():
+    root = Path(__file__).resolve().parents[2]
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    before, rest = compose.split("\n  backend:\n")
+    backend, after = rest.split("\n  frontend:\n")
+    for name in ("KEKS", "ACTIVE_KEK", "CURSOR_KEY", "OPERATOR", "OPERATOR_TENANT"):
+        key = "SKELETON_BACKEND_CORE_" + name
+        assert key + "=${" + key + ":-}" in backend
+        assert key not in before and key not in after
+
+
 def test_invalid_existing_signing_seed_is_flagged_without_destruction(tmp_path):
     (tmp_path / ".env").write_text(
         ENV_TEMPLATE + "GF_KEYHOLDER_SEED=operator-invalid-seed\n",

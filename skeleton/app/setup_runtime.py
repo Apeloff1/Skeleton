@@ -55,6 +55,18 @@ def _parse_env(text: str) -> dict[str, str]:
     return values
 
 
+def fresh_webhook_custody() -> dict[str, str]:
+    """For new private installations only. The backend owns parsing and rewrap."""
+    # EnvKeyProvider accepts unpadded URL-safe base64. An independent random
+    # identifier prevents unrelated installs from reporting the same active key.
+    kid = "local-" + secrets.token_hex(8)
+    return {
+        "SKELETON_BACKEND_CORE_KEKS": kid + ":" + secrets.token_urlsafe(32),
+        "SKELETON_BACKEND_CORE_ACTIVE_KEK": kid,
+        "SKELETON_BACKEND_CORE_CURSOR_KEY": secrets.token_hex(32),
+    }
+
+
 def _is_placeholder(value: str) -> bool:
     stripped = value.strip()
     if not stripped:
@@ -566,6 +578,29 @@ def _ensure_runtime_environment_locked(
             configured.append(key)
         else:
             preserved.append(key)
+
+    # A missing key on upgrade may represent lost custody. Never silently
+    # replace it, populate a partial rotation, or copy private keys from the
+    # ambient process. A seeded administrator gets no installation privileges.
+    keyring = "SKELETON_BACKEND_CORE_KEKS"
+    active = "SKELETON_BACKEND_CORE_ACTIVE_KEK"
+    cursor = "SKELETON_BACKEND_CORE_CURSOR_KEY"
+    if created and any(values.get(k) for k in (
+        keyring, active, cursor, "SKELETON_BACKEND_CORE_OPERATOR", "SKELETON_BACKEND_CORE_OPERATOR_TENANT",
+    )):
+        raise ValueError("private webhook settings must not be supplied by .env.example")
+    if created and not any(os.environ.get(k) for k in (keyring, active)):
+        for key, value in fresh_webhook_custody().items():
+            if key == cursor and (values.get(key) or os.environ.get(key)):
+                continue
+            text = _replace_env_value(text, key, value)
+            values[key] = value
+            configured.append(key)
+    for key in (keyring, active, cursor):
+        if values.get(key) and key not in configured:
+            preserved.append(key)
+    if not (values.get(keyring) or os.environ.get(keyring)):
+        warnings.append("Webhook operations require SKELETON_BACKEND_CORE_KEKS. Restore the original keyring before use.")
 
     signing_seed = values["GF_KEYHOLDER_SEED"]
     if len(signing_seed) != 64 or any(c not in "0123456789abcdefABCDEF" for c in signing_seed):
