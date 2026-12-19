@@ -70,12 +70,21 @@ def _venv_python(venv: Path) -> Path:
 def _verify_catalog_payload(root: Path, wheel: Path) -> int:
     """Fail if installable data differs from the files opened by the catalog readers."""
     catalogs = "skeleton/ai/game_builder/catalogs"
+    policies = "skeleton/ai/runtime/operational_ai"
     patterns = (
         "skeleton/*/*/caps/INDEX.csv",
         f"{catalogs}/studio_ecosystem/v1/index.json",
         f"{catalogs}/studio_ecosystem/v1/*/*.json",
         f"{catalogs}/dragon_sources_20261010/manifest.json",
         f"{catalogs}/dragon_sources_20261010/sources-*.jsonl",
+        f"{policies}/offline_cognition/families/*/profile.json",
+        f"{policies}/offline_cognition/families/*/cases/*.json",
+        f"{policies}/reliability_fabric/schemas/*.json",
+        f"{policies}/reliability_fabric/guides/*.md",
+        f"{policies}/reliability_fabric/cases/*/*.json",
+        f"{policies}/trust_gates/schemas/*.json",
+        f"{policies}/trust_gates/fixtures/*/*.json",
+        f"{policies}/laptop_runtime/qualification/scenarios/*/*.json",
     )
     checked = 0
     try:

@@ -31,6 +31,11 @@ include = ["skeleton*"]
 "skeleton.native" = ["asm/*.S", "asm/*.md", "asm/*.h"]
 "skeleton.app" = ["manifest.json", "local_studio_assets/*"]
 "skeleton.game.gameplay" = ["fixtures/*.json"]
+# Offline policy readers and their bundled regression cases. No operator state or weights.
+"skeleton.ai.runtime.operational_ai.offline_cognition" = ["families/*/profile.json", "families/*/cases/*.json"]
+"skeleton.ai.runtime.operational_ai.reliability_fabric" = ["schemas/*.json", "guides/*.md", "cases/*/*.json"]
+"skeleton.ai.runtime.operational_ai.trust_gates" = ["schemas/*.json", "fixtures/*/*.json"]
+"skeleton.ai.runtime.operational_ai.laptop_runtime.qualification" = ["scenarios/*/*.json"]
 # Recovered offline model corpora: explicit wheel data, never model weights.
 "skeleton.ai.runtime.operational_ai.durable_jobs" = ["README.md","scenarios/*/*.json"]
 "skeleton.ai.runtime.operational_ai.guarded_request" = ["README.md","scenarios/*/*.json"]
