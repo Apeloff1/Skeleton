@@ -1523,7 +1523,7 @@
       "source": "skeleton/forge",
       "destination": "skeleton/ai/forge",
       "kind": "tree",
-      "source_git_object_sha": "b6570146b18d1feb5acb4abc846777459432ab0c",
+      "source_git_object_sha": "01ad2820673972f46111338802e11d6f3728f1d4",
       "role": "bounded candidate generation and champion/challenger forge plane",
       "work_package_refs": [
         "WP-W27"

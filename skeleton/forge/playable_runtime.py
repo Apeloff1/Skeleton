@@ -7,12 +7,16 @@ here, never supplied by a model or downloaded with the generated project.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+from io import BytesIO
+import wave
 import json
 import math
 import re
 from typing import Any, Mapping
 
+from skeleton.audio.original_synthesis import SoundPatch, synthesize
 from skeleton.forge.game_design_spec import gameplay_for_spec
 
 RUNTIME_PATH = "scripts/runtime/playable_game.gd"
@@ -164,6 +168,53 @@ const PROFILE_COUNTERS: Array = ["runs", "wins", "losses", "best_score", "best_t
 var design_sha256: String = ""
 var profile: Dictionary = {}
 var save_status: String = "fresh"
+var cue_players: Dictionary = {}
+var sound_level: int = 0
+var cues_started: int = 0
+const LEVEL_NAMES: Array = ["ON", "QUIET", "MUTED"]
+
+func _prepare_sounds() -> void:
+    var file: FileAccess = FileAccess.open("res://data/forge_sounds.json", FileAccess.READ)
+    if file == null or file.get_length() > 32768:
+        return
+    var bank: Variant = JSON.parse_string(file.get_as_text())
+    if not bank is Dictionary or bank.get("schema") != 1 or not bank.get("cues") is Dictionary:
+        return
+    for cue: String in ["jump", "hit", "attack", "reward", "won", "lost"]:
+        var entry: Variant = bank["cues"].get(cue)
+        if not entry is Dictionary or not entry.get("pcm") is String:
+            continue
+        var encoded: String = entry["pcm"]
+        if encoded.is_empty() or encoded.length() > 6832 or encoded.length() % 4 != 0:
+            continue
+        var pcm: PackedByteArray = Marshalls.base64_to_raw(encoded)
+        if pcm.is_empty() or pcm.size() > 5120 or pcm.size() % 2 != 0:
+            continue
+        var clip := AudioStreamWAV.new()
+        clip.format = AudioStreamWAV.FORMAT_16_BITS
+        clip.mix_rate = 8000
+        clip.stereo = false
+        clip.data = pcm
+        var voice := AudioStreamPlayer.new()
+        voice.stream = clip
+        add_child(voice)
+        cue_players[cue] = voice
+
+func _cue(cue: String, pitch: float = 1.0) -> void:
+    if sound_level == 2 or not cue_players.has(cue):
+        return
+    var voice: AudioStreamPlayer = cue_players[cue]
+    voice.pitch_scale = pitch
+    voice.play()
+    cues_started += 1
+
+func _cycle_sound() -> void:
+    sound_level = (sound_level + 1) % 3
+    for voice: AudioStreamPlayer in cue_players.values():
+        if sound_level == 2:
+            voice.stop()
+        voice.volume_db = -14.0 if sound_level == 1 else 0.0
+    _say("Sound: " + str(LEVEL_NAMES[sound_level]))
 
 func _ready() -> void:
     spec = _read_json("res://data/design_spec.json")
@@ -181,6 +232,7 @@ func _ready() -> void:
     enemy_scale = 0.78 if difficulty == "easy" else 1.2 if difficulty == "hard" else 1.0
     damage_scale = 0.65 if difficulty == "easy" else 1.35 if difficulty == "hard" else 1.0
     _bind_inputs()
+    _prepare_sounds()
     design_sha256 = FileAccess.get_sha256("res://data/design_spec.json")
     profile = _blank_profile()
     var loaded: Dictionary = _load_profile()
@@ -201,7 +253,7 @@ func _bind_inputs() -> void:
         "forge_up": [KEY_W, KEY_UP], "forge_down": [KEY_S, KEY_DOWN],
         "forge_jump": [KEY_SPACE, KEY_W, KEY_UP], "forge_fire": [KEY_SPACE, KEY_F],
         "forge_dash": [KEY_SHIFT], "forge_pause": [KEY_ESCAPE, KEY_P, KEY_H],
-        "forge_effects": [KEY_M],
+        "forge_effects": [KEY_M], "forge_sound": [KEY_N],
         "forge_restart": [KEY_R], "forge_interact": [KEY_E, KEY_ENTER],
         "forge_save_records": [KEY_F6], "forge_load_records": [KEY_F9]
     }
@@ -274,6 +326,8 @@ func _say(text: String, seconds: float = 2.0) -> void:
     notice_time = seconds
 
 func _physics_process(delta: float) -> void:
+    if Input.is_action_just_pressed("forge_sound"):
+        _cycle_sound()
     if Input.is_action_just_pressed("forge_effects"):
         reduced_effects = not reduced_effects
         _say("Reduced effects enabled." if reduced_effects else "Full effects enabled.")
@@ -443,6 +497,7 @@ func _arena_tick(delta: float, direction: Vector2) -> void:
                 relic_taken = true
                 relic_available = false
                 relics += 1
+                _cue("reward")
                 salvage += 15
                 _burst(relic_position, _ink(4), 18)
                 _say("Relic secured. Take the eastern gate.", 3.0)
@@ -532,6 +587,7 @@ func _activate_pad() -> void:
         pads[nearest]["lit"] = true
         pads[nearest]["flash"] = 0.3
         puzzle_progress += 1
+        _cue("reward", 1.0 + 0.08 * float(puzzle_progress % 5))
         score += 50
         _burst(Vector2(pads[nearest]["pos"]), _ink(3), 8)
         if puzzle_progress >= puzzle_order.size():
@@ -540,6 +596,7 @@ func _activate_pad() -> void:
             _say("Sequence complete. The gate is open.", 3.0)
         return
     mistakes += 1
+    _cue("hit")
     puzzle_progress = 0
     for pad: Dictionary in pads:
         pad["lit"] = false
@@ -551,6 +608,7 @@ func _activate_pad() -> void:
 
 func _attack() -> void:
     shots_fired += 1
+    _cue("attack")
     shot_timer = 0.14 if genre == "top_down_shooter" else 0.3
     if genre == "top_down_shooter":
         bullets.append({"pos": player + aim * 20.0, "vel": aim * 690.0, "life": 1.45, "friendly": true})
@@ -600,6 +658,7 @@ func _pickup_tick() -> void:
                 score += 25
             _burst(item["pos"], _ink(3), 6)
             pickups.remove_at(index)
+            _cue("reward")
 
 func _build_platforms() -> void:
     platforms = [Rect2(0, 592, 440, 100), Rect2(520, 592, 420, 100),
@@ -641,6 +700,7 @@ func _platform_tick(delta: float, horizontal: float) -> void:
         coyote = 0.0
         jump_buffer = 0.0
         jumps += 1
+        _cue("jump")
         _burst(player + Vector2(0, 15), _ink(2), 6)
     if Input.is_action_just_released("forge_jump") and not Input.is_action_pressed("forge_jump") and velocity.y < -180.0:
         velocity.y *= 0.58
@@ -677,6 +737,7 @@ func _platform_tick(delta: float, horizontal: float) -> void:
         if not bool(gem["taken"]) and Vector2(gem["pos"]).distance_to(player) < 36.0:
             gem["taken"] = true
             collected += 1
+            _cue("reward", 1.0 + 0.06 * float(collected % 5))
             score += 100
             _burst(gem["pos"], _ink(3), 9)
     for index: int in range(checkpoints.size()):
@@ -706,6 +767,7 @@ func _hurt(amount: float) -> void:
     if hurt_timer > 0.0 or dash_timer > 0.0 or phase != "playing":
         return
     hp = maxf(0.0, hp - amount)
+    _cue("hit")
     hurt_timer = 0.72
     flash = 0.2
     shake = 4.0
@@ -715,6 +777,7 @@ func _finish(success: bool) -> void:
     if phase != "playing":
         return
     phase = "won" if success else "lost"
+    _cue(phase)
     velocity = Vector2.ZERO
     if success:
         score += int(hp) * 10
@@ -929,6 +992,7 @@ func _draw_overlay() -> void:
         draw_line(Vector2(204, 319), Vector2(916, 319), _ink(2), 1.0)
         _text(Vector2(204, 356), str(guide.get("input", "")), 16, Color("#f1f2ed"), 715.0)
         _text(Vector2(204, 392), "M   ·   Reduced effects    %s" % ("ON" if reduced_effects else "OFF"), 16, _ink(4))
+        _text(Vector2(558, 392), "N   ·   Sound    " + str(LEVEL_NAMES[sound_level]), 16, _ink(4))
         _text(Vector2(204, 428), "F6   ·   Save records       F9   ·   Load records       Position stays unchanged", 16, _ink(3))
         _text(Vector2(204, 465), "Wins   %d      Best score   %d      Records   %s" % [int(profile["wins"]), int(profile["best_score"]), save_status], 16, _ink(3))
         draw_line(Vector2(204, 498), Vector2(916, 498), _ink(2), 1.0)
@@ -1120,6 +1184,23 @@ func _run() -> void:
         _fail("pause input was not handled")
         return
     var paused_time: float = float(game.elapsed)
+    if game.cue_players.size() != 6:
+        _fail("incomplete local sound bank")
+        return
+    await _records_action("forge_sound")
+    if int(game.sound_level) != 1 or game.cue_players["reward"].volume_db >= 0.0:
+        _fail("quiet sound level failed")
+        return
+    await _records_action("forge_sound")
+    var before_mute: int = int(game.cues_started)
+    game._cue("reward")
+    if int(game.sound_level) != 2 or int(game.cues_started) != before_mute:
+        _fail("muted sound started playback")
+        return
+    await _records_action("forge_sound")
+    if int(game.sound_level) != 0:
+        _fail("normal sound level was not restored")
+        return
     for _frame: int in range(6):
         await physics_frame
     if float(game.elapsed) != paused_time:
@@ -1164,6 +1245,11 @@ func _run() -> void:
         return
     var receipt: Dictionary = game.observed_state()
     receipt.erase("player")
+    if int(game.cues_started) < 2:
+        _fail("gameplay did not trigger local sound")
+        return
+    receipt["sound_controls_verified"] = true
+    receipt["cues_started"] = int(game.cues_started)
     receipt["movement_distance"] = snappedf(movement, 0.001)
     receipt["simulated_frames"] = ticks + 1
     if not capture.is_empty() and DisplayServer.get_name() != "headless":
@@ -1440,6 +1526,37 @@ def _project_title(value: object) -> str:
     return " ".join(text.split())[:48].strip() or "Forge Original"
 
 
+def _sound_bank(theme: str) -> str:
+    """Render original effects as portable PCM inside the same sealed text bundle."""
+    tonic = {"moss": 220, "neon": 294, "ember": 196, "frost": 262}[theme]
+    presets = (
+        # name, shape, frequency in Hz, length, peak amplitude (per mille)
+        ("jump", "triangle", tonic * 2, 85, 150),
+        ("hit", "noise", tonic, 90, 135),
+        ("attack", "saw", tonic // 2, 48, 85),
+        ("reward", "triangle", tonic * 3, 115, 185),
+        ("won", "triangle", tonic * 4, 290, 210),
+        ("lost", "triangle", tonic // 2, 320, 175),
+    )
+    cues = {}
+    for index, (name, shape, hz, duration, gain) in enumerate(presets):
+        patch = SoundPatch.from_mapping({
+            "version": 1, "patch_id": "SFX.FORGE." + theme.upper() + "." + name.upper(),
+            "author": "Skeleton Forge", "license": "CC0-1.0", "waveform": shape,
+            "frequency_millihz": hz * 1000, "sample_rate": 8000, "duration_ms": duration,
+            "gain_permille": gain, "attack_ms": 4, "release_ms": duration - 8, "seed": 1009 + index,
+        })
+        rendered = synthesize(patch)
+        with wave.open(BytesIO(rendered.wav_bytes), "rb") as wav:
+            pcm = wav.readframes(wav.getnframes())
+        cues[name] = {"patch": patch.manifest(), "receipt": rendered.receipt(),
+                      "pcm": base64.b64encode(pcm).decode("ascii")}
+    data = json.dumps({"schema": 1, "theme": theme, "cues": cues}, sort_keys=True, separators=(",", ":")) + "\n"
+    if len(data.encode("utf-8")) > 32768:
+        raise ValueError("Forge sound bank exceeds its text budget")
+    return data
+
+
 def runtime_manifest(spec: Mapping[str, Any]) -> dict[str, Any]:
     """Describe generated source and controls without asserting executed acceptance."""
     gameplay = gameplay_for_spec(spec)
@@ -1464,6 +1581,7 @@ def runtime_manifest(spec: Mapping[str, Any]) -> dict[str, Any]:
             **({"aim": "Mouse or movement direction", "dash": "Shift"}
                if spec["genre"] in {"top_down_shooter", "rpg_roguelike"} else {}),
             "pause": "Esc, P or H to open the field guide and pause", "restart": "R",
+            "sound": "N cycles normal, quiet and muted effects for this session",
             "effects": "M toggles reduced flashes and particles for this session",
             "save_records": "F6 saves progression records; it does not checkpoint the live level",
             "load_records": "F9 restores matching progression records; the live run is unchanged",
@@ -1522,6 +1640,7 @@ def attach_playable(files: Mapping[str, str], spec: Mapping[str, Any]) -> dict[s
         '[node name="ForgePlayableGame" type="Node2D"]\n'
         'script = ExtResource("1")\n'
     )
+    out["data/forge_sounds.json"] = _sound_bank(manifest["gameplay"]["theme"])
     out["data/interactive_runtime.json"] = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     guide = manifest["guide"]
     out["PLAY.md"] = (
@@ -1530,6 +1649,7 @@ def attach_playable(files: Mapping[str, str], spec: Mapping[str, Any]) -> dict[s
         f"## {guide['name']}\n\n{guide['goal']} {guide['tip']}\n\n"
         f"- {guide['input']}\n"
         "- Esc, P or H opens the field guide and pauses the game. Press again to resume. R restarts.\n"
+        "- N cycles normal, quiet and muted sound. The six original effects in data/forge_sounds.json include their CC0-1.0 patches and render receipts.\n"
         "- M toggles reduced flashes and particles for the session. Switching away pauses the game.\n"
         "- F6 saves progression records; F9 loads them. Wins, losses and best results are separate for each complete accepted design. Records do not restore your live position, enemies or current level. Completed results also save automatically.\n\n"
         "The CoreLoop startup line proves content-table consistency. It does not prove a human played the game.\n"

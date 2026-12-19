@@ -6,7 +6,10 @@ These cases do not establish framebuffer, device-controller or release quality.
 """
 from __future__ import annotations
 
+import base64
+from io import BytesIO
 import json
+import wave
 import os
 from pathlib import Path
 import shutil
@@ -15,6 +18,7 @@ import tempfile
 
 import pytest
 
+from skeleton.audio.original_synthesis import SoundPatch, synthesize
 from skeleton.forge.game_builder import build_playable_game
 from skeleton.forge.game_design_spec import GOLDEN_BRIEFS, compile_brief
 from skeleton.forge.gdscript_check import check_files
@@ -86,6 +90,26 @@ def test_generated_main_scene_is_live_and_preserves_existing_content_proof(built
     # Reattachment is deterministic and preserves one main scene and the
     # exact original spec identity; a repair never creates a parallel project.
     assert attach_genre(files, result["spec"], result["content"]) == files
+
+
+@pytest.mark.parametrize("theme", ["moss", "ember", "neon", "frost"])
+def test_generated_effects_match_offline_synthesizer_and_portable_receipts(theme):
+    spec = compile_brief(f"A small platformer. Theme: {theme}.")
+    files = attach_playable({"project.godot": 'config_version=5\nconfig/name="Forge"\nrun/main_scene="res://start.tscn"\n'}, spec)
+    text = files["data/forge_sounds.json"]
+    assert len(text.encode("utf-8")) <= 32768
+    bank = json.loads(text)
+    assert bank["theme"] == theme and bank["schema"] == 1
+    assert set(bank["cues"]) == {"reward", "hit", "attack", "jump", "won", "lost"}
+    for cue in bank["cues"].values():
+        sound = synthesize(SoundPatch.from_mapping(cue["patch"]))
+        assert cue["receipt"] == sound.receipt()
+        assert sound.patch.license == "CC0-1.0"
+        pcm = base64.b64decode(cue["pcm"], validate=True)
+        assert any(pcm) and 0 < len(pcm) <= 5120
+        with wave.open(BytesIO(sound.wav_bytes), "rb") as source:
+            assert (source.getframerate(), source.getsampwidth(), source.getnchannels()) == (8000, 2, 1)
+            assert source.readframes(source.getnframes()) == pcm
 
 
 @pytest.mark.parametrize("genre", LIVE_GENRES)
@@ -211,6 +235,7 @@ def test_real_godot_input_playthrough_wins_pauses_and_restarts(built, godot, gen
     assert receipt["genre"] == genre and receipt["phase"] == "won"
     assert receipt["input_frames"] >= 20 and receipt["movement_distance"] > 100
     assert receipt["pause_verified"] is True and receipt["restart_verified"] is True
+    assert receipt["sound_controls_verified"] is True and receipt["cues_started"] > 1
     if genre == "platformer":
         assert receipt["jumps"] > 0 and receipt["collected"] >= 5
     elif genre == "puzzle":

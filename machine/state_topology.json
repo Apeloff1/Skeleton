@@ -1366,6 +1366,13 @@
     "recovery": "reconcile owned durable jobs and exact artifact identities without automatic inference replay; close drains the existing game worker before closing workspace authority",
     "ui": "explicit reviewed brief before submit; bounded status/history reads, exact immutable retry, availability and failures shown honestly, source ZIP size/hash verified before download; lock clears private form/history and pending callbacks",
     "qualification": "schema and source-control success never imply trained-model quality, native device qualification, distribution rights or competitor superiority",
+    "gameplay_sound": {
+      "consumer": "skeleton/forge/playable_runtime.py",
+      "canonical_owner": "skeleton/audio/original_synthesis.py",
+      "boundary": "Offline materialisation of six fixed CC0-1.0 effects. The existing design theme chooses a bounded tuning. No speech, downloaded assets, network, model or caller-selected paths.",
+      "artifact": "data/forge_sounds.json inside the existing UTF-8 source manifest. PCM is mono 8 kHz signed 16-bit little-endian. Maximum 32768 bytes including provenance.",
+      "state": "Per-run sound players and one session volume setting. Missing or malformed cues leave visual play, scoring and records intact."
+    },
     "player_progression_profile": {
       "canonical_owner": "skeleton/forge/playable_runtime.py",
       "schema": "skeleton.forge.save.v2",
