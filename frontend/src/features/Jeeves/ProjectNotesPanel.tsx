@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import {
+  newPlaytest, outcomes, playtestPrefix, playtestProgress, readPlaytest, reviewReport,
+  type Playtest, type PlaytestCatalog,
+} from '../../product/manualPlaytest';
 import { getAuthEpoch } from '../../auth/gameforgeAuth';
 import { useStudioAuth } from '../../auth/StudioLoginGate';
 import {
@@ -19,6 +24,7 @@ function Action({ label, action, disabled, danger, primary }: {
 export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
   const { role } = useStudioAuth();
   const editor = role === 'admin' || role === 'editor';
+  const [playtest, setPlaytest] = useState<{ catalog: PlaytestCatalog; previous?: Playtest } | null>(null);
   const [project, setProject] = useState('game-builder');
   const [query, setQuery] = useState('');
   const [rows, setRows] = useState<SavedNote[] | null>(null);
@@ -40,25 +46,38 @@ export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
     setError(''); setStatus(''); setRows(null); setConfirm(''); setExpanded('');
   };
   const clearDraft = () => {
-    setContext(''); setCode(''); setDecision(''); setRetry(null); setWriting(false);
+    setContext(''); setCode(''); setDecision(''); setPlaytest(null); setRetry(null); setWriting(false);
   };
-  const run = async (action: 'load' | 'save' | 'retire', id = '') => {
+  const run = async (action: 'load' | 'save' | 'retire' | 'playtest', id = '', report = '') => {
     if (request.current || epoch !== getAuthEpoch()) return;
     const ctl = new AbortController();
     const current = () => !ctl.signal.aborted && epoch === getAuthEpoch();
     request.current = ctl;
     setPending(true);
-    resetResults();
+    if (action === 'playtest') { setError(''); setStatus(''); setConfirm(''); }
+    else resetResults();
     try {
       const client = projectNoteClient(project, epoch, ctl.signal);
-      if (action === 'load') {
-        const notes = await client.list(query);
+      if (action === 'playtest') {
+        const catalog = await client.playtest();
+        if (!current()) return;
+        const old = rows?.find(row => row.session_id === id);
+        const previous = old && readPlaytest(catalog, old.context);
+        if (id && !previous) {
+          setError('The saved checks differ from this edition. Start a new playtest to use the current guide.');
+          return;
+        }
+        setPlaytest({ catalog, previous: previous ?? undefined });
+      } else if (action === 'load') {
+        const term = retry ? '' : query;
+        const notes = await client.list(term);
         if (current()) {
           setRows(notes);
-          setStatus(query.trim() ? 'Closest matches by meaning, up to five.' : 'Most recent notes, up to twenty.');
+          setStatus(term.trim() ? 'Closest matches by meaning, up to five.' : 'Most recent notes, up to twenty.');
         }
       } else if (action === 'save') {
-        const input = retry ?? newProjectNote(project, context, code, decision);
+        const input = retry ?? (playtest ? newProjectNote(project, report, '', '')
+          : newProjectNote(project, context, code, decision));
         setRetry(input);
         const { note, indexed } = await client.save(input);
         if (!current()) return;
@@ -79,7 +98,7 @@ export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
     } catch (cause) {
       if (!current()) return;
       if (cause instanceof ProjectNoteError && [401, 403].includes(cause.status)) {
-        clearDraft(); setCleanup(''); setQuery('');
+        clearDraft(); setRows(null); setCleanup(''); setQuery('');
       }
       if (action === 'retire' && cause instanceof ProjectNoteError && cause.status === 404) setCleanup('');
       if (action === 'save' && cause instanceof ProjectNoteError && [409, 422].includes(cause.status)) setRetry(null);
@@ -89,7 +108,19 @@ export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
     }
   };
 
-  return <ScrollView keyboardShouldPersistTaps="handled" style={s.dialogScroll} contentContainerStyle={p.content}>
+  if (playtest) return <ScrollView key="playtest" keyboardShouldPersistTaps="handled" style={s.dialogScroll} contentContainerStyle={p.content}>
+    <Text style={s.muted}>Manual playtest · {project}</Text>
+    {!!error && <Text style={s.errorText} accessibilityRole="alert">{error}</Text>}
+    {(pending || !!status) && <Text accessibilityLiveRegion="polite" style={s.muted}>{pending ? 'Saving…' : status}</Text>}
+    <PlaytestSheet {...playtest} editor={editor} pending={pending} retry={!!retry}
+      save={report => void run('save', '', report)}
+      close={() => {
+        clearDraft(); setError(''); setStatus('');
+        if (retry) { setQuery(''); void run('load'); }
+      }} />
+  </ScrollView>;
+
+  return <ScrollView key="notes" keyboardShouldPersistTaps="handled" style={s.dialogScroll} contentContainerStyle={p.content}>
     <Text style={s.muted}>Private to your account. Notes stay out of chat and are never sent as prompts. Use the same project key to reopen them.</Text>
     <Text style={p.label}>Project key</Text>
     <TextInput accessibilityLabel="Notes project key" placeholder="game-builder" placeholderTextColor={C.textDim}
@@ -120,6 +151,7 @@ export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
       <View style={p.actions}>
         <Action primary label={query.trim() ? 'Search' : 'Recent'} disabled={pending} action={() => void run('load')} />
         {!!query && <Action label="Clear" disabled={pending} action={() => { setQuery(''); resetResults(); }} />}
+        <Action label="Playtest" disabled={pending || !!cleanup} action={() => void run('playtest')} />
         {editor && <Action label="New note" disabled={pending || !!cleanup} action={() => { resetResults(); setQuery(''); setWriting(true); }} />}
         {!!cleanup && <Action label="Retry removal" disabled={pending} action={() => void run('retire', cleanup)} />}
       </View>
@@ -141,10 +173,12 @@ export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
             <Action label="Keep note" action={() => setConfirm('')} />
           </View>
         </> : <View style={p.actions}>
-          <Action label={expanded === note.session_id ? 'Collapse' : 'Read note'} action={() => {
+          <Action disabled={pending} label={expanded === note.session_id ? 'Collapse' : 'Read note'} action={() => {
             setConfirm(''); setExpanded(expanded === note.session_id ? '' : note.session_id);
           }} />
-          {editor && !cleanup && <Action danger label="Remove" action={() => setConfirm(note.session_id)} />}
+          {expanded === note.session_id && note.context.startsWith(playtestPrefix) && !cleanup &&
+            <Action label="Retest build" disabled={pending} action={() => void run('playtest', note.session_id)} />}
+          {editor && !cleanup && <Action disabled={pending} danger label="Remove" action={() => setConfirm(note.session_id)} />}
         </View>}
       </View>)}
     </>}
@@ -160,3 +194,101 @@ const p = StyleSheet.create({
   text: { color: C.text, fontSize: 15, lineHeight: 22 },
   code: { color: C.textMuted, fontSize: 13, backgroundColor: C.surfaceAlt, padding: 8 },
 });
+
+function PlaytestSheet({ catalog, previous, editor, pending, retry, save, close }: {
+  catalog: PlaytestCatalog; previous?: Playtest; editor: boolean; pending: boolean; retry: boolean;
+  save: (report: string) => void; close: () => void;
+}) {
+  const [review, setReview] = useState<Playtest | null>(() => previous ? newPlaytest(previous.track) : null);
+  const [index, setIndex] = useState(() => Math.max(0, previous?.findings.findIndex(row => row.outcome === 'Fix') ?? 0));
+  const [guidance, setGuidance] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
+  if (!review) return <>
+    <Text style={s.suggestionTitle}>What are you testing?</Text>
+    <Text style={s.muted}>Play your build and record what you see. Jeeves suggests what to inspect. These are your observations and cannot qualify a release.</Text>
+    <View style={p.actions}>
+      {catalog.tracks.map(track =>
+        <Action key={track.key} label={track.title} action={() => setReview(newPlaytest(track))} />)}
+    </View>
+    <Text style={p.label}>Watch the player</Text>
+    {catalog.observer_notes.map(line => <Text style={s.muted} key={line}>• {line}</Text>)}
+    <Text style={p.label}>Evidence to collect</Text>
+    {catalog.evidence_to_capture.map(line => <Text style={s.muted} key={line}>• {line}</Text>)}
+    <Action label="Back to notes" action={close} />
+  </>;
+
+  const { track, findings, build } = review;
+  const { criterion, guidance: steps } = track.checks[index];
+  const finding = findings[index];
+  const prior = previous?.findings[index];
+  const summary = playtestProgress(review, previous);
+  const previousIssue = findings.map((_, n) => (n + index + 1) % findings.length)
+    .find(n => n !== index && previous?.findings[n].outcome === 'Fix' && findings[n].outcome === 'Untested');
+  const locked = pending || retry;
+  const ready = !!build.trim() && (summary.fixes + summary.working > 0 || findings.some(row => row.observation.trim()));
+  const report = reviewReport(review);
+  const select = (n: number) => { setIndex(n); setGuidance(false); setPreview(false); setCopyStatus(''); };
+  const update = (change: Partial<typeof finding>) => {
+    setReview({ ...review, findings: findings.map((row, n) => n === index ? { ...row, ...change } : row) });
+  };
+  const copy = async () => {
+    try {
+      if (await Clipboard.setStringAsync(report)) { setCopyStatus('Report copied to the device clipboard.'); return; }
+    } catch { /* Keep the selectable preview available. */ }
+    setCopyStatus('Select and copy the report text below.');
+  };
+
+  return <>
+    <View style={p.actions}>
+      <Text style={s.suggestionTitle}>{track.title}</Text>
+      <Text style={s.muted} accessibilityLiveRegion="polite">{summary.working} work · {summary.fixes} to fix · {summary.untested} untested</Text>
+    </View>
+    {!!previous && <Text style={s.muted}>Since {previous.build} · {summary.resolved} fixed · {summary.regressions} regressed · {summary.awaitingRetest} issues to retest</Text>}
+    {preview || locked ? <>
+      <View style={p.actions}>
+        {!locked && <Action label="Edit findings" action={() => select(index)} />}
+        <Action label="Copy report" action={() => void copy()} />
+      </View>
+      {!!copyStatus && <Text style={s.muted} accessibilityLiveRegion="polite">{copyStatus}</Text>}
+      <Text selectable style={p.text}>{report}</Text>
+    </> : <>
+      <TextInput accessibilityLabel="Build name or version" placeholder={previous ? 'New build name or version' : 'Build name or version'}
+        value={build} maxLength={80} autoCapitalize="none" autoCorrect={false}
+        onChangeText={value => setReview({ ...review, build: value.replace(/[\r\n\u2028\u2029]/g, ' ') })}
+        style={s.input} placeholderTextColor={C.textDim} />
+      <View style={p.card}>
+        <Text style={s.muted}>Check {index + 1} of {findings.length}</Text>
+        <Text style={s.suggestionTitle} accessibilityLiveRegion="polite">{criterion}</Text>
+        {prior && <Text style={s.muted}>Last time · {prior.outcome}{prior.observation && ' · ' + prior.observation}</Text>}
+        <View style={p.actions}>
+          {outcomes.map(label => {
+            const selected = label === finding.outcome;
+            return <TouchableOpacity key={label} accessibilityRole="radio" accessibilityState={{ checked: selected }}
+              onPress={() => update({ outcome: label })} style={[s.button, selected && s.selectedModel]}>
+              <Text style={s.buttonText}>{selected ? '✓ ' : ''}{label}</Text>
+            </TouchableOpacity>;
+          })}
+        </View>
+        <TextInput accessibilityLabel="Observation for this check" value={finding.observation} maxLength={140}
+          placeholder="What happened? Include time or scene." placeholderTextColor={C.textDim} style={s.input}
+          onChangeText={value => update({ observation: value.replace(/[\r\n\u2028\u2029]/g, ' ') })} />
+        <View style={p.actions}>
+          <Action label="Previous" disabled={index === 0} action={() => select(index - 1)} />
+          <Action label="Next" primary disabled={index === findings.length - 1} action={() => select(index + 1)} />
+          {previousIssue !== undefined && <Action label="Next issue to retest" action={() => select(previousIssue)} />}
+          <Action label={guidance ? 'Hide guide' : 'Jeeves guide'} action={() => setGuidance(!guidance)} />
+        </View>
+        {guidance && steps.map(line => <Text key={line} style={s.muted}>• {line}</Text>)}
+      </View>
+      <Text style={s.muted}>Enter the build and record at least one finding. Closing discards unsaved work.{editor ? ' Save creates a new private note.' : ''}</Text>
+    </>}
+    <View style={p.actions}>
+      {!preview && !locked && <Action label="Preview report" disabled={!ready} action={() => setPreview(true)} />}
+      {editor && (preview || locked) && <Action label={retry ? 'Retry same save' : 'Save playtest'} primary
+        disabled={pending || !ready} action={() => save(report)} />}
+      <Action label={retry ? 'Check saved notes' : 'Back to notes'} disabled={pending} action={close} />
+    </View>
+    {!editor && <Text style={s.muted}>You can copy the report. Saving requires an editor or administrator.</Text>}
+  </>;
+}

@@ -33,6 +33,15 @@ async def catalog(user=Depends(get_current_user)):
     return studio_command_catalog()
 
 
+@router.get("/playtest")
+async def playtest(user=Depends(get_current_user)):
+    """Manual review criteria only. Never receive game content or observations."""
+    _scope(user)
+    from skeleton.jeeves.playtest_evidence import playtest_catalog
+
+    return playtest_catalog()
+
+
 @router.post("/execute")
 async def execute(body: StudioToolRequest, user=Depends(get_current_user)):
     command = StudioCommand(body.operation, body.project_id, body.payload)

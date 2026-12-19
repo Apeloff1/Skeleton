@@ -539,7 +539,7 @@
       "source": "skeleton/jeeves",
       "destination": "skeleton/ai/agents/jeeves",
       "kind": "tree",
-      "source_git_object_sha": "d4afc5837f8ef9dc16bf8a2e5b6941058d442746",
+      "source_git_object_sha": "3dba2c2dcab6b792be782e43fc198e8545864723",
       "role": "Jeeves reasoning planning semantics verification and agent runtime",
       "work_package_refs": [
         "WP-W11",

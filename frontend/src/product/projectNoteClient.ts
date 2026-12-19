@@ -2,6 +2,7 @@
 import { randomUUID } from 'expo-crypto';
 import { getAuthEpoch, getAuthToken } from '../auth/gameforgeAuth';
 import api, { type ApiResult } from '../utils/apiClient';
+import { validPlaytestCatalog, type PlaytestCatalog } from './manualPlaytest';
 
 const ROOT = '/api/memory-engine/context';
 const KEY = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
@@ -93,6 +94,18 @@ export function projectNoteClient(project: string, epoch: number, signal: AbortS
     return reply.data;
   }
   return {
+    async playtest(): Promise<PlaytestCatalog> {
+      current();
+      const response = await api.get<PlaytestCatalog>('/api/game-studio-tools/playtest', {
+        ...opts, maxResponseChars: 64 * 1024,
+      });
+      current();
+      if ([401, 403].includes(response.status)) result(response);
+      if (!response.ok || response.status !== 200 || !response.data || !validPlaytestCatalog(response.data)) {
+        throw new ProjectNoteError('Jeeves playtest guides are unavailable. Check the studio connection and try again.');
+      }
+      return response.data;
+    },
     async list(query = ''): Promise<SavedNote[]> {
       current();
       const term = query.trim();
