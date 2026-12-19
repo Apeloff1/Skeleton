@@ -29,6 +29,9 @@ RUN --mount=type=secret,id=proxy_ca \
 FROM deps AS development
 COPY . .
 EXPOSE 3000 8081 19000 19001 19002
+COPY scripts/container-web-health.cjs /app/scripts/container-web-health.cjs
+HEALTHCHECK --interval=30s --timeout=8s --start-period=90s --retries=3 \
+    CMD ["node", "/app/scripts/container-web-health.cjs"]
 CMD ["npx", "expo", "start", "--web", "--port", "3000"]
 
 # Stage 3: Web Build
@@ -49,7 +52,7 @@ COPY . .
 RUN --mount=type=secret,id=proxy_ca \
     if [ -f /run/secrets/proxy_ca ]; then export SSL_CERT_FILE=/run/secrets/proxy_ca PIP_CERT=/run/secrets/proxy_ca NODE_EXTRA_CA_CERTS=/run/secrets/proxy_ca; fi; \
     node scripts/verify-node-forge-frozen-archive.cjs \
-    && node --test scripts/test-node-forge-rsa-custody.cjs \
+    && node --test scripts/test-node-forge-rsa-custody.cjs scripts/test-node-forge-private-key-security.cjs scripts/test-security-dependency-updates.cjs \
     && node --test scripts/test-guarded-expo-export.cjs \
     && node scripts/guarded-expo-export.cjs \
     && echo "frontend-export-supervision-complete" \
@@ -60,7 +63,7 @@ RUN --mount=type=secret,id=proxy_ca \
 # Stage 4: Production (Nginx)
 # Use the minimal official nginx runtime to reduce the production package/CVE
 # surface. Keep the multi-platform index immutable for reproducible rebuilds.
-FROM nginx:1.31-alpine-slim@sha256:5bfced78d24d644270bedb0a9968697042e38d5c03fb6354603df025279c1cbe AS production
+FROM nginx:1.31-alpine-slim@sha256:c293b28729906d97fa5302fce3bd79bd27a3ea9a5d9604e21c6ff0ebf14549fc AS production
 
 # The official image starts as root so it can prepare runtime directories.
 # Grant the nginx user access to the real /run directory used for nginx.pid,

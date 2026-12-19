@@ -1,0 +1,246 @@
+"""Temporary repositories pin the complete app trace without loading inspected code."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from skeleton.repo_machine.atlas import placement_for_path
+from skeleton.repo_machine.config import load_machine_config
+from skeleton.repo_machine.tracked_inventory import TrackedAtlasError, build_from_git, main
+
+
+@unittest.skipUnless(shutil.which("git"), "Git is required")
+class TrackedRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.git("init", "-q")
+        self.files = {
+            ".machine/repository.toml": (
+                '[repository]\nname="fixture"\n[policy]\n[[zone]]\n'
+                'name="app"\nprefixes=["backend/","frontend/","skeleton/"]\nowner="app-team"\n'
+            ),
+            "machine/architecture.json": json.dumps({
+                "canonical_roots": [{"path": name, "class": "runtime"} for name in ("frontend", "backend", "skeleton")],
+            }),
+            "machine/manifest.json": json.dumps({
+                "application_assembly": {"contract": "skeleton/app/manifest.json", "canonical_shell": "/product"},
+                "entrypoints": {"app_status": "python -m skeleton app status"},
+            }),
+            "machine/ai_file_tree.json": json.dumps({"mappings": [{
+                "source": "skeleton/lib", "destination": "skeleton/ai/lib", "source_exclusions": ["exclude"],
+            }]}),
+            "skeleton/app/manifest.json": json.dumps({"services": [
+                {"path": "frontend", "canonical": True, "kind": "expo"},
+                {"path": "skeleton", "canonical": True, "kind": "fastapi", "role": "engine-api",
+                 "entrypoint": "skeleton.main:create_app"},
+                {"path": "backend", "canonical": True, "kind": "fastapi", "role": "application-api",
+                 "entrypoint": "server:app"},
+            ]}),
+            "skeleton/__main__.py": "import skeleton.tools\n",
+            "skeleton/tools.py": "raise RuntimeError('never execute inspected sources')\n",
+            "skeleton/main.py": "from .lib import x\nimport importlib\nimportlib.import_module('skeleton.lazy')\n",
+            "skeleton/lazy.py": "",
+            "skeleton/lib/__init__.py": "",
+            "skeleton/lib/x.py": "from . import y\n",
+            "skeleton/lib/y.py": "from . import x\n",
+            "skeleton/lib/exclude/q.py": "",
+            "skeleton/ai/lib/x.py": "",
+            "skeleton/ai/lib/exclude/q.py": "",
+            "backend/server.py": "from core import routes_registry\n",
+            "backend/core/routes_registry.py": (
+                'KNOWN_ROUTES: list = [("routes.forge","router")]\n'
+                'KNOWN_ROUTES_WITH_PREFIX = [("routes.other", "router", "/api")]\n'
+            ),
+            "backend/routes/forge.py": "import core.owner\n",
+            "backend/routes/other.py": "",
+            "backend/core/owner.py": "",
+            "core/owner.py": "",
+            "frontend/tsconfig.json": '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+            "frontend/app/index.tsx": "",
+            "frontend/app/_layout.tsx": "",
+            "frontend/app/product.tsx": "import { INSTALLED_SURFACES } from '@/product/surfaceAtlas';",
+            "frontend/src/product/surfaceAtlas.ts": "export const INSTALLED_SURFACES = [{\n  href: '/',\n}, {\n  href: '/product',\n}, {\n  href: '/forge',\n}];",
+            "frontend/app/(account)/forge/index.tsx": (
+                'import { Panel } from "@/panel";\n'
+                '/* require("@/dead") */\n'
+                '// import "@/dead"\n'
+                'import type { Gone } from "@/dead";\n'
+                'const noise = "import(\'@/dead\')";\n'
+            ),
+            "frontend/src/panel/index.ts": "export { Panel } from '../Panel';",
+            "frontend/src/Panel.tsx": "const extra = import('./Extra');",
+            "frontend/src/Extra.ts": "require('./icon.png')",
+            "frontend/src/icon.png": "binary",
+            "frontend/src/dead.ts": "export type Gone = string;",
+            "tests/test_unused.py": "import core.owner\n",
+            "satellites/branch-snapshots/x.py": "import core.owner\n",
+        }
+        for path, text in self.files.items():
+            self.write(path, text)
+        self.commit()
+
+    def write(self, name, text):
+        destination = self.root / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(text, encoding="utf-8")
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("-c", "user.name=Atlas", "-c", "user.email=atlas@example.invalid", "commit", "-qm", "fixture")
+
+    def test_canonical_entrypoints_registry_package_and_expo_edges(self):
+        bundle = build_from_git(self.root, trace=True)
+        rows = {r["path"]: r["runtime"] for r in map(json.loads, bundle["files.jsonl"].splitlines())}
+        meta = json.loads(bundle["manifest.json"])["runtime_trace"]
+        self.assertEqual(set(self.files), rows.keys())
+        self.assertEqual(sum(meta["states"].values()), len(self.files))
+        self.assertEqual(sum(meta["roles"].values()), len(self.files))
+        self.assertEqual(sum(meta["first_edge_counts"].values()), meta["states"]["entry"] + meta["states"]["linked"])
+        self.assertEqual(sum(meta["untraced_source_by_zone"].values()), meta["states"]["untraced-source"])
+        self.assertEqual(meta["issues"], {})
+        self.assertEqual(rows["backend/core/owner.py"]["from"], "backend/routes/forge.py")
+        self.assertEqual(rows["backend/routes/other.py"]["edge"], "backend-registry")
+        self.assertEqual(rows["core/owner.py"]["state"], "untraced-source")
+        self.assertEqual(rows["tests/test_unused.py"]["role"], "test")
+        self.assertEqual(rows["satellites/branch-snapshots/x.py"]["role"], "branch-snapshot")
+        self.assertEqual(rows["skeleton/tools.py"]["from"], "skeleton/__main__.py")
+        self.assertEqual(rows["skeleton/lazy.py"]["edge"], "literal-loader")
+        self.assertEqual(rows["skeleton/lib/y.py"]["from"], "skeleton/lib/x.py")
+        self.assertEqual(rows["skeleton/ai/lib/x.py"]["mapped_source"], "skeleton/lib/x.py")
+        self.assertEqual(rows["skeleton/ai/lib/x.py"]["state"], "untraced-mirror")
+        self.assertEqual(rows["skeleton/ai/lib/exclude/q.py"]["state"], "untraced-source")
+        self.assertEqual(rows["frontend/src/dead.ts"]["state"], "untraced-source")
+        path, chain = "frontend/src/icon.png", []
+        while path:
+            chain.append(path)
+            path = rows[path].get("from")
+        self.assertEqual(chain, [
+            "frontend/src/icon.png", "frontend/src/Extra.ts", "frontend/src/Panel.tsx", "frontend/src/panel/index.ts",
+            "frontend/app/(account)/forge/index.tsx", "frontend/src/product/surfaceAtlas.ts", "frontend/app/product.tsx",
+        ])
+
+    def test_operator_and_installer_contracts_are_traced_without_loading_entrypoints(self):
+        for name in ("offline", "guarded", "operator", "windows", "console"):
+            self.write("skeleton/" + name + ".py", "raise RuntimeError('must not execute')\n")
+        self.write("packaging/windows/launcher_entry.py", "import skeleton.windows\n")
+        self.write("packaging/windows/console_entry.py", "import skeleton.console\n")
+        self.write("scripts/windows/build_installer.ps1", (
+            '$EntryPoint = Join-Path $PayloadDir "packaging\\windows\\launcher_entry.py"\n'
+            '$ConsoleEntryPoint = Join-Path $PayloadDir "packaging\\windows\\console_entry.py"\n'
+        ))
+        self.write("pyproject.toml", '[project.scripts]\nplay = "skeleton.operator:main"\n')
+        app = json.loads(self.files["skeleton/app/manifest.json"])
+        app["guarded_local_stack_v2"] = {"trusted_entrypoint": "skeleton.guarded"}
+        self.write("skeleton/app/manifest.json", json.dumps(app))
+        manifest = json.loads(self.files["machine/manifest.json"])
+        manifest["offline_application"] = {
+            "entrypoint": "python -m skeleton.offline", "http_owner": "skeleton/offline.py",
+        }
+        self.write("machine/manifest.json", json.dumps(manifest))
+        self.commit()
+        result = build_from_git(self.root, require_trace=("skeleton/windows.py", "skeleton/console.py"))
+        entries = json.loads(result["manifest.json"])["runtime_trace"]["entries"]
+        self.assertEqual(entries["skeleton/offline.py"], "offline-http")
+        self.assertEqual(entries["skeleton/guarded.py"], "guarded-stack")
+        self.assertEqual(entries["skeleton/operator.py"], "project-script:play")
+        self.assertEqual(entries["packaging/windows/launcher_entry.py"], "windows-installer")
+        self.write("pyproject.toml", '[project.scripts]\nplay = "skeleton.missing:main"\n')
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "missing declared application module"):
+            build_from_git(self.root, trace=True)
+
+    def test_unlisted_routes_and_duplicate_atlas_entries_are_diagnostics(self):
+        self.write("frontend/app/drop.tsx", "")
+        path = "frontend/src/product/surfaceAtlas.ts"
+        self.write(path, self.files[path] + "\nhref: '/forge',\n")
+        self.commit()
+        result = build_from_git(self.root, trace=True)
+        issues = json.loads(result["manifest.json"])["runtime_trace"]["issues"]
+        self.assertEqual(issues["unlisted-page"], ["frontend/app/drop.tsx"])
+        self.assertEqual(issues["invalid-atlas"], [path])
+        with self.assertRaisesRegex(TrackedAtlasError, "incomplete static path"):
+            build_from_git(self.root, require_trace=("frontend/src/Panel.tsx",))
+
+    def test_batching_does_not_change_reachability_or_order(self):
+        expected = build_from_git(self.root, trace=True)
+        with patch("skeleton.repo_machine.runtime_trace._BATCH_FILES", 1):
+            self.assertEqual(expected, build_from_git(self.root, trace=True))
+        with patch("skeleton.repo_machine.runtime_trace._MAX_LAYERS", 1):
+            with self.assertRaisesRegex(ValueError, "depth budget"):
+                build_from_git(self.root, trace=True)
+
+    def test_pinned_policy_cannot_be_a_symlink(self):
+        self.git("update-index", "--add", "--cacheinfo", "120000", self.git(
+            "rev-parse", "HEAD:.machine/repository.toml"
+        ), ".machine/repository.toml")
+        self.git("-c", "user.name=Atlas", "-c", "user.email=atlas@example.invalid", "commit", "-qm", "symlink")
+        with self.assertRaisesRegex(TrackedAtlasError, "regular machine config"):
+            build_from_git(self.root, trace=True)
+
+    def test_ignores_uncommitted_policy_and_missing_sources_even_when_checking_a_trace(self):
+        before = build_from_git(self.root, trace=True)
+        self.write(".machine/repository.toml", "bad config")
+        self.write("backend/server.py", "invalid import!")
+        shutil.rmtree(self.root / "frontend")
+        self.assertEqual(before, build_from_git(self.root, require_trace=("frontend/src/Panel.tsx",)))
+        self.assertEqual(json.loads(before["manifest.json"])["source_tree"], self.git("rev-parse", "HEAD^{tree}"))
+
+    def test_block_missing_unconnected_test_only_and_malformed_inputs(self):
+        self.write("skeleton/main.py", "import tests.test_unused\nfrom . import broken\n")
+        self.write("skeleton/broken.py", "if\n")
+        self.write("backend/core/routes_registry.py", "KNOWN_ROUTES = [('routes.missing','router')]\n")
+        self.commit()
+        bundle = build_from_git(self.root, trace=True)
+        issues = json.loads(bundle["manifest.json"])["runtime_trace"]["issues"]
+        self.assertEqual(issues["missing-router"], ["backend/routes/missing.py"])
+        self.assertEqual(issues["production-to-test"], ["tests/test_unused.py"])
+        self.assertEqual(issues["unparsed-input"], ["skeleton/broken.py"])
+        for name in ("frontend/src/dead.ts", "bad-path", "core/owner.py", "tests/test_unused.py", "skeleton/broken.py"):
+            with self.subTest(name=name), self.assertRaises(TrackedAtlasError):
+                build_from_git(self.root, require_trace=(name,))
+
+    def test_fails_if_canonical_manifest_changes_ownership(self):
+        self.write("machine/architecture.json", '{"canonical_roots":[]}')
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "runtime roots"):
+            build_from_git(self.root, trace=True)
+
+    def test_cli_checks_trace_and_cannot_reuse_an_older_bundle(self):
+        args = ["--root", str(self.root), "--output", str(self.root / "output"), "--require-trace", "skeleton/main.py"]
+        with patch("sys.stdout"), patch("sys.stderr"):
+            self.assertEqual(main(args), 0)
+            self.assertEqual(main([*args, "--check"]), 0)
+            self.assertEqual(main([*args, "--check", "--require-trace", "core/owner.py"]), 1)
+            self.write("output/files.jsonl", "")
+            self.assertEqual(main([*args, "--check"]), 1)
+
+
+class TracePlacementTests(unittest.TestCase):
+    def test_retained_sources_are_never_treated_as_new_provider_owners(self):
+        config = load_machine_config(Path(__file__).resolve().parents[1])
+        for path, expected in (
+            ("skeleton/provider_environment.py", ("simulation-runtime", "canonical")),
+            ("skeleton/provider_model_readiness.py", ("integration-runtime", "canonical")),
+            ("game-builder/full_game_builder.py", ("repository-control-plane", "transitional")),
+            ("artifacts/carrol/b040/arena_lib.mjs", ("quality-plane", "historical")),
+            ("data/game_building/manifest.json", ("ai-runtime", "transitional")),
+        ):
+            with self.subTest(path=path):
+                rule = placement_for_path(config, path)
+                self.assertEqual((rule.owner, rule.lifecycle), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

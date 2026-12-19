@@ -20,14 +20,15 @@ export interface StartBuildInput {
   brief: string;
   playtest?: Playtest;
   idempotencyKey: string;
+  includeFiles?: boolean;
   signal?: AbortSignal;
 }
 
 export function startGameBuild(input: StartBuildInput): Promise<ApiResult<BuildAck>> {
   return api.post<BuildAck>(
     `${GATEWAY_PREFIX}/game/build`,
-    { brief: input.brief.trim(), playtest: input.playtest ?? 'auto' },
-    { signal: input.signal, timeoutMs: 30_000, retries: 1, idempotencyKey: input.idempotencyKey, serverDedupeVerified: true },
+    { brief: input.brief.trim(), playtest: input.playtest ?? 'auto', ...(input.includeFiles ? { include_files: true } : {}) },
+    { signal: input.signal, timeoutMs: 30_000, retries: 1, idempotencyKey: input.idempotencyKey, serverDedupeVerified: true, rejectRedirects: true },
   );
 }
 
@@ -35,7 +36,7 @@ export function getGameBuild(executionId: string, signal?: AbortSignal): Promise
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(executionId)) {
     return Promise.resolve({ ok: false, status: 404, data: null, error: 'build not found', rid: null });
   }
-  return api.get<BuildView>(`${GATEWAY_PREFIX}/game/build/${encodeURIComponent(executionId)}`, { signal, timeoutMs: 15_000, retries: 1 });
+  return api.get<BuildView>(`${GATEWAY_PREFIX}/game/build/${encodeURIComponent(executionId)}`, { signal, timeoutMs: 15_000, retries: 1, rejectRedirects: true });
 }
 
 export function getGatewayStatus(signal?: AbortSignal): Promise<ApiResult<GatewayStatus>> {

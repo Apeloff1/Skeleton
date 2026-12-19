@@ -554,6 +554,7 @@ def _projection(hit, binding: dict) -> tuple[dict, dict]:
     }
     return {
         "reference_id": reference_id,
+        "valid_until": binding["valid_until"],
         "content_digest": content_digest,
         "text": text,
         "statement": hit.statement,
@@ -592,6 +593,7 @@ async def search_reviewed_references(scope: dict, query: str, limit: int = 8) ->
                     limit=limit,
                     authorized=True,
                     diversify=False,
+                    match_quoted_terms=True,
                     allowed_revisions={
                         source_id: binding["revision_digest"] for source_id, binding in by_source.items()
                     },

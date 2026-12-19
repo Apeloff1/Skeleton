@@ -129,6 +129,7 @@ export function useOperatorCatalog(): OperatorCatalog {
 export interface OperatorRunState {
   phase: RunPhase;
   source: RunSource;
+  sealAttached?: boolean;
   appPayload: RunPayload | null;
   enginePayload: EngineRunPayload | null;
   appRequest: RunRequest | null;
@@ -187,7 +188,7 @@ export function useOperatorRun() {
     ctrlRef.current?.abort();
     setState((p) =>
       p.phase === 'running'
-        ? { ...p, phase: 'error', error: 'Cancelled', operatorError: null, finishedAt: Date.now() }
+        ? { ...p, phase: 'error', error: 'Stopped waiting. Check the build status before submitting again.', operatorError: null, finishedAt: Date.now() }
         : p,
     );
   }, []);
@@ -208,8 +209,10 @@ export function useOperatorRun() {
     });
   }, []);
 
+  // A rapid second tap may arrive before React disables the controls. One
+  // pending build owns the slot until it settles or the operator cancels.
   const startApp = React.useCallback(async (opts: AppRunOpts) => {
-    ctrlRef.current?.abort();
+    if (ctrlRef.current && !ctrlRef.current.signal.aborted) return;
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     const req: RunRequest = {
@@ -218,7 +221,7 @@ export function useOperatorRun() {
       archetype: opts.archetype || 'auto',
       target: opts.target || 'godot',
       answers: opts.answers || {},
-      include_files: false,
+      include_files: opts.target === 'godot',
     };
     setState({
       phase: 'running',
@@ -251,11 +254,13 @@ export function useOperatorRun() {
       if (ctrl.signal.aborted) return;
       const op = operatorErrorFromException(e);
       setState((p) => ({ ...p, phase: 'error', error: errMessage(op), operatorError: op, finishedAt: Date.now() }));
+    } finally {
+      if (ctrlRef.current === ctrl) ctrlRef.current = null;
     }
   }, []);
 
   const startEngine = React.useCallback(async (opts: EngineRunOpts) => {
-    ctrlRef.current?.abort();
+    if (ctrlRef.current && !ctrlRef.current.signal.aborted) return;
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     const req: EngineRunRequest = {
@@ -266,13 +271,14 @@ export function useOperatorRun() {
       playtest: opts.playtest,
       repair_mode: opts.repair_mode,
       answers: opts.answers,
-      include_files: false,
+      include_files: opts.target !== 'godot' || !opts.seal?.seal?.trim(),
     };
     const seal = opts.seal ?? null;
     const sealPresent = !!(seal?.seal && String(seal.seal).trim());
     setState({
       phase: 'running',
       source: 'engine',
+      sealAttached: sealPresent,
       appPayload: null,
       enginePayload: null,
       appRequest: null,
@@ -288,7 +294,7 @@ export function useOperatorRun() {
       if (r.ok && r.data) {
         setState((p) => ({ ...p, phase: 'done', enginePayload: r.data, finishedAt: Date.now() }));
       } else {
-        const op = operatorErrorFromApi(r, { sealed: true, sealPresent });
+        const op = operatorErrorFromApi(r, { sealed: sealPresent, sealPresent, gateway: !sealPresent });
         setState((p) => ({
           ...p,
           phase: 'error',
@@ -301,15 +307,18 @@ export function useOperatorRun() {
       if (ctrl.signal.aborted) return;
       const op = operatorErrorFromException(e);
       setState((p) => ({ ...p, phase: 'error', error: errMessage(op), operatorError: op, finishedAt: Date.now() }));
+    } finally {
+      if (ctrlRef.current === ctrl) ctrlRef.current = null;
     }
   }, []);
 
 
   const startIntake = React.useCallback(async (opts: EngineIntakeOpts) => {
-    ctrlRef.current?.abort();
+    if (ctrlRef.current && !ctrlRef.current.signal.aborted) return;
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     const req: EngineIntakeRequest = {
+      include_files: opts.target !== 'godot' || !opts.seal?.seal?.trim(),
       answers: opts.answers && typeof opts.answers === 'object' ? opts.answers : {},
       archetype: opts.archetype,
       target: opts.target,
@@ -324,13 +333,14 @@ export function useOperatorRun() {
       playtest: opts.playtest,
       repair_mode: opts.repair_mode,
       answers: req.answers,
-      include_files: false,
+      include_files: opts.target !== 'godot' || !opts.seal?.seal?.trim(),
     };
     const seal = opts.seal ?? null;
     const sealPresent = !!(seal?.seal && String(seal.seal).trim());
     setState({
       phase: 'running',
       source: 'intake',
+      sealAttached: sealPresent,
       appPayload: null,
       enginePayload: null,
       appRequest: null,
@@ -346,7 +356,7 @@ export function useOperatorRun() {
       if (r.ok && r.data) {
         setState((p) => ({ ...p, phase: 'done', enginePayload: r.data, finishedAt: Date.now() }));
       } else {
-        const op = operatorErrorFromApi(r, { sealed: true, sealPresent });
+        const op = operatorErrorFromApi(r, { sealed: sealPresent, sealPresent, gateway: !sealPresent });
         setState((p) => ({
           ...p,
           phase: 'error',
@@ -359,6 +369,8 @@ export function useOperatorRun() {
       if (ctrl.signal.aborted) return;
       const op = operatorErrorFromException(e);
       setState((p) => ({ ...p, phase: 'error', error: errMessage(op), operatorError: op, finishedAt: Date.now() }));
+    } finally {
+      if (ctrlRef.current === ctrl) ctrlRef.current = null;
     }
   }, []);
 

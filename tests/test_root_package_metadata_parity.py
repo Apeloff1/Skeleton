@@ -1,6 +1,7 @@
 """Regression coverage for install requirements parity across package formats."""
 from __future__ import annotations
 
+import tomllib
 import unittest
 
 from scripts.check_root_package_metadata_parity import ROOT, validate
@@ -15,15 +16,25 @@ class RootPackageRequirementsParity(unittest.TestCase):
     def test_current_manifest_parity(self) -> None:
         self.assertEqual(validate(self.project, self.setup), [])
 
+    def test_developer_install_matches_dev_extra(self) -> None:
+        project = tomllib.loads(self.project)["project"]
+        reqs = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8").splitlines()
+        # The editable root install already satisfies shared runtime dependencies.
+        required = set(project["optional-dependencies"]["dev"]) - set(project["dependencies"])
+        self.assertCountEqual(
+            [line.strip() for line in reqs if line.strip() and not line.lstrip().startswith("#")],
+            ["-r requirements.txt", *required],
+        )
+
     def test_stale_pydantic_floor_is_detected(self) -> None:
         changed = self.setup.replace(
-            "\tpydantic[email]>=2.14.1",
+            "\tpydantic[email]>=2.14.4",
             "\tpydantic[email]>=2.14.0",
             1,
         )
         self.assertNotEqual(changed, self.setup)
         issues = validate(self.project, changed)
-        self.assertTrue(any("pydantic[email]>=2.14.1" in x for x in issues))
+        self.assertTrue(any("pydantic[email]>=2.14.4" in x for x in issues))
         self.assertTrue(any("pydantic[email]>=2.14.0" in x for x in issues))
 
     def test_stale_cryptography_and_httpx_floors_are_detected(self) -> None:
@@ -38,8 +49,9 @@ class RootPackageRequirementsParity(unittest.TestCase):
 
     def test_duplicate_core_requirement_fails_closed(self) -> None:
         duplicated = self.setup.replace(
-            "\tbcrypt>=4,<5", "\tbcrypt>=4,<5\n\tbcrypt>=4,<5", 1
+            "\tbcrypt>=5.0.0,<6", "\tbcrypt>=5.0.0,<6\n\tbcrypt>=5.0.0,<6", 1
         )
+        self.assertNotEqual(duplicated, self.setup)
         self.assertTrue(any("duplicate" in x for x in validate(self.project, duplicated)))
 
     def test_stale_development_extra_floor_is_detected(self) -> None:
@@ -52,8 +64,8 @@ class RootPackageRequirementsParity(unittest.TestCase):
 
     def test_hosted_httpx_extra_floor_is_detected(self) -> None:
         old = self.setup.replace(
-            "\topenai>=2.54.0,<3\n\thttpx>=0.28.1,<1",
-            "\topenai>=2.54.0,<3\n\thttpx>=0.28,<1", 1,
+            "\topenai>=3.57.0,<4\n\thttpx>=0.28.1,<1",
+            "\topenai>=3.57.0,<4\n\thttpx>=0.28,<1", 1,
         )
         self.assertNotEqual(old, self.setup)
         issues = validate(self.project, old)
@@ -78,8 +90,8 @@ class RootPackageRequirementsParity(unittest.TestCase):
 
     def test_different_constraints_same_core_distribution_are_rejected(self) -> None:
         changed = self.setup.replace(
-            "\tpydantic[email]>=2.14.1",
-            "\tpydantic[email]>=2.14.1\n\tpydantic>=2.0.0", 1,
+            "\tpydantic[email]>=2.14.4",
+            "\tpydantic[email]>=2.14.4\n\tpydantic>=2.0.0", 1,
         )
         self.assertNotEqual(changed, self.setup)
         issues = validate(self.project, changed)

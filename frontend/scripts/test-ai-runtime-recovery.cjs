@@ -80,6 +80,27 @@ function controllerFixture({ saved = null, messages = [] } = {}) {
   return { controller, calls, wire, disk, storageKey, setToken(value) { token = value; } };
 }
 
+test('memory consent is frozen before asynchronous identity checks and retained after uncertain admission', async t => {
+  const f = controllerFixture(); t.after(() => f.controller.dispose());
+  await f.controller.initialize();
+  const identity = deferred();
+  f.wire.identity = () => identity.promise;
+  const memoryPolicy = { persist_verified_response: true, kind: 'semantic', namespace: 'assistant' };
+  const memoryReferences = [{ memory_id: '11111111-1111-4111-8111-111111111111', namespace: 'assistant' }];
+  const sending = f.controller.send('Remember this verified reply', { memoryPolicy, memoryReferences });
+  memoryReferences[0].namespace = 'changed-after-send';
+  memoryReferences.push({ memory_id: '22222222-2222-4222-8222-222222222222', namespace: 'other' });
+  memoryPolicy.persist_verified_response = false;
+  memoryPolicy.namespace = 'changed-after-send';
+  identity.resolve({ tenantId: 'tenant-1', principalId: 'actor-1' });
+  await assert.rejects(sending, /Admission was not confirmed/);
+  assert.deepEqual(f.calls.submit[0].request.memoryPolicy, {
+    persist_verified_response: true, kind: 'semantic', namespace: 'assistant',
+  });
+  assert.deepEqual(f.calls.submit[0].request.memoryReferences, [{ memory_id: '11111111-1111-4111-8111-111111111111', namespace: 'assistant' }]);
+  assert.equal(f.controller.getSnapshot().pending.accepted, false);
+});
+
 test('read-only reconnect never admits a prepared turn and retains the exact key', async t => {
   const f = controllerFixture({ saved: {} }); t.after(() => f.controller.dispose());
   await f.controller.initialize();

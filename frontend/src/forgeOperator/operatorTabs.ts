@@ -18,12 +18,12 @@ export const OPERATOR_TAB_LABELS: Record<OperatorTab, string> = {
 };
 
 export const OPERATOR_TAB_HINTS: Record<OperatorTab, string> = {
-  compose: 'Compose a vision, then forge via /api/skeleton or sealed engine run',
+  compose: 'Compose a vision, then build with the app or engine',
   plans: 'POST /api/skeleton/plan — Jeeves build plan preview',
   walk: 'POST /api/skeleton/walk — extraction walkthrough preview',
   eras: 'GET /api/skeleton/eras — dialect pack catalogue',
   beats: 'GET /api/skeleton/beats — questionnaire beats',
-  intake: 'POST /api/v1/gameforge/intake — answers → ballot → sealed forge',
+  intake: 'Build from answers via your account or directly at /api/v1/gameforge/intake',
   cockpit: 'POST /api/skeleton/cockpit — live snapshot and command history',
   report: 'Seal · playtest · repair status from the last engine/app run',
   recovery: 'Cancel in-flight work, clear seal, and reset operator state',

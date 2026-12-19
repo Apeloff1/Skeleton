@@ -1,6 +1,6 @@
 """Godot world-to-archetype playable gateway, bounded and source-verifiable.
 
-The three existing playable archetypes previously shipped as Godot sidecar
+The playable archetypes previously shipped as Godot sidecar
 scenes only: the built game's main scene had no discoverable way to start
 them. This additive, opt-in autoload exposes a touch/keyboard accessible
 button in the actual running world and a return control in the prototype.
@@ -115,7 +115,9 @@ def attach_playable_portal(
         or project.count(INPUT_ENTRY) != 1
         or f'run/main_scene="{WORLD_SCENE}"' not in project
         or "PlayablePortal=" in project
+        or "PlayableHub=" in project
         or SCRIPT_PATH in files
+        or "scripts/autoloads/playable_hub.gd" in files
         or scene not in files
         or "scripts/autoloads/input_bind.gd" not in files
         or "scenes/levels/run_level.tscn" not in files
@@ -157,6 +159,8 @@ def verify_playable_portal(
             and project.count(INPUT_ENTRY) == 1
             and project.count(AUTOLOAD_ENTRY) == 1
             and project.count("PlayablePortal=") == 1
+            and "PlayableHub=" not in project
+            and "scripts/autoloads/playable_hub.gd" not in files
             and project.count(f'run/main_scene="{expected_scene}"') == 1
             and project.count("run/main_scene=") == 1
             and scene in files

@@ -8,6 +8,7 @@ creation, epoch provisioning, writes, or model execution occur.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import sys
@@ -122,6 +123,29 @@ def _authenticated_principals(response: object) -> tuple[tuple[str, str], ...] |
     return tuple(sorted(principals)) + (("ROLE_BOUNDARY", ""),) + tuple(sorted(trusted_roles))
 
 
+def _member_endpoint(value: object) -> bool:
+    """Check a single advertised member without resolving or rewriting its identity."""
+    if type(value) is not str or not 1 <= len(value) <= 512 or not value.isascii():
+        return False
+    if value.startswith("["):
+        literal, end, suffix = value[1:].partition("]")
+        if not end or "%" in literal or (suffix and not suffix.startswith(":")):
+            return False
+        try:
+            ipaddress.IPv6Address(literal)
+        except ValueError:
+            return False
+        port = suffix[1:] if suffix else None
+    else:
+        # Mongo advertises host names and addresses, never a URI, path,
+        # escape sequence or list of seeds in a single member field.
+        host, separator, digits = value.partition(":")
+        if not host or not all(ch.isalnum() or ch in "._-" for ch in host):
+            return False
+        port = digits if separator else None
+    return port is None or (1 <= len(port) <= 5 and port.isdigit() and 1 <= int(port) <= 65535)
+
+
 def _trusted_topology(hello: object) -> tuple[object, ...] | None:
     """Snapshot only inert Mongo hello scalars before cross-await comparisons.
 
@@ -194,9 +218,7 @@ def _trusted_topology(hello: object) -> tuple[object, ...] | None:
     values: list[object] = [name]
     for field in ("me", "primary"):
         value = hello.get(field)
-        if value is not None and (type(value) is not str or not value
-                                  or len(value) > 512 or not value.isascii()
-                                  or any(ord(ch) < 33 or ord(ch) > 126 for ch in value)):
+        if value is not None and not _member_endpoint(value):
             return None
         values.append(value)
     # A primary claiming two distinct endpoints cannot establish a stable
@@ -219,10 +241,7 @@ def _trusted_topology(hello: object) -> tuple[object, ...] | None:
             return None
         trusted: list[str] = []
         for host in hosts:
-            if (type(host) is not str or not 1 <= len(host) <= 512
-                    or not host.isascii()
-                    or any(ord(ch) < 33 or ord(ch) > 126 for ch in host)
-                    or host in seen_hosts):
+            if not _member_endpoint(host) or host in seen_hosts:
                 return None
             seen_hosts.add(host)
             trusted.append(host)

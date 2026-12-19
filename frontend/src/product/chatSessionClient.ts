@@ -318,9 +318,15 @@ export async function renameCanonicalChat(threadId: string, title: string): Prom
   if (thread(value.thread, threadId).title !== title) invalid('The canonical title was not confirmed.');
 }
 export async function deleteCanonicalChat(threadId: string): Promise<void> {
+  const token = getAuthToken();
   const header = await getThread(threadId);
-  const value = await read(api.delete<{ thread: ConversationThread; deletion_state: string; complete: boolean }>('/api/v1/conversations/' + id(threadId) + '?expected_thread_version=' + header.version, opts()), getAuthToken(), 'Conversation deletion was not confirmed. Refresh before trying again.');
-  if (value.complete !== true || value.deletion_state !== 'deleted' || thread(value.thread, threadId).state !== 'deleted') invalid('The server did not confirm complete conversation deletion.');
+  if (token !== getAuthToken()) throw new ChatClientError('Your account changed before deletion was submitted. Reopen the conversation.', { kind: 'authorization' });
+  if ([header.tenant_id, header.owner_id].some(value => typeof value !== 'string' || !value || value.trim() !== value || value.length > 512)) invalid('The conversation owner could not be confirmed before deletion.');
+  const value = await read(api.delete<{ thread: ConversationThread; deletion_state: string; complete: boolean }>('/api/v1/conversations/' + id(threadId) + '?expected_thread_version=' + header.version, opts()), token, 'Conversation deletion was not confirmed. Keep it for recovery and retry Delete.');
+  const deleted = thread(value.thread, threadId);
+  if (value.complete !== true || value.deletion_state !== 'deleted' || deleted.state !== 'deleted'
+    || deleted.tenant_id !== header.tenant_id || deleted.owner_id !== header.owner_id
+    || deleted.version < header.version) invalid('The server did not confirm complete deletion of this conversation. Keep it for recovery and retry Delete.');
 }
 
 export type CanonicalChatExport = { filename: string; mediaType: string; content: string; messageCount: number; snapshotVersion: number };

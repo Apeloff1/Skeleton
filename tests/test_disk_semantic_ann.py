@@ -1,4 +1,6 @@
 import hashlib
+import os
+import stat
 import pytest
 from tests.test_learned_context_encoder import build_encoder
 from skeleton.retrieval.semantic_long_context import ContextualRanker,SemanticPolicy,document_spans
@@ -30,3 +32,45 @@ def test_disk_ann_real_shard_fanout_and_scope(tmp_path,worker_mode):
     with path.open("ab") as stream:stream.write(b"changed")
     with pytest.raises(OSError,match="changed"):
         index.search("feline",enc.query("feline").dense)
+
+
+@pytest.mark.parametrize("fail_sync", [False, True])
+def test_shard_publication_requires_writable_durable_files(tmp_path, monkeypatch, fail_sync):
+    """Windows requires a writable handle for fsync; failed sync publishes nothing."""
+    from skeleton.retrieval import disk_semantic_ann as ann
+    enc = build_encoder(tmp_path)
+    ranker = ContextualRanker(enc, SemanticPolicy(context_chars=128, min_cosine=.2))
+    root = tmp_path / "index"
+    root.mkdir(mode=0o700)
+    spans = document_spans("source-1", hashlib.sha256(b"cat").hexdigest(),
+                           "cat", [(0, 0, 3, "cat")], ranker.policy)
+    rows = ((span, enc.spans(span.context, [(span.local_start, span.local_end)])[0])
+            for span in spans)
+    original_sync = os.fsync
+    synchronized = []
+
+    def require_writable_sync(descriptor):
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
+            # Zero bytes change no file contents, but a readonly descriptor
+            # fails here even on hosts whose fsync permits readonly handles.
+            os.write(descriptor, b"")
+            if fail_sync:
+                raise OSError("durability unavailable")
+            synchronized.append(descriptor)
+        return original_sync(descriptor)
+
+    monkeypatch.setattr(ann.os, "fsync", require_writable_sync)
+    policy = DiskANNPolicy(shards=2)
+    if fail_sync:
+        with pytest.raises(OSError, match="durability unavailable"):
+            build_generation(root, "generation", rows, space=ranker.identity,
+                             source_snapshot="a" * 64, dimension=3, policy=policy)
+        assert not list(root.iterdir())
+    else:
+        made = build_generation(root, "generation", rows, space=ranker.identity,
+                                source_snapshot="a" * 64, dimension=3, policy=policy)
+        index = DiskANN(root / "generation", made["manifest_sha256"],
+                        expected_space=ranker.identity, expected_snapshot="a" * 64)
+        hits, _ = index.search("feline", enc.query("feline").dense, limit=1)
+        assert hits and hits[0].source_id == "source-1"
+        assert len(synchronized) == policy.shards + 1

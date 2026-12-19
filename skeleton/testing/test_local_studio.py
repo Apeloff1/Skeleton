@@ -20,6 +20,67 @@ PORT = 8710
 HOST = {"host": f"127.0.0.1:{PORT}"}
 
 
+def test_editor_recovers_windows_sharing_error_without_replacing_original_early(tmp_path, monkeypatch):
+    target = tmp_path / "core_loop.gd"
+    target.write_text("original\n", encoding="utf-8")
+    original_replace = Path.replace
+    staged = []
+
+    def replace(path, destination):
+        staged.append(path)
+        if len(staged) == 1:
+            assert target.read_text() == "original\n"
+            error = PermissionError("sharing violation")
+            error.winerror = 32
+            raise error
+        return original_replace(path, destination)
+
+    monkeypatch.setattr(ls.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "replace", replace)
+    ls._replace_edited_file(target, "saved\n")
+    assert target.read_bytes() == b"saved\n"
+    assert staged[0] == staged[1]
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_editor_sharing_deadline_preserves_original_and_cleans_own_staging(tmp_path, monkeypatch):
+    target = tmp_path / "core_loop.gd"
+    target.write_text("original\n", encoding="utf-8")
+    unrelated = tmp_path / ".another-save.studio-pending.tmp"
+    unrelated.write_text("another save", encoding="utf-8")
+    clock = iter([0.0, 0.0, 3.0])
+
+    def locked(path, destination):
+        error = PermissionError("sharing violation")
+        error.winerror = 32
+        raise error
+
+    monkeypatch.setattr(ls.sys, "platform", "win32")
+    monkeypatch.setattr(ls.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(ls.time, "sleep", lambda _: None)
+    monkeypatch.setattr(Path, "replace", locked)
+    with pytest.raises(PermissionError):
+        ls._replace_edited_file(target, "must not partially replace")
+    assert target.read_bytes() == b"original\n"
+    assert unrelated.read_text() == "another save"
+    assert set(tmp_path.iterdir()) == {target, unrelated}
+
+
+def test_editor_does_not_retry_or_change_permissions_for_other_failures(tmp_path, monkeypatch):
+    target = tmp_path / "core_loop.gd"
+    target.write_text("original\n", encoding="utf-8")
+
+    def denied(path, destination):
+        raise PermissionError("write protected")
+
+    monkeypatch.setattr(Path, "replace", denied)
+    monkeypatch.setattr(ls.time, "sleep", lambda _: pytest.fail("unexpected retry"))
+    with pytest.raises(PermissionError):
+        ls._replace_edited_file(target, "not saved")
+    assert target.read_bytes() == b"original\n"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def _proc(stdout: str = "", rc: int = 0) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess([], rc, stdout, "")
 

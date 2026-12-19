@@ -344,13 +344,43 @@ test('operator sitemap discovery is explicit, bounded and carried into the creat
 test('gain-of-function crawler formats and balanced dispatch are wired through the operator workspace', () => {
   const view = fs.readFileSync(workspacePath, 'utf8');
   const client = fs.readFileSync(clientPath, 'utf8');
-  assert.match(view, /frontier_strategy:\s*balancedFrontier\s*\?\s*'balanced'\s*:\s*'fifo'/);
+  assert.match(view, /frontier_strategy:\s*companionMode\s*\?\?\s*\(coverageFrontier\s*\?\s*'coverage'\s*:\s*balancedFrontier\s*\?\s*'balanced'\s*:\s*'fifo'\)/);
+  assert.match(view, /value=\{coverageFrontier\}/);
+  assert.match(view, /setBalancedFrontier\(value\);\s*if \(value\) \{ setCoverageFrontier\(false\); setCompanionMode\(null\);/);
+  assert.match(view, /setCoverageFrontier\(value\);\s*if \(value\) \{ setBalancedFrontier\(false\); setCompanionMode\(null\);/);
+  assert.match(view, /setCompanionMode\(old => old === mode \? null : mode\); setBalancedFrontier\(false\); setCoverageFrontier\(false\);/);
   assert.match(view, /value=\{balancedFrontier\}/);
   assert.match(view, /setBalancedFrontier\(false\)/);
   assert.match(view, /capture Markdown, CSV, JSON\/NDJSON and inert code or configuration documents/);
   assert.match(view, /HTML\/HTTP pagination links/);
   assert.match(client, /frontier_strategy\?:\s*'fifo'\s*\|\s*'balanced'/);
   assert.match(client, /canonical bounded frontier scheduling strategy/);
+});
+
+test('all seven frontier selections survive authenticated create, and none imply consent', async () => {
+  setup();
+  const body = {
+    idempotency_key: 'atlas-create', seeds: ['https://example.org/'], topics: ['design'],
+    max_requests: 1, max_documents: 1, max_bytes: 1048576, max_depth: 0,
+    consent: true, rights_acknowledged: true, discover_sitemaps: false,
+  };
+  const modes = ['fifo', 'balanced', 'coverage', 'companion', 'companion_curiosity', 'companion_scholar', 'companion_guardian'];
+  for (const mode of modes) {
+    response = { session: {
+      session_id: 'session-1', title: 'Bounded crawl', status: 'ready', version: 1, seeds: body.seeds,
+      limits: { frontier_strategy: mode, max_requests: 1, max_documents: 1, max_total_bytes: 1048576, max_depth: 0 },
+      counters: { requests: 0, bytes: 0, documents: 0, failures: 0 }, frontier_count: 0, source_count: 0,
+      consent_current: true, consent_expires_at: '2026-12-13T07:00:00Z', queue: [],
+    } };
+    const input = { ...body, frontier_strategy: mode, idempotency_key: 'atlas-create-' + mode };
+    const created = await client.createCrawl(input);
+    assert.equal(created.limits.frontier_strategy, mode);
+    assert.deepEqual(posts.at(-1), { url: '/api/dragon-academy/crawler/sessions', body: input });
+    await assert.rejects(client.createCrawl({ ...input, consent: false }), /acknowledge capture rights/);
+    await assert.rejects(client.createCrawl({ ...input, rights_acknowledged: false }), /acknowledge capture rights/);
+  }
+  await assert.rejects(client.createCrawl({ ...body, frontier_strategy: 'unbounded' }), /canonical bounded frontier/);
+  assert.equal(posts.length, modes.length, 'invalid choices and missing consent must never dispatch');
 });
 
 test('panel and surrounding workspace compile as TSX', () => {

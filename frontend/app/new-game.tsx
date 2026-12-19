@@ -10,6 +10,10 @@ import React from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
+import StudioLoginGate from '../src/auth/StudioLoginGate';
+import { getAuthEpoch, subscribeAuthChanges } from '../src/auth/gameforgeAuth';
+import { useGodotDownload } from '../src/forgeGateway/useGodotDownload';
+import type { RunPayload } from '../src/skeletonForge/types';
 import { withScreenGuard } from '../src/components/withScreenGuard';
 import { Screen } from '../src/components/primitives';
 import { NewGameView, briefError } from '../src/forgeGateway/NewGameView';
@@ -18,6 +22,11 @@ import type { Playtest } from '../src/forgeGateway/model';
 import { useGameBuild } from '../src/forgeGateway/useGameBuild';
 
 function NewGameRoute() {
+  const epoch = React.useSyncExternalStore(subscribeAuthChanges, getAuthEpoch, getAuthEpoch);
+  return <StudioLoginGate title="Game Builder"><GameSession key={epoch} /></StudioLoginGate>;
+}
+
+function GameSession() {
   const router = useRouter();
   const params = useLocalSearchParams<{ build?: string; brief?: string }>();
   const resumeId = typeof params.build === 'string' && params.build ? params.build : null;
@@ -25,7 +34,19 @@ function NewGameRoute() {
   const [playtest, setPlaytest] = React.useState<Playtest>('auto');
   const [validationError, setValidationError] = React.useState<string | null>(null);
   const [unavailable, setUnavailable] = React.useState<string | null>(null);
-  const { state, start, reset } = useGameBuild(resumeId);
+  const { state, start, reset, follow, historyError } = useGameBuild(resumeId);
+  const source = React.useMemo<RunPayload | null>(() => {
+    if (state.kind !== 'done' || state.summary.phase !== 'succeeded') return null;
+    const result = state.view.result;
+    if (!result || result.execution_id !== state.executionId || result.ok !== true) return null;
+    const receipt = result.source_export as (RunPayload['source_export'] & { origin?: string }) | undefined;
+    if (receipt?.origin !== 'gateway_transport' || receipt.status !== 'ready') return null;
+    return {
+      succeeded: true, source_export: receipt, files: result.files as RunPayload['files'],
+      source_manifest: result.source_manifest as RunPayload['source_manifest'],
+    };
+  }, [state]);
+  const download = useGodotDownload(source);
 
   React.useEffect(() => {
     const ctl = new AbortController();
@@ -68,7 +89,10 @@ function NewGameRoute() {
           onPlaytestChange={setPlaytest}
           onSubmit={() => { void submit(); }}
           onReset={again}
-          onOpenBuilds={() => router.push('/my-builds')}
+          download={download}
+          historyError={historyError}
+          onCheckBuild={id => void follow(id)}
+          onOpenBuilds={() => router.push('/my-builds?source=forge')}
         />
       </ScrollView>
     </Screen>

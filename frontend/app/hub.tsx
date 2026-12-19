@@ -51,10 +51,8 @@ import { usePowerAwareness } from '../src/hooks/usePowerAwareness';
 import { useStability } from '../src/hooks/useStability';
 import { useMobileOptimization } from '../src/hooks/useMobileOptimization';
 
-// Boot the global ngrok tunnel heartbeat + resilient network layer
-// 2026-02 — Moved out of module scope into a deferred microtask so a
-// failure here can never block hub.tsx from even being imported. Any
-// throw becomes a console warning instead of a bundle-time crash.
+// Only an interactive app owns the global tunnel heartbeat. Expo also
+// evaluates this route in Node when rendering the static web bundle.
 import { startHeartbeat as _startTunnelHeartbeat } from '../src/utils/resilientNet';
 
 
@@ -228,7 +226,7 @@ const WebView: React.FC<any> = (props) => {
   }
   return <W {...props} />;
 };
-if (typeof setTimeout === 'function') {
+if (!process.env.EXPO_SERVER && typeof setTimeout === 'function') {
   setTimeout(() => {
     try { _startTunnelHeartbeat(); }
     catch (e) { console.warn('[hub] tunnel heartbeat failed to start:', e); }

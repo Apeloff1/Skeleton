@@ -9,6 +9,7 @@ tombstone semantics. Derived vector/graph indexes may rebuild from this state.
 from __future__ import annotations
 
 from skeleton.persistence.mongo_source_epoch import (
+    RequiredSourceEpochOwner, durable_source_database,
     fence_memory_commit, fence_memory_tombstone,
 )
 
@@ -1058,7 +1059,7 @@ class SQLiteMemoryRepository:
             self._connection.close()
 
 
-class MongoMemoryRepository:
+class MongoMemoryRepository(RequiredSourceEpochOwner):
     """Async Mongo-backed canonical memory authority with injected database.
 
     The class intentionally depends only on the database/collection protocol,
@@ -1078,7 +1079,10 @@ class MongoMemoryRepository:
         prefix = str(collection_prefix).strip()
         if not namespace or not prefix:
             raise ValueError("repository_namespace and collection_prefix are required")
+        database = durable_source_database(database, canonical_source_epoch, source="memory")
         self.canonical_source_epoch = canonical_source_epoch
+        if getattr(canonical_source_epoch, "source_binding", None) is not None:
+            self.require_source_epoch(canonical_source_epoch)
         self.repository_namespace = namespace
         self.records = database[f"{prefix}_records"]
         self.idempotency = database[f"{prefix}_idempotency"]

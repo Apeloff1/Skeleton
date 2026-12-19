@@ -4306,6 +4306,41 @@ class LocalModelAdapter(ProviderAdapter):
                     raise ProviderPolicyError("guarded local response lacks verified delivery receipt")
                 result = generation.result
                 receipt = generation.receipt
+                if self.guarded_service.guard.require_bound_review:
+                    from dataclasses import asdict
+                    from .compose_activation import ExecutionScopedMongoGuardedActivation
+                    from skeleton.persistence.mongo_source_epoch import DeliveryAuthorizationReceipt
+                    phase_hashes = (receipt.preflight_binding_sha256, receipt.postflight_binding_sha256)
+                    gate = self.guarded_service.activation_gate
+                    anchor = getattr(gate, "_reviewer_trust_anchor", None)
+                    authorized = generation.delivery_authorization
+                    if (any(type(value) is not str or len(value) != 64
+                            or any(ch not in "0123456789abcdef" for ch in value)
+                            for value in phase_hashes)
+                            or phase_hashes[0] == phase_hashes[1]
+                            or type(receipt.review_generation_id) is not str
+                            or not receipt.review_generation_id
+                            or receipt.review_policy_sha256 != getattr(anchor, "review_policy_sha256", None)):
+                        raise ProviderPolicyError("bound local review receipt is incomplete or mismatched")
+                    if (type(gate) is not ExecutionScopedMongoGuardedActivation
+                            or type(authorized) is not DeliveryAuthorizationReceipt):
+                        raise ProviderPolicyError("reviewed output lacks backend delivery authorization")
+                    try:
+                        DeliveryAuthorizationReceipt.from_wire(authorized.to_wire())
+                        identity = dict(execution_id=request.execution_id, tenant_id=request.tenant_id,
+                            actor_id=authorized.actor_id, context_id=request.context_id,
+                            request_digest=local_request.digest, source_binding_sha256=gate.source_binding.digest)
+                        canonical = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
+                        expected_request = hashlib.sha256(b"skeleton.execution-delivery-request.v2\0" + canonical(identity)).hexdigest()
+                        expected_review = hashlib.sha256(b"skeleton.execution-delivery-review.v2\0" + canonical(asdict(receipt))).hexdigest()
+                        if (authorized.request_sha256 != expected_request
+                                or authorized.reviewer_generation_sha256 != expected_review
+                                or authorized.tenant_id != request.tenant_id
+                                or authorized.binding_sha256 != gate.source_binding.digest
+                                or authorized.output_sha256 != receipt.response_sha256):
+                            raise ValueError
+                    except Exception:
+                        raise ProviderPolicyError("backend delivery authorization does not match execution") from None
                 if (receipt.request_digest != local_request.digest
                         or receipt.context_root != local_request.context_digest
                         or not receipt.token_echo_sha256

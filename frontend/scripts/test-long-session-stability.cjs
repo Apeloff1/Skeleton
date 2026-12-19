@@ -834,3 +834,54 @@ test('Synergy service aborts stuck session network I/O within its finite budget'
     console.error = previousError;
   }
 });
+
+// Exercise Expo's actual server/client substitution. The native client has
+// no document either, so a DOM availability check would disable it too.
+for (const [target, platform, isServer] of [
+  ['static web', 'web', true],
+  ['interactive web', 'web', false],
+  ['native', 'android', false],
+]) {
+  test(target + ' owns the expected hub, prewarm and thermal timers', () => {
+    const { transformFileSync } = require('@babel/core');
+    const timeouts = new Map();
+    const intervals = new Set();
+    let heartbeats = 0;
+    function load(filename) {
+      const { code } = transformFileSync(path.join(ROOT, filename), {
+        cwd: ROOT, caller: { name: 'metro', platform, isServer, isDev: false },
+      });
+      const mod = { exports: {} };
+      const run = compileFunction(code, [
+        'require', 'module', 'exports', 'setTimeout', 'setInterval', 'clearInterval',
+      ], { filename });
+      run(id => {
+        if (id.startsWith('@babel/runtime/') || id === 'react') return require(id);
+        if (id === '../src/components/withScreenGuard') return { withScreenGuard: component => component };
+        if (id === '../src/utils/bootTracer') return { traceStepSync() {} };
+        if (id === '../src/utils/resilientNet') return { startHeartbeat() { heartbeats++; } };
+        return {}; // Unmounted route dependencies have no work in this test.
+      }, mod, mod.exports, (fn, ms) => {
+        assert.ok(!timeouts.has(ms), 'duplicate task at ' + ms);
+        timeouts.set(ms, fn);
+      }, (fn, ms) => {
+        assert.equal(ms, 30000);
+        intervals.add(fn);
+        return fn;
+      }, fn => intervals.delete(fn));
+      return mod.exports;
+    }
+    load('app/hub.tsx');
+    load('src/services/tripleBuffer.ts');
+    const { getThermalGuard } = load('src/utils/thermalGuard.ts');
+    const guard = getThermalGuard();
+    assert.equal(guard, getThermalGuard());
+    assert.equal(guard.getState().level, 'cool');
+    assert.deepEqual([...timeouts.keys()], isServer ? [] : [0, 2000]);
+    timeouts.get(0)?.();
+    assert.equal(heartbeats, isServer ? 0 : 1);
+    assert.equal(intervals.size, isServer ? 0 : 1);
+    guard.destroy();
+    assert.equal(intervals.size, 0);
+  });
+}

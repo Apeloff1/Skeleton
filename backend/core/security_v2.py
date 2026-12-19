@@ -130,11 +130,24 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
 # ════════════════════════════════════════════════════════════════════════════
 #  5. Bcrypt helpers (work-factor 12 + lazy migration)
 # ════════════════════════════════════════════════════════════════════════════
+#: bcrypt only ever reads the first 72 bytes of a secret. bcrypt < 5 dropped the
+#: rest silently; bcrypt 5 raises ValueError instead. Every hash already stored
+#: was produced from the first 72 UTF-8 bytes, so truncating explicitly here
+#: keeps those hashes verifiable on bcrypt 4 and 5 alike (and matches
+#: routes.gameforge_auth.hash_password). Pre-hashing would orphan them.
+BCRYPT_MAX_PASSWORD_BYTES = 72
+
+
+def bcrypt_secret(password: str) -> bytes:
+    """The exact bytes bcrypt consumes for ``password`` (UTF-8, first 72 bytes)."""
+    return password.encode("utf-8")[:BCRYPT_MAX_PASSWORD_BYTES]
+
+
 def bcrypt_hash(password: str, *, rounds: int = 12) -> str:
     """Hash a password with bcrypt (work-factor 12 = ~250 ms on modern CPUs)."""
     try:
         import bcrypt
-        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=rounds)).decode("utf-8")
+        return bcrypt.hashpw(bcrypt_secret(password), bcrypt.gensalt(rounds=rounds)).decode("utf-8")
     except ImportError:
         raise RuntimeError("bcrypt not installed")
 
@@ -146,7 +159,7 @@ def bcrypt_verify(password: str, hashed: str) -> tuple[bool, bool]:
     """
     try:
         import bcrypt
-        ok = bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+        ok = bcrypt.checkpw(bcrypt_secret(password), hashed.encode("utf-8"))
         # bcrypt hashes look like $2b$<rounds>$<salt><hash>
         try:
             rounds = int(hashed.split("$")[2])

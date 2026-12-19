@@ -30,6 +30,17 @@ _TOKEN = "service-contract-test-" + ("x" * 32)
     "http://skeleton:99999",
     "http://skeleton:abc",
     "http://skeleton:0",
+    "http://skeleton:",
+    "http://skeleton:08001",
+    "http://[::1]extra:8001",
+    "http://[::1]:/",
+    "http://[fe80::1%25eth0]:8001",
+    "http://127.1:8001",
+    "http://127.000.0.1:8001",
+    "http://2130706433:8001",
+    "http://0x7f.0.0.1:8001",
+    "http://127.0.0.256:8001",
+    "http://" + ("a" * 64) + ".internal",
     "http://skeleton:8001//",
     "http://%73keleton:8001",
     "http://.skeleton",
@@ -54,6 +65,8 @@ def test_base_url_rejects_ambiguous_or_auth_bearing_authority(url):
     ("https://engine.internal:8443", "https://engine.internal:8443"),
     ("http://127.0.0.1:8001", "http://127.0.0.1:8001"),
     ("http://[::1]:8001", "http://[::1]:8001"),
+    ("HTTPS://[2001:0DB8:0:0::1]:65535/", "https://[2001:db8::1]:65535"),
+    ("https://SKELETON-1.Docker:443/", "https://skeleton-1.docker:443"),
 ])
 def test_canonical_docker_loopback_and_tls_origins_remain_valid(base, expected):
     cfg = engine.EngineClientConfig(base_url=base, service_token=_TOKEN)
@@ -180,11 +193,13 @@ def test_positive_finite_timeout_preserves_existing_contract():
     ("SKELETON_INTERNAL_URL", " http://skeleton:8001"),
     ("SKELETON_INTERNAL_URL", "http://skeleton:8001 "),
     ("SKELETON_INTERNAL_URL", "http://skeleton:8001\n"),
+    ("SKELETON_INTERNAL_URL", " \t"),
     ("SKL_ENGINE_SERVICE_TOKEN", _TOKEN + " "),
     ("SKL_ENGINE_SERVICE_TOKEN", "\n" + _TOKEN),
     ("SKL_ENGINE_SERVICE_TOKEN", _TOKEN + "\r"),
     ("SKL_ENGINE_SERVICE_PRINCIPAL", "operator\nInjected: header"),
     ("SKL_ENGINE_SERVICE_PRINCIPAL", " operator"),
+    ("SKL_ENGINE_SERVICE_PRINCIPAL", ""),
 ])
 def test_operator_environment_never_normalizes_malformed_engine_authority(
     monkeypatch, setting, value,

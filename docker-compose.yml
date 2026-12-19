@@ -20,6 +20,8 @@ services:
   # Skeleton API (hexagonal v16 rewrite)
   # ==========================================================================
   skeleton:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: .
       dockerfile: Dockerfile
@@ -57,6 +59,8 @@ services:
       - SKL_ENGINE_QUOTA_STATE_PATH=/app/data/engine_quota.sqlite
       - SKL_ENGINE_PRESSURE_STATE_PATH=/app/data/engine_pressure.sqlite
       - SKL_GOVERNANCE_LIFECYCLE_PATH=/app/data/governance_lifecycle.sqlite
+      - SKL_ORGANISM_STATE_ROOT=/app/data
+      - APP_SERVICES_DATA_DIR=/app/data/app_services
       # Engine-owned forge seals and sealed-vault material persist across
       # container replacement; values come from local setup, never the image.
       - GF_SEAL_SECRET=${GF_SEAL_SECRET:?GF_SEAL_SECRET must be initialized by Skeleton setup}
@@ -90,7 +94,7 @@ services:
       mongo:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v1/health/live', timeout=5).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v1/health/ready', timeout=5).read()"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -108,6 +112,8 @@ services:
   # both backend/ and skeleton/ into the image — the guarded shims in
   # services/{cag,mag}.py then resolve to the canonical skeleton modules.
   backend:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -143,6 +149,16 @@ services:
       # Durable build artifacts share the backend_data volume, never the 64MiB /tmp tmpfs.
       - GALAXY_BUILDS_VAULT_DIR=/app/data/builds_vault
       - CURIOSITY_DATA_ROOT=/app/data/curiosity
+      - SKL_ORGANISM_STATE_ROOT=/app/data
+      - PRODUCT_CONTROL_ROOT=/app/data/product-control
+      - SKELETON_BACKEND_CORE_DB=/app/data/backend_core_v1.sqlite3
+      # The webhook owner rejects missing or invalid keys. Global migration
+      # also needs an explicitly named administrator and tenant.
+      - SKELETON_BACKEND_CORE_KEKS=${SKELETON_BACKEND_CORE_KEKS:-}
+      - SKELETON_BACKEND_CORE_ACTIVE_KEK=${SKELETON_BACKEND_CORE_ACTIVE_KEK:-}
+      - SKELETON_BACKEND_CORE_CURSOR_KEY=${SKELETON_BACKEND_CORE_CURSOR_KEY:-}
+      - SKELETON_BACKEND_CORE_OPERATOR=${SKELETON_BACKEND_CORE_OPERATOR:-}
+      - SKELETON_BACKEND_CORE_OPERATOR_TENANT=${SKELETON_BACKEND_CORE_OPERATOR_TENANT:-}
       - CURIOSITY_IDLE_ENABLED=${CURIOSITY_IDLE_ENABLED:-false}
       - GF_SEAL_SECRET=${GF_SEAL_SECRET:?GF_SEAL_SECRET must be initialized by Skeleton setup}
       - GF_KEYHOLDER_SEED=${GF_KEYHOLDER_SEED:?GF_KEYHOLDER_SEED must be initialized by Skeleton setup}
@@ -162,6 +178,7 @@ services:
       - JEEVES_PRIMARY_MODEL_ID=${JEEVES_PRIMARY_MODEL_ID:-jeeves}
       - SKL_DRAGON_PRACTICE_DB_PATH=/app/data/dragon_practice.sqlite
       - SKL_DRAGON_KNOWLEDGE_DB_PATH=/app/data/dragon_knowledge.sqlite
+      - SKL_DRAGON_GAME_CORPUS_DB_PATH=/app/data/dragon_game_corpus.sqlite
       - SKL_DRAGON_RUNTIME_BOOTSTRAP=${SKL_DRAGON_RUNTIME_BOOTSTRAP:-1}
     volumes:
       - backend_data:/app/data
@@ -183,6 +200,8 @@ services:
   # Frontend Service (Expo)
   # ==========================================================================
   frontend:
+    # Reap orphaned children and forward termination to the application.
+    init: true
     build:
       context: ./frontend
       args:
@@ -191,6 +210,11 @@ services:
       target: ${FRONTEND_BUILD_TARGET:-development}
     container_name: tutolage-frontend
     restart: unless-stopped
+    # Both Expo and nginx listen on unprivileged ports; neither needs capabilities.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:${FRONTEND_CONTAINER_PORT:-3000}"
     environment:

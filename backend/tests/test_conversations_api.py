@@ -300,7 +300,7 @@ def test_delete_executes_governed_propagation_before_claiming_completion(
         version=2,
         message_sequence=original.message_sequence,
         active_branch_id=original.active_branch_id,
-        state=ConversationThreadState.DELETING,
+        state=ConversationThreadState.DELETED,
         title=original.title,
         data_class=original.data_class,
     )

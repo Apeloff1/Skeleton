@@ -36,9 +36,12 @@ jobs:
             /.env.example
             /Dockerfile
             /Dockerfile.dockerignore
+            /Dockerfile.guarded
+            /Dockerfile.guarded.dockerignore
             /README.md
             /docker-compose.yml
             /docker-compose.hot.yml
+            /docker-compose.guarded.yml
             /pyproject.toml
             /requirements.txt
             /backend/

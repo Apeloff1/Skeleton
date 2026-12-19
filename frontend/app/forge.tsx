@@ -30,6 +30,26 @@ const C = {
   text: '#eef2fb', muted: '#8a96b2', accent: '#34D399', good: '#43d39e',
 };
 
+// Parse acknowledgement before changing a preview, saved identity or vault status.
+// HTTP errors and 200 error envelopes are never completed creator operations.
+async function forgeResponse(response: Response): Promise<any> {
+  const data = await response.json();
+  if (!response.ok || !data || typeof data !== 'object' || Array.isArray(data)
+    || data.error || data.ok === false) throw new Error('Forge request was not confirmed');
+  return data;
+}
+function forgeSpec(data: any): any {
+  if (!data || typeof data.name !== 'string' || !Array.isArray(data.geometry)
+    || !Array.isArray(data.palette) || data.palette.some((color: unknown) => typeof color !== 'string')) {
+    throw new Error('Forge returned an invalid asset');
+  }
+  return data;
+}
+function confirmedCount(data: any, key: string): number {
+  if (!Number.isSafeInteger(data[key]) || data[key] < 0) throw new Error('Forge acknowledgement is incomplete');
+  return data[key];
+}
+
 export default function UniversalForge() {
   const router = useRouter();
   const params = useLocalSearchParams<{ category?: string; label?: string; surprise?: string; era?: string; skin?: string; axes?: string; build?: string }>();
@@ -72,33 +92,67 @@ export default function UniversalForge() {
   const [inscPlace, setInscPlace] = useState('auto');
   const [inscCustomPlace, setInscCustomPlace] = useState('');
   const [savingPack, setSavingPack] = useState(false);
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const variantsRequest = React.useRef(0);
+  const operation = React.useRef<AbortController | null>(null);
+  const page = React.useRef(new AbortController());
+  const currentCategory = React.useRef(category);
+  currentCategory.current = category;
   const [buildPacks, setBuildPacks] = useState<any[]>([]);
   const [axisQuery, setAxisQuery] = useState('');
 
   const base = `${API}/api/galaxy-studio/forge`;
 
+  useEffect(() => {
+    const controller = new AbortController();
+    page.current = controller;
+    setSpec(null); setPalette([]); setSavedId(null); setVariants([]);
+    setPresets([]); setShowPresets(false); setLibItems([]); setLibSel({}); setStatus('');
+    setBusy(false); setSaving(false); setSavingPack(false); setVaultBusy(false);
+    operation.current = null;
+    return () => { controller.abort(); operation.current?.abort(); };
+  }, [category]);
+  const begin = useCallback(() => {
+    if (page.current.signal.aborted || currentCategory.current !== category || operation.current) return null;
+    const controller = new AbortController();
+    operation.current = controller;
+    return controller;
+  }, [category]);
+  const end = useCallback((controller: AbortController) => {
+    if (operation.current === controller) operation.current = null;
+  }, []);
+
   const loadMeta = useCallback(async () => {
+    const signal = page.current.signal;
     const [c, s] = await Promise.allSettled([
-      apiFetch(`${base}/capacity`, { timeoutMs: 15000 }),
-      apiFetch(`${base}/styles`, { timeoutMs: 15000 }),
+      apiFetch(`${base}/capacity`, { timeoutMs: 15000, signal }),
+      apiFetch(`${base}/styles`, { timeoutMs: 15000, signal }),
     ]);
+    if (signal.aborted) return;
     // Only accept well-formed payloads: an error body ({detail}) must not reach the renderers.
-    try { if (c.status === 'fulfilled' && c.value.ok) setCap(await c.value.json()); } catch { /* capacity is optional */ }
+    try {
+      if (c.status === 'fulfilled') {
+        const capacity = await forgeResponse(c.value);
+        if (!signal.aborted && Number.isSafeInteger(capacity.forge) && Number.isSafeInteger(capacity.capacity)) setCap(capacity);
+      }
+    } catch { /* capacity is optional */ }
     try {
       if (s.status === 'fulfilled' && s.value.ok) {
-        const opts = await s.value.json();
+        const opts = await forgeResponse(s.value);
+        if (signal.aborted) return;
         if (opts && Array.isArray(opts.skin_styles) && Array.isArray(opts.complexity)
           && Array.isArray(opts.intricacy) && Array.isArray(opts.detail_level)) setStyleOpts(opts);
         else setStatus('Style options are unavailable right now.');
       } else {
         setStatus(`Style options are unavailable right now${s.status === 'fulfilled' ? ` (HTTP ${s.value.status})` : ''}.`);
       }
-    } catch { setStatus('Style options are unavailable right now.'); }
-  }, [base]);
+    } catch { if (!signal.aborted) setStatus('Style options are unavailable right now.'); }
+  }, [base, category]);
   useEffect(() => { loadMeta(); }, [loadMeta]);
 
   const generate = useCallback(async () => {
-    setBusy(true); setStatus(''); setSavedId(null);
+    const controller = begin(); if (!controller) return;
+    setBusy(true); setStatus('');
     try {
       const body = JSON.stringify({ category, era, use_llm: useLLM, user_prompt: prompt,
         skin_style: skinStyle || null, complexity, intricacy, detail_level: detailLevel,
@@ -108,10 +162,11 @@ export default function UniversalForge() {
           placement: inscPlace === 'custom' ? (inscCustomPlace.trim() || 'auto') : inscPlace } : null });
       const r = await apiFetch(`${base}/generate`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-        timeoutMs: useLLM ? 90000 : 25000,
+        timeoutMs: useLLM ? 90000 : 25000, signal: controller.signal,
       });
-      const d = await r.json();
-      setSpec(d); setPalette(d.palette || []);
+      const d = forgeSpec(await forgeResponse(r));
+      if (controller.signal.aborted) return;
+      setSavedId(null); setSpec(d); setPalette(d.palette);
       setSelSwatch(0); setPartColors({}); setSelectedPart(null);
       if (d.detail) {
         setSkinStyle(d.skin_style || '');
@@ -122,9 +177,10 @@ export default function UniversalForge() {
         setTreatment(d.treatment || 'none');
         setInscribe(!!d.inscription);
       }
-      setStatus(d.llm_enriched ? '✨ AI-enriched' : 'Generated');
-    } catch { setStatus('Generate failed'); } finally { setBusy(false); }
-  }, [base, category, era, useLLM, prompt, skinStyle, complexity, intricacy, detailLevel, axes, treatment, inscribe, palette, selSwatch, inscScript, inscText, inscPlace, inscCustomPlace]);
+      setStatus(d.llm_enriched === true ? '✨ AI-enriched' : useLLM ? 'Generated procedurally · AI enrichment was not confirmed' : 'Generated procedurally');
+    } catch { if (!controller.signal.aborted) setStatus('Generate failed · your previous asset is preserved'); }
+    finally { end(controller); if (!controller.signal.aborted) setBusy(false); }
+  }, [base, category, era, useLLM, prompt, skinStyle, complexity, intricacy, detailLevel, axes, treatment, inscribe, palette, selSwatch, inscScript, inscText, inscPlace, inscCustomPlace, begin, end]);
 
   // ── Variations carousel — 6 deterministic seed-mutated previews (light,
   //    concurrency-capped) so a creator can pick a game-ready look fast. ──
@@ -132,25 +188,32 @@ export default function UniversalForge() {
     if (!category) { setVariants([]); return; }
     const axStr = encodeURIComponent(JSON.stringify(axes || {}));
     const seeds = [3, 17, 42, 88, 131, 207];
+    const signal = page.current.signal;
+    const request = ++variantsRequest.current;
+    setVariants([]);
     try {
       const res = await Promise.allSettled(seeds.map((s) =>
-        apiFetch(`${base}/asset?id=${encodeURIComponent(category)}&era=${era}&seed=${s}&axes=${axStr}`, { timeoutMs: 12000 }).then((r) => r.json())));
-      setVariants(res.map((r, i) => r.status === 'fulfilled'
+        apiFetch(`${base}/asset?id=${encodeURIComponent(category)}&era=${era}&seed=${s}&axes=${axStr}`, { timeoutMs: 12000, signal }).then(forgeResponse)));
+      if (signal.aborted || request !== variantsRequest.current) return;
+      setVariants(res.map((r, i) => r.status === 'fulfilled' && typeof r.value?.name === 'string' && Array.isArray(r.value?.thumb_palette)
         ? { seed: seeds[i], name: r.value?.name, pal: r.value?.thumb_palette || [] } : null).filter(Boolean) as any[]);
     } catch { /* ignore */ }
   }, [base, category, era, axes]);
   useEffect(() => { loadVariants(); }, [loadVariants]);
 
   const pickVariant = useCallback(async (seed: number) => {
+    const controller = begin(); if (!controller) return;
     setBusy(true); setStatus('');
     try {
       const axStr = encodeURIComponent(JSON.stringify(axes || {}));
-      const r = await apiFetch(`${base}/asset?id=${encodeURIComponent(category)}&era=${era}&seed=${seed}&axes=${axStr}&full=1`, { timeoutMs: 20000 });
-      const d = await r.json();
-      setSpec(d); setPalette(d.palette || []); setSelSwatch(0); setPartColors({}); setSelectedPart(null);
+      const r = await apiFetch(`${base}/asset?id=${encodeURIComponent(category)}&era=${era}&seed=${seed}&axes=${axStr}&full=1`, { timeoutMs: 20000, signal: controller.signal });
+      const d = forgeSpec(await forgeResponse(r));
+      if (controller.signal.aborted) return;
+      setSavedId(null); setSpec(d); setPalette(d.palette); setSelSwatch(0); setPartColors({}); setSelectedPart(null);
       setStatus(`Variant ✓`);
-    } catch { setStatus('Variant failed'); } finally { setBusy(false); }
-  }, [base, category, era, axes]);
+    } catch { if (!controller.signal.aborted) setStatus('Variant failed · your previous asset is preserved'); }
+    finally { end(controller); if (!controller.signal.aborted) setBusy(false); }
+  }, [base, category, era, axes, begin, end]);
 
   // Forge Hub "Surprise Me" → auto-generate this random forge once styles load.
   const didAutoGen = React.useRef(false);
@@ -200,18 +263,24 @@ export default function UniversalForge() {
   }, [buildId, base]);
 
   const savePack = useCallback(async () => {
+    const controller = begin(); if (!controller) return;
     setSavingPack(true);
     try {
-      await apiFetch(`${base}/style-packs`, {
+      const r = await apiFetch(`${base}/style-packs`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: `${label} look`, icon: '⭐', skin_style: skinStyle || null,
           axes, treatment: treatment === 'none' ? null : treatment, intricacy }),
-        timeoutMs: 15000,
+        timeoutMs: 15000, signal: controller.signal,
       });
+      const d = await forgeResponse(r);
+      if (typeof d.key !== 'string' || !d.key || d.custom !== true) throw new Error('Missing style pack receipt');
+      if (controller.signal.aborted) return;
       await loadMeta();
+      if (controller.signal.aborted) return;
       setStatus('⭐ Saved as a Style Pack');
-    } catch { setStatus('Pack save failed'); } finally { setSavingPack(false); }
-  }, [base, label, skinStyle, axes, treatment, intricacy, loadMeta]);
+    } catch { if (!controller.signal.aborted) setStatus('Pack save failed · refresh before retrying'); }
+    finally { end(controller); if (!controller.signal.aborted) setSavingPack(false); }
+  }, [base, label, skinStyle, axes, treatment, intricacy, loadMeta, begin, end]);
 
   const assignColor = useCallback((color: string) => {
     if (selectedPart !== null) { setPartColors((m) => ({ ...m, [selectedPart]: color })); return; }
@@ -221,17 +290,20 @@ export default function UniversalForge() {
   }, [palette, selSwatch, selectedPart]);
 
   const loadPresets = useCallback(async (off = 0) => {
+    const signal = page.current.signal;
     setLoadingPresets(true);
     try {
-      const r = await apiFetch(`${base}/presets?category=${encodeURIComponent(category)}&era=${era}&offset=${off}&limit=60`, { timeoutMs: 20000 });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
+      const r = await apiFetch(`${base}/presets?category=${encodeURIComponent(category)}&era=${era}&offset=${off}&limit=60`, { timeoutMs: 20000, signal });
+      const d = await forgeResponse(r);
+      if (signal.aborted) return;
       setPresets(Array.isArray(d?.presets) ? d.presets : []); setPresetOffset(off); setShowPresets(true);
-    } catch { setStatus('Could not load presets'); } finally { setLoadingPresets(false); }
+    } catch { if (!signal.aborted) setStatus('Could not load presets'); } finally { if (!signal.aborted) setLoadingPresets(false); }
   }, [base, category, era]);
 
   const loadPreset = useCallback((p: any) => {
-    setSpec({ ...p, llm_enriched: false }); setPalette(p.palette || []);
+    if (operation.current) return;
+    try { forgeSpec(p); } catch { setStatus('Preset failed · invalid asset response'); return; }
+    setSavedId(null); setSpec({ ...p, llm_enriched: false }); setPalette(p.palette || []);
     setSelSwatch(0); setPartColors({}); setSelectedPart(null);
     setShowPresets(false); setStatus(`Loaded preset · ${p.name}`);
   }, []);
@@ -242,26 +314,35 @@ export default function UniversalForge() {
   const [libSel, setLibSel] = useState<Record<string, boolean>>({});
   const [libBuild, setLibBuild] = useState('');
   const loadLibrary = useCallback(async () => {
+    const signal = page.current.signal;
     try {
-      const r = await apiFetch(`${base}/list?category=${encodeURIComponent(category)}&limit=100`, { timeoutMs: 20000 });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json(); setLibItems(Array.isArray(d?.items) ? d.items : []);
-    } catch { setStatus('Could not load library'); }
+      const r = await apiFetch(`${base}/list?category=${encodeURIComponent(category)}&limit=100`, { timeoutMs: 20000, signal });
+      const d = await forgeResponse(r);
+      if (signal.aborted) return;
+      setLibItems(Array.isArray(d?.items) ? d.items : []);
+    } catch { if (!signal.aborted) setStatus('Could not load library'); }
   }, [base, category]);
   const bulkMount = useCallback(async () => {
     const ids = Object.keys(libSel).filter((k) => libSel[k]);
     if (!ids.length || !libBuild.trim()) { Alert.alert('Pick assets + Build ID', 'Select assets and enter a Build ID.'); return; }
+    const controller = begin(); if (!controller) return;
+    setVaultBusy(true);
     try {
       const r = await apiFetch(`${base}/mount`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ construct_ids: ids, build_id: libBuild.trim() }), timeoutMs: 20000,
+        body: JSON.stringify({ construct_ids: ids, build_id: libBuild.trim() }), timeoutMs: 20000, signal: controller.signal,
       });
-      const d = await r.json(); setStatus(`Mounted ${d.mounted} to ${libBuild.trim()} ✓`); setLibSel({});
-    } catch { setStatus('Bulk mount failed'); }
-  }, [base, libSel, libBuild]);
+      const d = await forgeResponse(r); const count = confirmedCount(d, 'mounted');
+      if (d.build_id !== libBuild.trim()) throw new Error('Build receipt mismatch');
+      if (controller.signal.aborted) return;
+      setStatus(`Server reported ${count} asset mount change(s) to ${libBuild.trim()}`); setLibSel({});
+    } catch { if (!controller.signal.aborted) setStatus('Bulk mount failed · refresh before retrying'); }
+    finally { end(controller); if (!controller.signal.aborted) setVaultBusy(false); }
+  }, [base, libSel, libBuild, begin, end]);
 
   const save = useCallback(async () => {
     if (!spec) return;
+    const controller = begin(); if (!controller) return;
     setSaving(true); setStatus('');
     try {
       const baked = (spec.geometry || []).map((g: any, i: number) => ({
@@ -270,31 +351,42 @@ export default function UniversalForge() {
       const r = await apiFetch(`${base}/save`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ spec: { ...spec, palette, geometry: baked }, construct_id: savedId }),
-        timeoutMs: 20000,
+        timeoutMs: 20000, signal: controller.signal,
       });
-      const d = await r.json(); setSavedId(d.construct_id);
+      const d = await forgeResponse(r);
+      if (d.saved !== true || typeof d.construct_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(d.construct_id)) throw new Error('Missing saved asset receipt');
+      if (controller.signal.aborted) return;
+      setSavedId(d.construct_id);
       setStatus(`Saved ✓ ${d.construct_id}`); loadMeta();
-    } catch { setStatus('Save failed'); } finally { setSaving(false); }
-  }, [base, spec, palette, partColors, savedId, loadMeta]);
+    } catch { if (!controller.signal.aborted) setStatus('Save failed · refresh the library before retrying'); }
+    finally { end(controller); if (!controller.signal.aborted) setSaving(false); }
+  }, [base, spec, palette, partColors, savedId, loadMeta, begin, end]);
 
   const vaultAction = useCallback(async (action: 'mount' | 'save-to-gamefiles' | 'extract') => {
     if (action !== 'extract' && (!savedId || !buildId.trim())) { Alert.alert('Need a build', 'Save the asset and enter a Build ID first.'); return; }
     if (action === 'extract' && !buildId.trim()) { Alert.alert('Need a build', 'Enter a Build ID to extract from.'); return; }
-    setStatus('');
+    const controller = begin(); if (!controller) return;
+    setVaultBusy(true); setStatus('');
     try {
       if (action === 'extract') {
-        const r = await apiFetch(`${base}/extract/${encodeURIComponent(buildId.trim())}`, { timeoutMs: 20000 });
-        const d = await r.json(); setStatus(`Extracted ${d.extracted} asset(s) from Vault`);
+        const r = await apiFetch(`${base}/extract/${encodeURIComponent(buildId.trim())}`, { timeoutMs: 20000, signal: controller.signal });
+        const d = await forgeResponse(r); const count = confirmedCount(d, 'extracted');
+        if (d.build_id !== buildId.trim()) throw new Error('Build receipt mismatch');
+        if (!controller.signal.aborted) setStatus(`Server reported ${count} asset(s) extracted from Vault`);
       } else {
         const r = await apiFetch(`${base}/${action}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ construct_ids: [savedId], build_id: buildId.trim() }), timeoutMs: 20000,
+          body: JSON.stringify({ construct_ids: [savedId], build_id: buildId.trim() }), timeoutMs: 20000, signal: controller.signal,
         });
-        const d = await r.json();
-        setStatus(action === 'mount' ? `Mounted ${d.mounted} to Vault ✓` : `Wrote ${d.gamefiles} gamefile(s) ✓`);
+        const d = await forgeResponse(r); const count = confirmedCount(d, action === 'mount' ? 'mounted' : 'gamefiles');
+        if (d.build_id !== buildId.trim()) throw new Error('Build receipt mismatch');
+        if (!controller.signal.aborted) setStatus(action === 'mount' ? `Server reported ${count} Vault mount change(s)` : `Server reported ${count} gamefile(s) in this build`);
       }
-    } catch { setStatus(`${action} failed`); }
-  }, [base, savedId, buildId]);
+    } catch { if (!controller.signal.aborted) setStatus(`${action} failed · refresh before retrying`); }
+    finally { end(controller); if (!controller.signal.aborted) setVaultBusy(false); }
+  }, [base, savedId, buildId, begin, end]);
+
+  const working = busy || saving || savingPack || vaultBusy;
 
   const Chip = ({ active, label: l, onPress, testID }: any) => (
     <TouchableOpacity accessibilityRole="button" onPress={onPress} activeOpacity={0.85} testID={testID}
@@ -324,7 +416,7 @@ export default function UniversalForge() {
             <Text style={styles.sectionLabel}>Saved {label} — select, then bulk-mount to a build</Text>
             <TextInput accessibilityLabel="Build ID to mount selected into" value={libBuild} onChangeText={setLibBuild} placeholder="Build ID to mount selected into"
               placeholderTextColor={C.muted} style={styles.inputSmall} testID="uf-lib-build" autoCapitalize="none" />
-            <TouchableOpacity accessibilityRole="button" onPress={bulkMount} activeOpacity={0.85}
+            <TouchableOpacity accessibilityRole="button" onPress={bulkMount} disabled={working} accessibilityState={{ disabled: working, busy: vaultBusy }} activeOpacity={0.85}
               style={[styles.primaryBtn, { backgroundColor: C.accent, marginTop: 10, opacity: Object.values(libSel).filter(Boolean).length ? 1 : 0.5 }]}
               testID="uf-lib-mount">
               <Ionicons name="git-merge-outline" size={17} color="#0b0f1a" />
@@ -352,7 +444,7 @@ export default function UniversalForge() {
                 })}
               </View>
             )}
-            {status ? <Text style={[styles.status, { color: status.includes('failed') ? '#ff6b6b' : C.good }]} testID="uf-status">{status}</Text> : null}
+            {status ? <Text style={[styles.status, { color: status.includes('failed') ? '#ff6b6b' : C.good }]} accessibilityLiveRegion="polite" testID="uf-status">{status}</Text> : null}
           </View>
         ) : (
         <>
@@ -440,7 +532,7 @@ export default function UniversalForge() {
             <Text style={styles.sectionLabel}>✨ Variations — tap to preview a game-ready look</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingVertical: 2 }}>
               {variants.map((v, vi) => (
-                <TouchableOpacity accessibilityRole="button" key={`var-${v?.seed ?? vi}`} onPress={() => pickVariant(v.seed)} activeOpacity={0.85}
+                <TouchableOpacity accessibilityRole="button" key={`var-${v?.seed ?? vi}`} onPress={() => pickVariant(v.seed)} disabled={working} accessibilityState={{ disabled: working }} activeOpacity={0.85}
                   style={styles.varCell} testID={`uf-variant-${v.seed}`}>
                   <View style={styles.varStrip}>
                     {(v.pal || []).slice(0, 5).map((c: string, i: number) => (
@@ -621,7 +713,7 @@ export default function UniversalForge() {
               </View>
             )}
 
-            <TouchableOpacity accessibilityRole="button" onPress={savePack} disabled={savingPack} activeOpacity={0.85}
+            <TouchableOpacity accessibilityRole="button" onPress={savePack} disabled={working} accessibilityState={{ disabled: working, busy: savingPack }} activeOpacity={0.85}
               style={styles.savePackBtn} testID="uf-save-pack">
               <Ionicons name="bookmark" size={15} color="#A78BFA" />
               <Text style={styles.savePackTxt}>{savingPack ? 'Saving…' : 'Save this combo as a Style Pack'}</Text>
@@ -631,7 +723,7 @@ export default function UniversalForge() {
 
         <View style={styles.editCard}>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text style={styles.sectionLabel}>AI brief (Claude Sonnet 4.6 · up to 20,000 chars)</Text>
+            <Text style={styles.sectionLabel}>AI brief (configured model · up to 20,000 chars)</Text>
             <TouchableOpacity accessibilityRole="button" onPress={() => setUseLLM((v) => !v)} testID="uf-ai-toggle"
               style={[styles.aiToggle, { backgroundColor: useLLM ? C.accent : C.alt }]}>
               <Text style={[styles.aiToggleTxt, { color: useLLM ? '#0b0f1a' : C.muted }]}>{useLLM ? 'AI ON' : 'AI OFF'}</Text>
@@ -643,14 +735,14 @@ export default function UniversalForge() {
           <Text style={styles.counter}>{prompt.length.toLocaleString()} / 20,000</Text>
         </View>
 
-        <TouchableOpacity accessibilityRole="button" onPress={generate} disabled={busy} activeOpacity={0.85}
+        <TouchableOpacity accessibilityRole="button" onPress={generate} disabled={working} accessibilityState={{ disabled: working, busy }} activeOpacity={0.85}
           style={[styles.primaryBtn, { backgroundColor: C.accent, opacity: busy ? 0.6 : 1 }]} testID="uf-generate">
           {busy ? <ActivityIndicator accessibilityLabel="Loading" color="#0b0f1a" /> : <Ionicons name="sparkles" size={18} color="#0b0f1a" />}
           <Text style={styles.primaryTxt}>{busy ? 'Forging…' : useLLM ? 'Generate with AI' : 'Generate'}</Text>
         </TouchableOpacity>
 
         {spec && (
-          <TouchableOpacity accessibilityRole="button" onPress={save} disabled={saving} activeOpacity={0.85}
+          <TouchableOpacity accessibilityRole="button" onPress={save} disabled={working} accessibilityState={{ disabled: working, busy: saving }} activeOpacity={0.85}
             style={[styles.secondaryBtn, { borderColor: C.good }]} testID="uf-save">
             {saving ? <ActivityIndicator accessibilityLabel="Loading" color={C.good} /> : <Ionicons name="save-outline" size={17} color={C.good} />}
             <Text style={[styles.secondaryTxt, { color: C.good }]}>{savedId ? 'Update saved asset' : 'Save asset'}</Text>
@@ -663,20 +755,20 @@ export default function UniversalForge() {
             <TextInput accessibilityLabel="Vault connection" value={buildId} onChangeText={setBuildId} placeholder="Build ID (to mount / extract)"
               placeholderTextColor={C.muted} style={styles.inputSmall} testID="uf-build-id" autoCapitalize="none" />
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-              <TouchableOpacity accessibilityRole="button" onPress={() => vaultAction('mount')} style={styles.vaultBtn} testID="uf-mount">
+              <TouchableOpacity accessibilityRole="button" onPress={() => vaultAction('mount')} disabled={working} accessibilityState={{ disabled: working, busy: vaultBusy }} style={styles.vaultBtn} testID="uf-mount">
                 <Ionicons name="git-merge-outline" size={15} color={C.text} /><Text style={styles.vaultTxt}>Mount</Text>
               </TouchableOpacity>
-              <TouchableOpacity accessibilityRole="button" onPress={() => vaultAction('save-to-gamefiles')} style={styles.vaultBtn} testID="uf-gamefiles">
+              <TouchableOpacity accessibilityRole="button" onPress={() => vaultAction('save-to-gamefiles')} disabled={working} accessibilityState={{ disabled: working, busy: vaultBusy }} style={styles.vaultBtn} testID="uf-gamefiles">
                 <Ionicons name="file-tray-full-outline" size={15} color={C.text} /><Text style={styles.vaultTxt}>Save to gamefiles</Text>
               </TouchableOpacity>
-              <TouchableOpacity accessibilityRole="button" onPress={() => vaultAction('extract')} style={styles.vaultBtn} testID="uf-extract">
+              <TouchableOpacity accessibilityRole="button" onPress={() => vaultAction('extract')} disabled={working} accessibilityState={{ disabled: working, busy: vaultBusy }} style={styles.vaultBtn} testID="uf-extract">
                 <Ionicons name="download-outline" size={15} color={C.text} /><Text style={styles.vaultTxt}>Extract</Text>
               </TouchableOpacity>
             </View>
           </View>
         )}
 
-        {status ? <Text style={[styles.status, { color: status.includes('failed') ? '#ff6b6b' : C.good }]} testID="uf-status">{status}</Text> : null}
+        {status ? <Text style={[styles.status, { color: status.includes('failed') ? '#ff6b6b' : C.good }]} accessibilityLiveRegion="polite" testID="uf-status">{status}</Text> : null}
 
         {cap && (
           <Text style={styles.capacity}>Forge store: {(cap.forge || 0).toLocaleString()} / {(cap.capacity || 0).toLocaleString()} assets</Text>

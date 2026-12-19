@@ -446,11 +446,29 @@ async def ai_design_economy(request: AIEconomyDesignRequest):
             }
         else:
             # Fallback to template generation
-            fallback_request = CurrencySystemRequest()
+            # Deterministic template economy: a soft and a premium currency
+            # plus the balancing loop, built from the same generators the
+            # non-AI endpoints serve.
             return {
                 "success": True,
-                "economy_design": EconomyGenerator.generate_currency_system(fallback_request),
-                "ai_generated": False
+                "economy_design": {
+                    "currencies": [
+                        EconomyGenerator.generate_currency(CurrencyRequest(
+                            currency_name="Coins", currency_type=CurrencyType.SOFT)),
+                        EconomyGenerator.generate_currency(CurrencyRequest(
+                            currency_name="Gems", currency_type=CurrencyType.HARD,
+                            initial_balance=0)),
+                    ],
+                    "balance": EconomyGenerator.generate_economy_balance(EconomyBalanceRequest(
+                        economy_name=f"{request.game_type} economy",
+                        faucets=["quest_rewards", "daily_login", "enemy_drops"],
+                        sinks=[SinkType.REPAIR_COSTS, SinkType.UPGRADES, SinkType.CONSUMABLES],
+                    )),
+                    "game_type": request.game_type,
+                    "monetization_model": request.monetization_model,
+                },
+                "ai_generated": False,
+                "fallback_reason": result.get("error", "LLM unavailable"),
             }
     
     except Exception as e:

@@ -37,7 +37,7 @@ jobs:
           python -m pip install --disable-pip-version-check
           'pytest>=8,<9' 'pytest-asyncio>=0.24,<2' 'fastapi==0.161.1'
           'httpx>=0.28.1,<1' 'pydantic-settings>=2.15.0,<3'
-          'pymongo>=4,<5' 'motor>=3,<4' 'bcrypt>=4,<5'
+          'pymongo>=4,<5' 'motor>=3,<4' 'bcrypt>=5.0.0,<6'
           'PyJWT>=2,<3' 'email-validator>=2,<3'
           'python-dotenv>=1,<2' 'cryptography>=50.0.2'
       - name: Compile all inventory Python sources and shared boundaries
@@ -99,7 +99,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: yarn

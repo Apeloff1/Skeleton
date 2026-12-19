@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import math
 import re
 from collections import defaultdict
@@ -12,6 +13,85 @@ from skeleton.kernel.errors import RagUnavailableError, RagQueryError
 
 from .types import MemoryChunk, MemoryQueryResult
 from .store import MemoryStore
+
+CHROMA_CLIENT_VERSION = "1.5.9"
+# Observed binary version in the existing immutable Compose image 1e0b73a1…;
+# the independent thin-client pin is deliberately not a server version claim.
+CHROMA_SERVER_BINARY_VERSION = "1.4.4"
+# This pinned Rust release's /api/v2/version reports this distinct API value.
+# It is not evidence of the binary SHA; operator custody supplies that proof.
+CHROMA_SERVER_VERSION = "1.0.0"
+
+
+def create_chroma_http_client(*, host: str, port: int, ssl: bool = False, headers=None):
+    """Construct the pinned remote client; no in-process store or fallback."""
+    if (type(host) is not str or not host or len(host) > 253
+            or any(char.isspace() or char in "/\\@?#" for char in host)
+            or type(port) is not int or not 1 <= port <= 65535 or type(ssl) is not bool):
+        raise RagUnavailableError("Explicit Chroma HTTP endpoint required")
+    if headers is not None and (type(headers) is not dict or len(headers) > 32
+            or any(type(key) is not str or re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}", key) is None
+                   or type(value) is not str or len(value) > 2048
+                   or any(ord(char) < 32 or ord(char) > 126 for char in value)
+                   for key, value in headers.items())):
+        raise RagUnavailableError("Explicit bounded Chroma HTTP headers required")
+    try:
+        from importlib.metadata import version
+        from chromadb.api.client import Client
+        from chromadb.api.fastapi import FastAPI as ChromaHTTPAPI
+        from chromadb.config import Settings
+        if version("chromadb-client") != CHROMA_CLIENT_VERSION:
+            raise ValueError("client pin")
+        import httpx
+
+        def bound_transport(api):
+            # The pinned SDK creates its own HTTP session without timeouts.
+            # Client.__init__ calls these two virtual methods immediately
+            # before its first auth/tenant requests, so replace each exact
+            # session before any I/O. No global SDK or httpx monkeypatch.
+            if type(api) is not ChromaHTTPAPI or type(api._session) is not httpx.Client:
+                raise ValueError("HTTP transport identity")
+            if getattr(api, "_skeleton_bounded_session", None) is api._session:
+                return
+            previous = api._session
+            api._session = httpx.Client(
+                timeout=httpx.Timeout(10.0, connect=3.0, pool=3.0),
+                limits=api.http_limits,
+                verify=True if api._settings.chroma_server_ssl_verify is None else api._settings.chroma_server_ssl_verify,
+                headers=dict(previous.headers), trust_env=False, follow_redirects=False,
+            )
+            api._skeleton_bounded_session = api._session
+            previous.close()
+
+        class BoundedHTTPClient(Client):
+            def get_user_identity(self):
+                bound_transport(self._server)
+                return super().get_user_identity()
+
+            def _validate_tenant_database(self, tenant, database):
+                # The SDK constructs a distinct admin client during startup;
+                # it must be bounded too, before its first tenant lookup.
+                bound_transport(self._admin_client._server)
+                return super()._validate_tenant_database(tenant, database)
+
+        settings = Settings(anonymized_telemetry=False,
+            chroma_api_impl="chromadb.api.fastapi.FastAPI",
+            chroma_server_host=host, chroma_server_http_port=port,
+            chroma_server_ssl_enabled=ssl, chroma_server_headers=headers)
+        client = BoundedHTTPClient(settings=settings)
+        heartbeat = client.heartbeat()
+        if type(heartbeat) is not int or heartbeat <= 0 or client.get_version() != CHROMA_SERVER_VERSION:
+            raise ValueError("service identity")
+        return client
+    except Exception:
+        # Successful constructor followed by failed heartbeat/version must
+        # release its connection pools rather than leak an unreachable owner.
+        if "client" in locals():
+            try:
+                client.close()
+            except Exception:
+                pass
+        raise RagUnavailableError("Pinned Chroma HTTP service unavailable") from None
 
 # =============================================================================
 # RAG — RETRIEVAL-AUGMENTED GENERATION
@@ -241,13 +321,86 @@ class ChromaDBStore(MemoryStore):
     Attempts import; if unavailable, raises RagUnavailableError.
     """
 
-    def __init__(self, collection_name: str = "skeleton_memory") -> None:
+    def __init__(self, collection_name: str = "skeleton_memory", *,
+                 full_guarded: bool = False, chroma_client=None,
+                 embedding_provider=None, source_resolver=None,
+                 host: str = "chroma", port: int = 8000, ssl: bool = False) -> None:
+        if type(full_guarded) is not bool:
+            raise ValueError("full_guarded must be explicit boolean")
+        self._full_guarded = full_guarded
         self._collection_name = collection_name
-        self._fallback = InMemoryTFIDFStore()
+        self._fallback = None if full_guarded else InMemoryTFIDFStore()
         self._client: Any = None
         self._collection: Any = None
         self._available = False
+        self._embedding_provider = embedding_provider
+        self._source_resolver = source_resolver
+        if full_guarded:
+            from .local_embeddings import embedding_identity
+            if (not callable(getattr(embedding_provider, "embed", None))
+                    or not callable(getattr(embedding_provider, "identity", None))
+                    or not callable(getattr(embedding_provider, "health", None))
+                    or embedding_provider.identity() != embedding_identity()
+                    or not callable(source_resolver)):
+                raise RagUnavailableError("Pinned embeddings and canonical source resolver required")
+            self._embedding_identity = embedding_identity()
+            self._client = chroma_client if chroma_client is not None else create_chroma_http_client(
+                host=host, port=port, ssl=ssl)
+            if type(collection_name) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,99}", collection_name):
+                raise ValueError("Bounded Chroma collection name required")
+            # A different embedding identity gets a fresh derived index; never
+            # overwrite/merge a legacy collection with unknown vector provenance.
+            self._collection_name += "_" + self._embedding_identity["digest"][:16]
+            metadata = {"hnsw:space": "cosine", "embedding_identity": self._embedding_identity["digest"],
+                        "embedding_dimension": self._embedding_identity["dimension"]}
+            try:
+                self._collection = self._client.get_or_create_collection(
+                    name=self._collection_name, metadata=metadata, embedding_function=None)
+                observed = self._collection.metadata or {}
+                if any(observed.get(key) != value for key, value in metadata.items()):
+                    raise ValueError("collection identity")
+            except Exception:
+                raise RagUnavailableError("Chroma embedding index identity unavailable") from None
+            self._available = True
+            return
         self._init_chroma()
+
+    def _embed(self, texts: list[str]) -> list[list[float]]:
+        from .local_embeddings import embedding_identity, validate_texts, validate_vectors
+        validate_texts(texts)
+        if self._embedding_provider.identity() != embedding_identity():
+            raise RagUnavailableError("Embedding provider identity changed")
+        values = validate_vectors(self._embedding_provider.embed(texts), count=len(texts))
+        if self._embedding_provider.identity() != embedding_identity():
+            raise RagUnavailableError("Embedding provider identity changed")
+        return values
+
+    @staticmethod
+    def _guarded_scope(metadata) -> dict[str, str]:
+        if (type(metadata) is not dict
+                or not 2 <= len(metadata) <= 16
+                or any(type(key) is not str or not key or key.startswith("$")
+                       or type(value) not in (str, int, float, bool)
+                       or type(value) is float and not math.isfinite(value)
+                       for key, value in metadata.items())
+                or any(type(metadata.get(key)) is not str or not metadata[key]
+                       or metadata[key] != metadata[key].strip() or len(metadata[key]) > 512
+                       for key in ("tenant_id", "namespace"))):
+            raise ValueError("Current tenant and namespace required for semantic retrieval")
+        return {key: metadata[key] for key in ("tenant_id", "namespace")}
+
+    def _canonical_chunk(self, chunk_id: str, scope: dict[str, str]):
+        canonical = self._source_resolver(chunk_id, dict(scope))
+        if canonical is None:
+            return None
+        if not isinstance(canonical, MemoryChunk) or canonical.id != chunk_id:
+            raise RagQueryError("Canonical retrieval binding unavailable")
+        canonical = _clone_chunk(canonical)
+        if (any(canonical.metadata.get(key) != value for key, value in scope.items())
+                or canonical.metadata.get("state") != "active"
+                or canonical.metadata.get("tombstoned") is True):
+            return None
+        return canonical
 
     def _init_chroma(self) -> None:
         try:
@@ -267,6 +420,19 @@ class ChromaDBStore(MemoryStore):
             ) from exc
 
     def add(self, chunk: MemoryChunk) -> None:
+        if self._full_guarded:
+            chunk = _clone_chunk(chunk)
+            scope = self._guarded_scope(chunk.metadata)
+            current = self._canonical_chunk(chunk.id, scope)
+            if current is None:
+                raise RagUnavailableError("Canonical memory is not active in this namespace")
+            metadata = {key: value for key, value in current.metadata.items()
+                        if type(value) in (str, int, float, bool)}
+            metadata.update({"embedding_identity": self._embedding_identity["digest"],
+                             "source_sha256": hashlib.sha256(current.text.encode("utf-8")).hexdigest()})
+            self._collection.upsert(ids=[current.id], documents=[current.text], metadatas=[metadata],
+                                    embeddings=self._embed([current.text]))
+            return
         if self._available and self._collection:
             self._collection.add(
                 ids=[chunk.id],
@@ -291,6 +457,42 @@ class ChromaDBStore(MemoryStore):
             raise ValueError("top_k must be a positive integer")
         if isinstance(min_score, bool) or not isinstance(min_score, (int, float)) or not 0.0 <= float(min_score) <= 1.0:
             raise ValueError("min_score must be in [0, 1]")
+        if self._full_guarded:
+            if top_k > 64:
+                raise ValueError("Semantic retrieval limit exceeds 64")
+            scope = self._guarded_scope(metadata_filter)
+            clauses = [{key: value} for key, value in metadata_filter.items()]
+            clauses.append({"embedding_identity": self._embedding_identity["digest"]})
+            try:
+                raw = self._collection.query(query_embeddings=self._embed([query_text]),
+                                             n_results=top_k, where={"$and": clauses},
+                                             include=["metadatas", "distances"])
+                ids, distances, metadatas = raw["ids"][0], raw["distances"][0], raw["metadatas"][0]
+                if (not isinstance(ids, list) or len(ids) > top_k
+                        or len(distances) != len(ids) or len(metadatas) != len(ids)):
+                    raise ValueError("shape")
+                admitted = []
+                for key, distance, projected in zip(ids, distances, metadatas):
+                    if (type(key) is not str or type(distance) not in (int, float)
+                            or not math.isfinite(distance) or type(projected) is not dict):
+                        raise ValueError("row")
+                    if projected.get("embedding_identity") != self._embedding_identity["digest"]:
+                        raise ValueError("embedding identity")
+                    # Vector documents and metadata are never content authority.
+                    current = self._canonical_chunk(key, scope)
+                    if current is None or any(current.metadata.get(k) != v
+                                              for k, v in metadata_filter.items()):
+                        continue
+                    if projected.get("source_sha256") != hashlib.sha256(current.text.encode("utf-8")).hexdigest():
+                        continue
+                    score = max(0.0, min(1.0, 1.0 - float(distance)))
+                    if score >= min_score:
+                        admitted.append(MemoryQueryResult(chunk=current, score=score, rank=len(admitted) + 1))
+                return admitted
+            except (RagUnavailableError, RagQueryError, ValueError):
+                raise
+            except Exception:
+                raise RagQueryError("Guarded Chroma query unavailable") from None
         if self._available and self._collection:
             try:
                 results = self._collection.query(
@@ -367,7 +569,15 @@ class ChromaDBStore(MemoryStore):
             metadata_filter=dict(scope),
         )
 
-    def delete(self, chunk_id: str) -> bool:
+    def delete(self, chunk_id: str, *, scope=None) -> bool:
+        if self._full_guarded:
+            scope = self._guarded_scope(scope)
+            try:
+                self._collection.delete(ids=[chunk_id], where={"$and": [
+                    {key: value} for key, value in scope.items()]})
+                return True
+            except Exception:
+                return False
         if self._available and self._collection:
             try:
                 self._collection.delete(ids=[chunk_id])
@@ -378,6 +588,24 @@ class ChromaDBStore(MemoryStore):
             return self._fallback.delete(chunk_id)
 
     def health(self) -> Dict[str, Any]:
+        if self._full_guarded:
+            try:
+                observed = self._client.heartbeat()
+                embedding = self._embedding_provider.health()
+                ready = (type(observed) is int and observed > 0
+                         and self._client.get_version() == CHROMA_SERVER_VERSION
+                         and self._embedding_provider.identity() == self._embedding_identity
+                         and embedding.get("loaded") is True
+                         and embedding.get("identity") == self._embedding_identity)
+            except Exception:
+                ready = False
+            return {"tier": "rag", "backend": "chroma_http", "available": ready,
+                    "status": "healthy" if ready else "unavailable", "fallback": False,
+                    "embedding_identity": dict(self._embedding_identity),
+                    "client_version": CHROMA_CLIENT_VERSION, "server_api_version": CHROMA_SERVER_VERSION,
+                    "expected_server_binary_version": CHROMA_SERVER_BINARY_VERSION,
+                    "canonical_content_revalidation_required": True,
+                    "deployment_qualified": False}
         return {
             "tier": "rag",
             "backend": "chromadb" if self._available else "in_memory_tfidf_fallback",

@@ -1,27 +1,17 @@
-"""
-⚒️ EXTENDED SNOWBALL FORGES — the eight deferred stages from
-memory/NEXT_FORK_TOP_PRIORITY.md §2.5, registered into game_kb's forge maps at boot.
+"""Eight extended Snowball stages shared by the API and compatibility modules.
 
-Design: this module NEVER edits game_kb.py (that file exceeds the safe API
-round-trip size). Instead it imports game_kb's ``_FORGES`` / ``_APPROVABLE`` /
-``_DOWNSTREAM`` / ``_STAGE_ART`` dicts and REGISTERS new stages into them, reusing
-the shared ``_llm_json`` helper — so every extended forge automatically gets the
-quality directive, the ≥95 gate, the retry loop AND the polish-pass fallback.
-
-Imported at boot via routes/quality_control.py (already registered in the
-declarative registry). Import failures are swallowed so a problem here can
-never break boot.
+Use the existing project-scoped database and resolve the active quality policy
+at invocation time so import order cannot leave a stage on a stale policy.
 """
 from __future__ import annotations
-
-from routes.playable_access import project_router, scoped_database
 
 import json
 from datetime import datetime, timezone
 
+from routes import game_kb
 from routes.playable import _db
 from routes.game_kb import (
-    _llm_json, _with_instruction, _FORGES, _APPROVABLE, _DOWNSTREAM, _STAGE_ART,
+    _with_instruction, _FORGES, _APPROVABLE, _DOWNSTREAM, _STAGE_ART,
 )
 
 
@@ -68,7 +58,7 @@ async def _forge_quality(pid: str, instruction: str = "") -> dict:
     ctx = await _kb_context(pid, ("core_specs", "mechanics_config", "qa_report"))
     prompt = (f"Game: {g.get('title','')} ({g.get('genre','')})\nBrief: {g.get('brief','')}\n"
               f"upstream KB: {ctx}\n\nProduce quality_pass.json.")
-    data, routed = await _llm_json(_with_instruction(prompt, instruction), _QUALITY_SYS,
+    data, routed = await game_kb._llm_json(_with_instruction(prompt, instruction), _QUALITY_SYS,
                                    "juice", pid=pid, stage="qa")
     if not data:
         return {"ok": False, "error": "quality pass generation failed", "artifact": "quality_pass"}
@@ -98,7 +88,7 @@ async def _forge_tuning(pid: str, instruction: str = "") -> dict:
     ctx = await _kb_context(pid, ("core_specs", "mechanics_config", "balance_params"))
     prompt = (f"Game: {g.get('title','')} ({g.get('genre','')})\nBrief: {g.get('brief','')}\n"
               f"upstream KB: {ctx}\n\nProduce tuning_config.json.")
-    data, routed = await _llm_json(_with_instruction(prompt, instruction), _TUNING_SYS,
+    data, routed = await game_kb._llm_json(_with_instruction(prompt, instruction), _TUNING_SYS,
                                    "curves", pid=pid, stage="mechanics")
     if not data:
         return {"ok": False, "error": "tuning generation failed", "artifact": "tuning_config"}
@@ -128,7 +118,7 @@ async def _forge_critters(pid: str, instruction: str = "") -> dict:
     ctx = await _kb_context(pid, ("core_specs", "lore_graph", "mechanics_config", "tuning_config"))
     prompt = (f"Game: {g.get('title','')} ({g.get('genre','')})\nBrief: {g.get('brief','')}\n"
               f"upstream KB: {ctx}\n\nProduce bestiary.json.")
-    data, routed = await _llm_json(_with_instruction(prompt, instruction), _CRITTER_SYS,
+    data, routed = await game_kb._llm_json(_with_instruction(prompt, instruction), _CRITTER_SYS,
                                    "creatures", pid=pid, stage="world")
     if not data:
         return {"ok": False, "error": "bestiary generation failed", "artifact": "bestiary"}
@@ -157,7 +147,7 @@ async def _forge_nature(pid: str, instruction: str = "") -> dict:
     ctx = await _kb_context(pid, ("core_specs", "lore_graph", "procedural_config"))
     prompt = (f"Game: {g.get('title','')} ({g.get('genre','')})\nBrief: {g.get('brief','')}\n"
               f"upstream KB: {ctx}\n\nProduce nature_config.json.")
-    data, routed = await _llm_json(_with_instruction(prompt, instruction), _NATURE_SYS,
+    data, routed = await game_kb._llm_json(_with_instruction(prompt, instruction), _NATURE_SYS,
                                    "biomes", pid=pid, stage="world")
     if not data:
         return {"ok": False, "error": "nature config generation failed", "artifact": "nature_config"}
@@ -187,7 +177,7 @@ async def _forge_realism(pid: str, instruction: str = "") -> dict:
     ctx = await _kb_context(pid, ("core_specs", "physics_system", "mechanics_config"))
     prompt = (f"Game: {g.get('title','')} ({g.get('genre','')})\nBrief: {g.get('brief','')}\n"
               f"upstream KB: {ctx}\n\nProduce realism_config.json.")
-    data, routed = await _llm_json(_with_instruction(prompt, instruction), _REALISM_SYS,
+    data, routed = await game_kb._llm_json(_with_instruction(prompt, instruction), _REALISM_SYS,
                                    "lighting", pid=pid, stage="physics")
     if not data:
         return {"ok": False, "error": "realism config generation failed", "artifact": "realism_config"}
@@ -217,7 +207,7 @@ async def _forge_fine_mechanics(pid: str, instruction: str = "") -> dict:
     ctx = await _kb_context(pid, ("core_specs", "mechanics_config", "physics_system"))
     prompt = (f"Game: {g.get('title','')} ({g.get('genre','')})\nBrief: {g.get('brief','')}\n"
               f"upstream KB: {ctx}\n\nProduce fine_mechanics.json.")
-    data, routed = await _llm_json(_with_instruction(prompt, instruction), _FINEMECH_SYS,
+    data, routed = await game_kb._llm_json(_with_instruction(prompt, instruction), _FINEMECH_SYS,
                                    "interactions", pid=pid, stage="mechanics")
     if not data:
         return {"ok": False, "error": "fine mechanics generation failed", "artifact": "fine_mechanics"}
@@ -249,7 +239,7 @@ async def _forge_movement(pid: str, instruction: str = "") -> dict:
                                   "fine_mechanics"))
     prompt = (f"Game: {g.get('title','')} ({g.get('genre','')})\nBrief: {g.get('brief','')}\n"
               f"upstream KB: {ctx}\n\nProduce movement_config.json.")
-    data, routed = await _llm_json(_with_instruction(prompt, instruction), _MOVEMENT_SYS,
+    data, routed = await game_kb._llm_json(_with_instruction(prompt, instruction), _MOVEMENT_SYS,
                                    "locomotion", pid=pid, stage="mechanics")
     if not data:
         return {"ok": False, "error": "movement config generation failed", "artifact": "movement_config"}
@@ -280,7 +270,7 @@ async def _forge_city(pid: str, instruction: str = "") -> dict:
                                   "procedural_config"))
     prompt = (f"Game: {g.get('title','')} ({g.get('genre','')})\nBrief: {g.get('brief','')}\n"
               f"upstream KB: {ctx}\n\nProduce city_layout.json.")
-    data, routed = await _llm_json(_with_instruction(prompt, instruction), _CITY_SYS,
+    data, routed = await game_kb._llm_json(_with_instruction(prompt, instruction), _CITY_SYS,
                                    "districts", pid=pid, stage="world")
     if not data:
         return {"ok": False, "error": "city layout generation failed", "artifact": "city_layout"}

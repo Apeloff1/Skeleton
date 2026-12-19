@@ -14,6 +14,7 @@ import { watchBuildJob } from '../src/product/buildJobLifecycle';
 import {
   WORLD_STAGES, mapWorldEvidence, mountedWorldSystems, projectHref,
   readArtifactPreview, validProjectId, worldProjectLinks,
+  validMountedWorldResponse, worldAssetContextAvailable,
 } from '../src/product/worldWorkspace';
 import type { WorldStageKey } from '../src/product/worldWorkspace';
 
@@ -45,11 +46,19 @@ export default function WorldWorkbench() {
   const [jobMessage, setJobMessage] = React.useState('');
   const jobController = React.useRef<AbortController | null>(null);
   const loadRequest = React.useRef(0);
+  const evidenceController = React.useRef<AbortController | null>(null);
 
-  const load = React.useCallback(async (signal?: AbortSignal) => {
+  const load = React.useCallback(async () => {
     if (!gameId) { setState('offline'); return; }
+    evidenceController.current?.abort();
+    const controller = new AbortController();
+    evidenceController.current = controller;
+    const signal = controller.signal;
     const requestId = ++loadRequest.current;
     const isCurrent = () => requestId === loadRequest.current && !signal?.aborted;
+    setKb(null);
+    setSystems([]);
+    setContextStatus('loading');
     setState('loading');
     setMessage('');
     setSecondaryMessage('');
@@ -63,14 +72,17 @@ export default function WorldWorkbench() {
         { timeoutMs: 9_000, retries: 0, signal }),
     ]);
     if (!isCurrent()) return;
-    if (mounted.status === 'fulfilled' && mounted.value.ok && mounted.value.data) {
+    const mountedAvailable = mounted.status === 'fulfilled' && mounted.value.ok
+      && validMountedWorldResponse(mounted.value.data, gameId);
+    const contextAvailable = assetContext.status === 'fulfilled' && assetContext.value.ok
+      && worldAssetContextAvailable(assetContext.value.data, gameId);
+    if (mountedAvailable && mounted.status === 'fulfilled') {
       setSystems(mountedWorldSystems(mounted.value.data));
     } else { setSystems([]); }
-    setContextStatus(assetContext.status === 'fulfilled' && assetContext.value.ok && assetContext.value.data
-      ? 'available' : 'unavailable');
+    setContextStatus(contextAvailable ? 'available' : 'unavailable');
     const secondaryFailures = [
-      !(mounted.status === 'fulfilled' && mounted.value.ok) ? 'mounted systems' : '',
-      !(assetContext.status === 'fulfilled' && assetContext.value.ok) ? 'asset context' : '',
+      !mountedAvailable ? 'mounted systems' : '',
+      !contextAvailable ? 'asset context' : '',
     ].filter(Boolean);
     if (secondaryFailures.length) setSecondaryMessage(`Partial evidence outage: ${secondaryFailures.join(' and ')} could not be verified.`);
     if (knowledge.status === 'fulfilled' && knowledge.value.ok && knowledge.value.data
@@ -92,10 +104,11 @@ export default function WorldWorkbench() {
     setSecondaryMessage('');
     setJobMessage('');
     setSelection('world');
-    const controller = new AbortController();
-    void load(controller.signal);
+    setJobStage(null);
+    void load();
     return () => {
-      controller.abort();
+      evidenceController.current?.abort();
+      evidenceController.current = null;
       jobController.current?.abort();
       jobController.current = null;
       loadRequest.current += 1;
@@ -112,6 +125,7 @@ export default function WorldWorkbench() {
       const result = await api.post<any>(
         `/api/pipeline/${encodeURIComponent(gameId)}/forge/${encodeURIComponent(stage)}/async`,
         {}, { timeoutMs: 15_000, retries: 0, signal:controller.signal });
+      if (controller.signal.aborted) return;
       const id = result.data?.job_id;
       if (!result.ok || typeof id !== 'string' || !JOB_ID.test(id)) {
         setJobMessage('The service did not accept this forge request. Nothing is confirmed changed.');
@@ -121,7 +135,7 @@ export default function WorldWorkbench() {
         () => api.get<any>(`/api/playable/job/${encodeURIComponent(id)}`,
           { timeoutMs: 12_000, retries:0, signal:controller.signal }),
         { signal:controller.signal, intervalMs:3_000, maxChecks:120,
-          onPending: count => {if(count===1 || count%8===0) setJobMessage('Forge stage queued or running…');} },
+          onPending: count => {if(!controller.signal.aborted && (count===1 || count%8===0)) setJobMessage('Forge stage queued or running…');} },
       );
       if (controller.signal.aborted) return;
       setJobMessage(outcome.message);
@@ -175,21 +189,21 @@ export default function WorldWorkbench() {
         </View>
         {state==='loading' ? <View style={styles.panel}><ActivityIndicator color={COLORS.accent}/><Text style={styles.body}>Reading current game evidence…</Text></View> : null}
         {!!message && <View style={styles.panel} testID="world-read-error">
-          <Text style={styles.warning}>{message}</Text>
+          <Text accessibilityLiveRegion="polite" style={styles.warning}>{message}</Text>
           <TouchableOpacity testID="world-retry" accessibilityRole="button"
             style={styles.secondary} onPress={() => void load()}>
             <Text style={styles.secondaryText}>Retry evidence fetch</Text>
           </TouchableOpacity>
         </View>}
         {!!secondaryMessage && <View style={styles.panel} testID="world-partial-evidence">
-          <Text style={styles.warning}>{secondaryMessage}</Text>
+          <Text accessibilityLiveRegion="polite" style={styles.warning}>{secondaryMessage}</Text>
           <TouchableOpacity accessibilityRole="button" style={styles.secondary} onPress={() => void load()}>
             <Text style={styles.secondaryText}>Retry all evidence sources</Text>
           </TouchableOpacity>
         </View>}
         {!!jobMessage && <View style={styles.panel} testID="world-job-status">
           <Text accessibilityLiveRegion="polite" style={styles.body}>{jobMessage}</Text>
-          <TouchableOpacity accessibilityRole="button" disabled={!!jobStage}
+          <TouchableOpacity accessibilityRole="button" disabled={!!jobStage} accessibilityState={{ disabled: !!jobStage }}
             onPress={() => void load()} style={[styles.secondary,!!jobStage&&styles.disabled]}>
             <Text style={styles.secondaryText}>Refresh authoritative results</Text>
           </TouchableOpacity>
@@ -223,7 +237,7 @@ export default function WorldWorkbench() {
             {preview ? <View style={styles.preview}><Text style={styles.previewText} selectable>{preview}</Text></View> : null}
             <View style={styles.actions}>
               <TouchableOpacity testID="world-forge-stage" accessibilityRole="button"
-                disabled={!active||!!jobStage} onPress={() => void forge(selected.id)}
+                disabled={!active||!!jobStage} accessibilityState={{ disabled: !active||!!jobStage, busy: !!jobStage }} onPress={() => void forge(selected.id)}
                 style={[styles.primary,(!active||!!jobStage)&&styles.disabled]}>
                 <Text style={styles.primaryText}>{jobStage===selected.id?'Forging…':selected.present?'Re-forge stage':'Forge missing stage'} →</Text>
               </TouchableOpacity>

@@ -203,3 +203,94 @@ def test_watchdog_restart_refreshes_heartbeat_without_resetting_recovery_budget(
                     pass
 
     asyncio.run(exercise())
+
+
+@pytest.fixture
+def watchdog_boot(monkeypatch):
+    """Run the deployed scheduler and drain without importing unrelated service routes."""
+    import ast
+    import logging
+    from pathlib import Path
+    import time
+    from unittest.mock import Mock
+
+    from core import boot_stages
+    from skeleton.kernel.runtime_supervision import RuntimeServiceLifecycle
+
+    source = Path(__file__).resolve().parents[1] / "server.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    lifespan = next(f for f in tree.body if getattr(f, "name", "") == "_backend_lifespan")
+    functions = [f for f in lifespan.body if getattr(f, "name", "") in {"_kick", "_owned_build_watchdog_start"}]
+    functions.append(next(f for f in tree.body if getattr(f, "name", "") == "_drain_backend_lifespan"))
+    env = dict(asyncio=asyncio, time=time, logger=logging.getLogger("test.watchdog"),
+               _BOOT_TASKS=[], _BOOT_REGISTRY={}, _BOOT_DRAIN_SECONDS=1, client=Mock(),
+               _runtime_lifecycle=RuntimeServiceLifecycle("watchdog-test"))
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"), env)
+    monkeypatch.setattr(boot_stages, "registry", Mock())
+    for name, value in {"_watchdog_task": None, "_tick_count": 0, "_stopped": False,
+                        "_first_tick_started_at": 0.0, "_last_tick_at": 0.0,
+                        "_watchdog_scheduled_at": 0.0, "_last_counts": {}}.items():
+        monkeypatch.setattr(build_watchdog, name, value)
+    return env
+
+
+def test_lifespan_owns_new_watchdog_and_drains_before_mongo_close(watchdog_boot, monkeypatch):
+    ctx = watchdog_boot
+
+    async def exercise():
+        scanning, drained = asyncio.Event(), asyncio.Event()
+
+        async def scan():
+            scanning.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                drained.set()
+
+        monkeypatch.setattr(build_watchdog, "_scan_once", scan)
+        tasks = ctx["_BOOT_TASKS"]
+        startup = ctx["_kick"](0, "build-watchdog", ctx["_owned_build_watchdog_start"])
+        await startup
+        await asyncio.wait_for(scanning.wait(), timeout=1)
+        worker = build_watchdog._watchdog_task
+        assert ctx["_BOOT_REGISTRY"]["build-watchdog"]["status"] == "done"
+        assert tasks == [startup, worker]
+        assert (await build_watchdog.health_snapshot())["running"]
+        # Reuse must never hand a second owner the ability to cancel this task.
+        assert build_watchdog.start_watchdog() is None
+        ctx["client"].close.side_effect = lambda: ctx["client"].drained(drained.is_set())
+        await ctx["_drain_backend_lifespan"](None, tasks, [], [], None)
+        ctx["client"].drained.assert_called_once_with(True)
+        assert worker.done() and not (await build_watchdog.health_snapshot())["running"]
+
+    asyncio.run(exercise())
+
+
+def test_watchdog_scheduling_failure_reaches_boot_registry(watchdog_boot, monkeypatch):
+    ctx = watchdog_boot
+
+    def fail():
+        raise RuntimeError("task not admitted")
+
+    monkeypatch.setattr(build_watchdog, "start_watchdog", fail)
+
+    async def exercise():
+        startup = ctx["_kick"](0, "build-watchdog", ctx["_owned_build_watchdog_start"])
+        await startup
+        assert ctx["_BOOT_REGISTRY"]["build-watchdog"]["status"] == "failed"
+        assert ctx["_BOOT_TASKS"] == [startup]
+        assert ctx["_runtime_lifecycle"].inflight_work == 0
+
+    asyncio.run(exercise())
+
+
+def test_stopping_worker_cannot_overlap_a_new_watchdog(watchdog_boot):
+    async def exercise():
+        worker = build_watchdog.start_watchdog()
+        build_watchdog.stop_watchdog()
+        with pytest.raises(RuntimeError, match="has not drained"):
+            build_watchdog.start_watchdog()
+        assert build_watchdog._watchdog_task is worker
+        await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(exercise())

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from dataclasses import replace
 from types import SimpleNamespace
@@ -187,6 +188,9 @@ async def test_chat_memory_policy_reaches_delegated_engine_command(
     monkeypatch,
 ) -> None:
     import routes.ai as route
+    # Initialize the real singleton boundary before replacing the route's
+    # EngineClient factory with this request-only execution fixture.
+    import core.canonical_memory  # noqa: F401
 
     thread, user_message = _canonical_turn()
     captured = []
@@ -210,16 +214,23 @@ async def test_chat_memory_policy_reaches_delegated_engine_command(
         assert not admitted
         assert "chat-prepared-execution:v1" in candidate.attachment_refs
         assert ("chat-request-sha256:" + execution_metadata["request_digest"]) in candidate.attachment_refs
-        stored_metadata = execution_metadata
+        stored_metadata = deepcopy(execution_metadata)
         user_message = candidate
         admitted = True
         return thread, candidate
 
     async def chat_execution(*_args, **_kwargs):
         assert admitted
-        return stored_metadata
+        return deepcopy(stored_metadata)
 
     dispatch_state = "ready"
+
+    async def chat_dispatch_state(_thread_id, message_id, *, record_digest, tenant_id, owner_id):
+        assert _thread_id == thread.thread_id
+        assert (tenant_id, owner_id) == (thread.tenant_id, thread.owner_id)
+        assert admitted and message_id == user_message.message_id
+        assert record_digest == stored_metadata["record_digest"]
+        return {"state": dispatch_state, "cancel_requested": False}
 
     async def chat_dispatch(_thread_id, message_id, *, record_digest, action="read", **_kwargs):
         nonlocal dispatch_state
@@ -282,6 +293,7 @@ async def test_chat_memory_policy_reaches_delegated_engine_command(
         append_message=append_message,
         chat_execution=chat_execution,
         chat_dispatch=chat_dispatch,
+        chat_dispatch_state=chat_dispatch_state,
         dragon_context_segments=dragon_context_segments,
         chat_history_dependencies=chat_history_dependencies,
         commit_assistant_message=commit_assistant_message,

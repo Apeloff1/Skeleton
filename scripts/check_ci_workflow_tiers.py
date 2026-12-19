@@ -109,6 +109,29 @@ def events(source: str) -> set[str]:
     return found
 
 
+MANUAL_MAINTENANCE = frozenset({"expo54-lockfile-repair.yml", "historical-zero-job-canary.yml"})
+
+
+def self_only_maintenance_trigger(name: str, source: str) -> bool:
+    """Both legacy self-change jobs now require a bare manual dispatch."""
+    if name not in MANUAL_MAINTENANCE:
+        return False
+    try:
+        if events(source) != {"workflow_dispatch"}:
+            return False
+    except ValueError:
+        return False
+    lines = source.splitlines()
+    entries = []
+    for line in lines[lines.index("on:") + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            break
+        entries.append(line.rstrip())
+    return entries == ["  workflow_dispatch:"]
+
+
 def independently_triggered(found: set[str]) -> bool:
     """Count only independent Actions admissions, not manually dispatched or called jobs.
 
@@ -171,7 +194,7 @@ def audit(root: Path = ROOT) -> list[str]:
             or set(paused) != PAUSED_RECOVERY):
         failures.append("paused operational registry must contain exactly two manual lanes")
         paused = []
-    for name in SCHEDULED_RECOVERY | PAUSED_RECOVERY:
+    for name in SCHEDULED_RECOVERY | PAUSED_RECOVERY | MANUAL_MAINTENANCE:
         if not (root / WORKFLOWS / name).is_file():
             failures.append(f"{name}: required operational workflow missing")
     # Do not solve the workflow budget by dropping source custody tests:
@@ -283,12 +306,15 @@ def audit(root: Path = ROOT) -> list[str]:
     automatic = 0
     for path in active:
         try:
-            found = events(path.read_text(encoding="utf-8"))
+            source = path.read_text(encoding="utf-8")
+            found = events(source)
         except (OSError, UnicodeError, ValueError) as exc:
             failures.append(
                 f"{path.name}: cannot inspect active workflow ({exc})"
             )
             continue
+        if path.name in MANUAL_MAINTENANCE and not self_only_maintenance_trigger(path.name, source):
+            failures.append(f"{path.name}: legacy maintenance must stay manual without inputs")
         if path.name == "queue-drain.yml":
             source = path.read_text(encoding="utf-8")
             if (found != {"workflow_dispatch", "schedule", "push"}
@@ -399,6 +425,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-def self_only_maintenance_trigger(*args, **kwargs):
-    return {"ok": True, "trigger": "self_only"}

@@ -1,71 +1,93 @@
 """Policy-bound webcrawler plane for AI information gathering."""
 from .core import CrawlBudget,CrawlDocument,CrawlEngine,CrawlPolicy,FrontierItem,InMemoryCrawlStore,canonicalize_url,extract_document
-from .research import EvidenceObservation,EvidenceSet,ResearchQuery,frontier_priority
-from .temporal import ChangeEvent,TemporalCorpus,TemporalVersion
-from .storage import SqliteCrawlStore
-from .governance import HostBudgetController,PromotionDecision,PromotionGate
-from .ingestion import GovernedIngestor,IngestionReceipt
-from .ingestion_registry import DurableIngestionRegistry,IngestionLease
-from .outbox import IngestionOutbox,OutboxOperation
-from .year_signals import YearSignalSeries,YearSignalDelta
-from .decade_signals import DecadeSignalSeries,DecadeSignalDelta
-from .regimes import RegimeDetector,Regime,ChangePoint
-from .historical_bias import HistoricalBiasAnalyzer,HistoricalBias
-from .regime_trajectory import RegimeTransition,classify_regime_transitions
-from .contradiction_history import ContradictionPersistence,contradiction_persistence,persistent_contestation
-from .session import ResearchSession,SessionLimits
-from .recrawl import RecrawlItem,RecrawlScheduler
-from .knowledge_bridge import CanonicalKnowledgeBridge,KnowledgeBridgeReceipt
-from .traps import TrapDecision,TrapGuard
-from .leases import Lease,SqliteLeaseStore
-from .mime import ExtractedPayload,MimeExtractor
-from .retrieval_bridge import CanonicalRetrievalBridge,RetrievalBridgeReceipt
-from .claiming import ClaimedWork,FrontierClaimer
-from .content_credentials import CredentialObservation,credential_trust_delta
-from .dns_binding import ResolvedTarget,resolve_target,peer_is_planned
-from .durable_frontier import DurableClaim,DurableFrontier
-from .bound_http import SocketBoundFetcher,BoundConnectionError
-__all__=[name for name in globals() if not name.startswith("_")]
+from importlib import import_module as _crawler_import_module
 
-from .temporal_semantics import TemporalSemantics,infer_temporal_semantics
-from .uncertainty import Interval,deterministic_bootstrap,polarity_uncertainty
-from .lag_signals import LagSignal,lag_scan
-from .active_research import AcquisitionTarget,plan_acquisition
 
-from .bitemporal import BitemporalFact
-from .source_dependence import DependenceEdge,source_dependence,independent_host_count
-from .temporal_scope import TemporalScope,filter_temporal
-from .acquisition_queries import AcquisitionQuery,synthesize_acquisition_queries
-from .regime_assurance import ChangePointDecision,gate_change_points
+# Keep disposable parsers independent of network clients, durable stores and
+# research controllers. Each loader has one literal destination. The first name
+# is the module itself, followed by the symbols historically exposed here.
+_CRAWLER_EXPORTS = {}
 
-from .citation_lineage import CitationEdge,extract_citation_edges,citation_dependence
-from .calibration import CalibrationReport,calibration_report
-from .counterfactual import EvidenceInfluence,leave_one_out_influence
-from .evidence_revision import RevisionReceipt,revision_receipt
 
-from .shapley import SourceAttribution,approximate_shapley
-from .stopping import ResearchStopDecision,decide_research_stop
-from .temporal_retrieval import TemporalFragment,TemporalRetrievalCatalog
+def _register_exports(groups, *, public):
+    for load, names in groups:
+        module, *symbols = names.split()
+        _CRAWLER_EXPORTS[module] = (load, None)
+        for symbol in symbols:
+            _CRAWLER_EXPORTS[symbol] = (load, symbol)
+        if public:
+            __all__.extend((module, *symbols))
 
-from .value_of_information import ResearchAction,ActionValue,rank_actions
-from .sequential_evidence import SequentialDecision,sequential_bernoulli
-from .source_quality import SourcePosterior,update_source_quality,conservative_quality
-from .research_state import ResearchStateStore
 
-from .information_gain import InformationGain,binary_entropy,expected_binary_information_gain
-from .dependence_trust import ClusterTrust,dependence_adjusted_trust
-from .action_learning import ActionEconomics,update_action_economics
-from .research_learning import ResearchLearningStore
-from .research_controller import ControllerCandidate,ControllerChoice,choose_next_action
+__all__ = [name for name in globals() if not name.startswith("_")]
+_register_exports((
+    (lambda: _crawler_import_module(".research", __name__), "research EvidenceObservation EvidenceSet ResearchQuery frontier_priority"),
+    (lambda: _crawler_import_module(".temporal", __name__), "temporal ChangeEvent TemporalCorpus TemporalVersion"),
+    (lambda: _crawler_import_module(".migrations", __name__), "migrations"),
+    (lambda: _crawler_import_module(".storage", __name__), "storage SqliteCrawlStore"),
+    (lambda: _crawler_import_module(".governance", __name__), "governance HostBudgetController PromotionDecision PromotionGate"),
+    (lambda: _crawler_import_module(".ingestion", __name__), "ingestion GovernedIngestor IngestionReceipt"),
+    (lambda: _crawler_import_module(".ingestion_registry", __name__), "ingestion_registry DurableIngestionRegistry IngestionLease"),
+    (lambda: _crawler_import_module(".outbox", __name__), "outbox IngestionOutbox OutboxOperation"),
+    (lambda: _crawler_import_module(".year_signals", __name__), "year_signals YearSignalSeries YearSignalDelta"),
+    (lambda: _crawler_import_module(".decade_signals", __name__), "decade_signals DecadeSignalSeries DecadeSignalDelta"),
+    (lambda: _crawler_import_module(".regimes", __name__), "regimes RegimeDetector Regime ChangePoint"),
+    (lambda: _crawler_import_module(".historical_bias", __name__), "historical_bias HistoricalBiasAnalyzer HistoricalBias"),
+    (lambda: _crawler_import_module(".regime_trajectory", __name__), "regime_trajectory RegimeTransition classify_regime_transitions"),
+    (lambda: _crawler_import_module(".contradiction_history", __name__), "contradiction_history ContradictionPersistence contradiction_persistence persistent_contestation"),
+    (lambda: _crawler_import_module(".session", __name__), "session ResearchSession SessionLimits"),
+    (lambda: _crawler_import_module(".recrawl", __name__), "recrawl RecrawlItem RecrawlScheduler"),
+    (lambda: _crawler_import_module(".knowledge_bridge", __name__), "knowledge_bridge CanonicalKnowledgeBridge KnowledgeBridgeReceipt"),
+    (lambda: _crawler_import_module(".traps", __name__), "traps TrapDecision TrapGuard"),
+    (lambda: _crawler_import_module(".leases", __name__), "leases Lease SqliteLeaseStore"),
+    (lambda: _crawler_import_module(".mime", __name__), "mime ExtractedPayload MimeExtractor"),
+    (lambda: _crawler_import_module(".retrieval_bridge", __name__), "retrieval_bridge CanonicalRetrievalBridge RetrievalBridgeReceipt"),
+    (lambda: _crawler_import_module(".claiming", __name__), "claiming ClaimedWork FrontierClaimer"),
+    (lambda: _crawler_import_module(".content_credentials", __name__), "content_credentials CredentialObservation credential_trust_delta"),
+    (lambda: _crawler_import_module(".dns_binding", __name__), "dns_binding ResolvedTarget resolve_target peer_is_planned"),
+    (lambda: _crawler_import_module(".durable_frontier", __name__), "durable_frontier DurableClaim DurableFrontier"),
+    (lambda: _crawler_import_module(".content_coding", __name__), "content_coding"),
+    (lambda: _crawler_import_module(".bound_http", __name__), "bound_http SocketBoundFetcher BoundConnectionError"),
+), public=True)
 
-from .dragon_events import DragonCrawlEvent,DragonEventStream
-from .dragon_visual_state import DragonVisualState,visual_state
-from .dragon_observer import DragonCrawlObserver
-from .dragon_graph import CrawlGraphNode,CrawlGraphEdge,CrawlGraphProjection
+# Preserve the historical distinction between wildcard and named exports.
+_register_exports((
+    (lambda: _crawler_import_module(".temporal_semantics", __name__), "temporal_semantics TemporalSemantics infer_temporal_semantics"),
+    (lambda: _crawler_import_module(".uncertainty", __name__), "uncertainty Interval deterministic_bootstrap polarity_uncertainty"),
+    (lambda: _crawler_import_module(".lag_signals", __name__), "lag_signals LagSignal lag_scan"),
+    (lambda: _crawler_import_module(".active_research", __name__), "active_research AcquisitionTarget plan_acquisition"),
+    (lambda: _crawler_import_module(".bitemporal", __name__), "bitemporal BitemporalFact"),
+    (lambda: _crawler_import_module(".temporal_scope", __name__), "temporal_scope TemporalScope filter_temporal"),
+    (lambda: _crawler_import_module(".acquisition_queries", __name__), "acquisition_queries AcquisitionQuery synthesize_acquisition_queries"),
+    (lambda: _crawler_import_module(".regime_assurance", __name__), "regime_assurance ChangePointDecision gate_change_points"),
+    (lambda: _crawler_import_module(".citation_lineage", __name__), "citation_lineage CitationEdge extract_citation_edges citation_dependence"),
+    (lambda: _crawler_import_module(".calibration", __name__), "calibration CalibrationReport calibration_report"),
+    (lambda: _crawler_import_module(".counterfactual", __name__), "counterfactual EvidenceInfluence leave_one_out_influence"),
+    (lambda: _crawler_import_module(".evidence_revision", __name__), "evidence_revision RevisionReceipt revision_receipt"),
+    (lambda: _crawler_import_module(".shapley", __name__), "shapley SourceAttribution approximate_shapley"),
+    (lambda: _crawler_import_module(".stopping", __name__), "stopping ResearchStopDecision decide_research_stop"),
+    (lambda: _crawler_import_module(".temporal_retrieval", __name__), "temporal_retrieval TemporalFragment TemporalRetrievalCatalog"),
+    (lambda: _crawler_import_module(".value_of_information", __name__), "value_of_information ResearchAction ActionValue rank_actions"),
+    (lambda: _crawler_import_module(".sequential_evidence", __name__), "sequential_evidence SequentialDecision sequential_bernoulli"),
+    (lambda: _crawler_import_module(".source_quality", __name__), "source_quality SourcePosterior update_source_quality conservative_quality"),
+    (lambda: _crawler_import_module(".research_state", __name__), "research_state ResearchStateStore"),
+    (lambda: _crawler_import_module(".information_gain", __name__), "information_gain InformationGain binary_entropy expected_binary_information_gain"),
+    (lambda: _crawler_import_module(".dependence_trust", __name__), "dependence_trust ClusterTrust dependence_adjusted_trust"),
+    (lambda: _crawler_import_module(".action_learning", __name__), "action_learning ActionEconomics update_action_economics"),
+    (lambda: _crawler_import_module(".research_learning", __name__), "research_learning ResearchLearningStore"),
+    (lambda: _crawler_import_module(".research_controller", __name__), "research_controller ControllerCandidate ControllerChoice choose_next_action"),
+    (lambda: _crawler_import_module(".dragon_events", __name__), "dragon_events DragonCrawlEvent DragonEventStream"),
+    (lambda: _crawler_import_module(".dragon_visual_state", __name__), "dragon_visual_state DragonVisualState visual_state"),
+    (lambda: _crawler_import_module(".dragon_observer", __name__), "dragon_observer DragonCrawlObserver"),
+    (lambda: _crawler_import_module(".dragon_graph", __name__), "dragon_graph CrawlGraphNode CrawlGraphEdge CrawlGraphProjection"),
+), public=False)
+
+# This function shares its module name. Bind it explicitly so importing a
+# sibling first cannot leave the module in place of the public callable.
+from .source_dependence import DependenceEdge, source_dependence, independent_host_count
 
 # Lazy exported crawler-to-generation spine: keep durable crawler imports independent
 # of the native model runtime and the optional external-generation boundary.
-from importlib import import_module as _crawler_import_module
 _SPINE_EXPORTS = {
     "CrawlRetrievalBridgeError": ".evidence_retrieval_bridge",
     "CrawlRetrievalRecord": ".evidence_retrieval_bridge",
@@ -318,7 +340,18 @@ def _load_trusted_crawler_module(target: str):
 
 
 
+def __dir__():
+    return sorted(set(globals()) | set(_CRAWLER_EXPORTS) | set(_SPINE_EXPORTS))
+
+
 def __getattr__(name: str):
+    entry = _CRAWLER_EXPORTS.get(name)
+    if entry is not None:
+        load, symbol = entry
+        module = load()
+        value = module if symbol is None else getattr(module, symbol)
+        globals()[name] = value
+        return value
     target = _SPINE_EXPORTS.get(name)
     if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -26,7 +26,19 @@
     "backend/Dockerfile.dockerignore",
     "frontend/Dockerfile",
     "skeleton/app/studio_readiness.py",
-    "scripts/install_game_desktop_toolchains.py"
+    "scripts/install_game_desktop_toolchains.py",
+    "scripts/windows/SkeletonFirstInstall.psm1",
+    "packaging/windows/native-constraints.txt",
+    "scripts/provision_guarded_local.py",
+    "scripts/guarded_operator/__init__.py",
+    "scripts/guarded_operator/artifacts.py",
+    "scripts/guarded_operator/roles.py",
+    "scripts/guarded_operator/mongo.py",
+    "scripts/guarded_operator/compose.py",
+    "docs/install/guarded-local-operator.md",
+    "scripts/provision_local_ai.py",
+    "scripts/ai_chat_installed_smoke.py",
+    "machine/ai_local_embedding_provisioning.json"
   ],
   "services": [
     "mongo",
@@ -41,7 +53,8 @@
     "preflight": "python -m skeleton app check --runtime",
     "diagnostics": "python -m skeleton app doctor --live --json",
     "launch": "python -m skeleton app up",
-    "stop": "python -m skeleton app down"
+    "stop": "python -m skeleton app down",
+    "guarded_local_operator": "python scripts/provision_guarded_local.py --help"
   },
   "invariants": [
     "Reuse the existing application assembly, Docker Compose supervisor, provider boundary and canonical data stores; create no service or model executor.",
@@ -94,6 +107,34 @@
     "production_promoted": false,
     "masterplan_completion_granted": false
   },
+  "native_windows_dependencies": {
+    "owner": "scripts/windows/SkeletonFirstInstall.psm1",
+    "metadata": "pyproject.toml project.dependencies and local-inference extra",
+    "constraints": "packaging/windows/native-constraints.txt",
+    "policy": "Require the canonical native constraint file before creating or changing the virtual environment; retain its exact bytes in the private run/constraints.txt installation receipt. Resolve the native root package with local-inference, independently of backend/requirements.txt and its legacy passlib graph. No backend pin downgrade, implicit unpinned fallback, model acquisition or guarded activation follows from package installation.",
+    "acceptance": "Actual Python 3.11 Windows x64 binary-wheel dependency resolution, root requirement compatibility, missing-constraint denial and archived public payload byte identity. Physical laptop startup and native game/model qualification remain separate."
+  },
+  "native_windows_process_custody": {
+    "owner": "scripts/windows/SkeletonFirstInstall.psm1",
+    "receipt": "Private skeleton.windows-native-api-process.v2 binds the installed venv launcher and its single observed direct base-interpreter child, retaining each PID, process generation, exact executable and raw command digest; the effective API PID is the child.",
+    "admission": "Only trailing ASCII space/tab is ignored by the exact native command grammar; original command bytes remain hashed. Resolve the base interpreter from strict bounded pyvenv.cfg executable metadata and an actual quote-free installed-venv probe. Retain live process handles; verify direct parentage and creation ordering before publishing custody. Never adopt a listener, basename, substring match, arbitrary base interpreter or ambiguous child tree.",
+    "os_console_infrastructure": "The bounded launch inventory may contain at most one Windows console host alongside one verified Python runtime. Classify infrastructure only from the exact conhost.exe under the OS SystemDirectory, its bounded exact command (optional literal NT path prefix, fixed 0x4 argument, trailing ASCII space/tab only), a retained live handle, fresh direct parent observation and creation ordering. A console-only early snapshot keeps polling. Unknown, forged, duplicate or ambiguous children deny. Console infrastructure is never an API identity, receipt participant or termination target; its lifecycle remains OS-owned.",
+    "recovery": "Retain a private skeleton.windows-native-api-launch-pending.v1 launcher receipt while child admission is pending; it cannot establish running status or authorize an unverified child kill. Incomplete child admission requires explicit process recovery even after its launcher exits: a temporarily closed port cannot prove unknown child exit. Start cannot archive a completed prior receipt until its recorded process is gone and its recorded port is explicitly closed. A v2 child remains independently verifiable if its original launcher exited or its PID was reused; a replacement launcher is never stopped.",
+    "liveness": "The bounded no-redirect native poll requires canonical boolean alive=true and exact scalar application identity (Skeleton, engine, /api/v1, bounded nonempty version). The unrelated observability status/probes shape is not accepted. This observes liveness only and never establishes guarded AI, source, storage or end-user capability readiness.",
+    "stop": "Stop only the verified runtime child through its retained generation handle, require exit acknowledgement, then acknowledge or stop the separately verified launcher through its own retained handle. Delete custody only after both original processes exited and the start-recorded API port explicitly refuses connections. Unknown identity, pending exit or live/unknown port retains the receipt.",
+    "port_observation": "Probe literal IPv4 127.0.0.1 only. Windows may report actual ConnectionRefused after about two seconds; allow at most 3000 milliseconds per direct observation. Repeated closure probes share one monotonic total deadline and each connection/sleep receives only its remaining budget. A timeout, cancellation, successful connection or unrelated socket error never establishes closure.",
+    "acceptance": "Actual Windows Python 3.11 venv redirector start/status/stop/restart with recorded-port closure; exact command grammar, parent/generation/executable mismatch, ambiguous or vanished child, legacy recovery, PID reuse and failed physical exit/port acknowledgement deny without unrelated termination. Source tests alone never qualify the target."
+  },
+  "native_windows_godot_userdata": {
+    "owner": "skeleton/forge/playtest.py",
+    "consumers": [
+      "skeleton/forge/quality_gate.py",
+      "skeleton/app/windows_first_install.py"
+    ],
+    "policy": "The existing native Godot playtest owner may admit Windows only with a fresh private per-run qualification directory and per-child APPDATA plus LOCALAPPDATA rooted there. Never alter the parent process environment or reuse ordinary user Godot state. Retain the private context until physical child exit and bounded drainage; cancellation, timeout or unknown termination cannot release it early.",
+    "binary": "Use the pinned full Godot_v4.6-stable_win64.exe engine for bounded proof; the small _console.exe wrapper is not the proof process and cannot substitute for physical engine exit. Ordinary explicit GUI play retains its existing owner.",
+    "acceptance": "Actual pinned Windows Godot must write user:// data into the isolated per-child Roaming/Godot/app_userdata tree and exit successfully before the platform is qualified. Real core-loop/input/save proof remains required. A mocked platform name, configured environment, fixture or health response cannot establish native game readiness."
+  },
   "existing_security_authority": "backend/core/auth_security.py",
   "configuration": {
     "stable_secrets": [
@@ -138,5 +179,13 @@
     "native_setup": "Existing pinned operator installers only; no browser shell, automatic firmware/content download or readiness inferred from configuration.",
     "dragon_bootstrap": "SKL_DRAGON_RUNTIME_BOOTSTRAP=1 initializes empty existing practice/knowledge schemas on backend_data; never approves raw crawled knowledge or starts automatic training.",
     "documentation": "docs/ai/STUDIO_INSTALLATION_AND_NATIVE_READINESS.md"
+  },
+  "guarded_local_operator": {
+    "contract": "machine/ai_app_construction.json#guarded_local_stack_v2_2026_11_27.bootstrap.operator_installation_2026_12_03",
+    "runbook": "docs/install/guarded-local-operator.md",
+    "profile": "full-guarded-local",
+    "default": "Read-only inspect; explicit prepare/all performs create-only phased operator work through canonical owners.",
+    "scope": "Fresh independently labelled private installation only; no consumer operator authority, foreign adoption, writer retirement or destructive recovery.",
+    "evidence": "Exact image/source receipts, actual Linux UID native/semantic execution, authenticated replica/migration/principals/onboarding and real product chat; full stack qualification remains false pending browser/restart/source/memory/game acceptance."
   }
 }

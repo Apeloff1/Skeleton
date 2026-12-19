@@ -134,7 +134,24 @@ def test_retry_policy_routes(client):
     assert r.status_code == 404 and r.json()["error"]["code"] == "CORE.RETRY_POLICY.NOT_FOUND"
 
 
-def test_secrets_admin(client):
+def test_tenant_admin_cannot_manage_installation_keys(client, monkeypatch):
+    base = "/api/v1/core/admin/secrets/"
+    monkeypatch.delenv("SKELETON_BACKEND_CORE_OPERATOR", raising=False)
+    monkeypatch.delenv("SKELETON_BACKEND_CORE_OPERATOR_TENANT", raising=False)
+    assert client.get(base + "status").status_code == 403
+    monkeypatch.setenv("SKELETON_BACKEND_CORE_OPERATOR", ADMIN["email"])
+    assert client.post(base + "encrypt").status_code == 403
+    monkeypatch.setenv("SKELETON_BACKEND_CORE_OPERATOR_TENANT", ADMIN["tenant_id"])
+    for user in ({**ADMIN, "tenant_id": "another"}, {**ADMIN, "email": "unrelated@example.com"},
+                 {**ADMIN, "role": "editor"}):
+        client.state["user"] = user
+        assert client.get(base + "status").status_code == 403
+        assert client.post(base + "rewrap").status_code == 403
+
+
+def test_secrets_admin(client, monkeypatch):
+    monkeypatch.setenv("SKELETON_BACKEND_CORE_OPERATOR", ADMIN["email"])
+    monkeypatch.setenv("SKELETON_BACKEND_CORE_OPERATOR_TENANT", ADMIN["tenant_id"])
     _hook(client)
     st = client.get("/api/v1/core/admin/secrets/status").json()
     assert st["active_key_id"] == "k1" and st["rows_by_key"] == {"k1": 1} and st["plaintext_rows"] == 0
@@ -147,7 +164,9 @@ def test_secrets_admin(client):
     assert client.get("/api/v1/core/admin/secrets/status").status_code == 403
 
 
-def test_secrets_admin_without_keyring_is_409(plain_client):
+def test_secrets_admin_without_keyring_is_409(plain_client, monkeypatch):
+    monkeypatch.setenv("SKELETON_BACKEND_CORE_OPERATOR", ADMIN["email"])
+    monkeypatch.setenv("SKELETON_BACKEND_CORE_OPERATOR_TENANT", ADMIN["tenant_id"])
     r = plain_client.get("/api/v1/core/admin/secrets/status")
     assert r.status_code == 409 and r.json()["error"]["code"] == "CORE.SECRETS.NO_KEYRING"
     assert plain_client.post("/api/v1/core/admin/secrets/encrypt").status_code == 409
