@@ -130,8 +130,9 @@ def test_windows_build_is_pinned_and_hashes_installer():
     source = Path("scripts/windows/build_installer.ps1").read_text(encoding="utf-8")
 
     assert '"pyinstaller==6.22.3"' in source
-    assert '"pydantic>=2.14.0,<3"' in source
-    assert '"pydantic-settings>=2.15.0,<3"' in source
+    assert r'Join-Path $PayloadDir "packaging\windows\native-constraints.txt"' in source
+    assert '--requirement $NativeDependencies' in source
+    assert '"pydantic[email]>=2.14.4,<3"' in source
     assert 'Join-Path $PayloadDir "packaging\\windows\\launcher_entry.py"' in source
     assert 'Join-Path $PayloadDir "packaging\\windows\\offline_cli_entry.py"' in source
     assert 'Join-Path $PayloadDir "packaging\\windows\\SkeletonSetup.iss"' in source
@@ -290,7 +291,13 @@ def test_windows_workflow_builds_and_uploads_setup_exe():
 
     assert "runs-on: windows-latest" in source
     assert 'PYTHON_VERSION: "3.11"' in source
-    assert '"pydantic>=2.14.0,<3"' in source
+    assert '"pydantic[email]>=2.14.4,<3"' in source
+    assert source.index("--requirement packaging/windows/native-constraints.txt") < source.index("python -m pytest")
+    dependencies = Path("packaging/windows/native-constraints.txt").read_text(encoding="utf-8").splitlines()
+    for name in ("pydantic", "pydantic-settings", "cryptography", "Pillow", "numpy"):
+        assert any(line.startswith(name + "==") for line in dependencies)
+    assert '"/CURRENTUSER"' in source and '"/ALLUSERS"' in source
+    assert source.index("Shared payload preflight") < source.index("Upload Windows installer")
     assert "JRSoftware.InnoSetup.7" in source
     assert "--version 7.1.0" in source
     assert "core.longpaths true" in source

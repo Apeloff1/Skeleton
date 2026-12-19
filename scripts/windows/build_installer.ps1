@@ -269,7 +269,8 @@ if ($PathBudgetViolations.Count -gt 0) {
 }
 
 Write-Host "==> Building standalone Skeleton.exe"
-& python -m pip install --disable-pip-version-check --no-input "pyinstaller==6.22.3" "pydantic>=2.14.0,<3" "pydantic-settings>=2.15.0,<3"
+$NativeDependencies = Join-Path $PayloadDir "packaging\windows\native-constraints.txt"
+& python -m pip install --disable-pip-version-check --no-input --requirement $NativeDependencies "pyinstaller==6.22.3" "pydantic[email]>=2.14.4,<3"
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller/runtime dependency installation failed"
 }

@@ -84,8 +84,12 @@ jobs:
         env:
           PYTHONPATH: "."
         run: |
-          python -m pip install --disable-pip-version-check "pytest>=8,<9" "pydantic>=2.14.0,<3" "pydantic-settings>=2.15.0,<3"
+          # Use the same pinned native libraries as the executable. The
+          # archive signature fixtures also load during test discovery.
+          python -m pip install --disable-pip-version-check --no-input --requirement packaging/windows/native-constraints.txt "pytest>=8,<9" "PyYAML>=6,<7" "pydantic[email]>=2.14.4,<3"
+          if ($LASTEXITCODE -ne 0) { throw "Windows contract dependencies failed" }
           python -m unittest scripts.windows.test_payload_zip
+          if ($LASTEXITCODE -ne 0) { throw "Archive contract tests failed" }
           python -m pytest -q -ra skeleton/testing/test_windows_installer.py skeleton/testing/test_jeeves_multidomain.py skeleton/testing/test_jeeves_cinematic_simulation.py skeleton/testing/test_jeeves_adaptive_sim_training.py skeleton/testing/test_jeeves_capacity_growth.py skeleton/testing/test_jeeves_capability_replay.py skeleton/testing/test_jeeves_boomerang_queue.py
 
       - name: Build installer
