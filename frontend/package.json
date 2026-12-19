@@ -177,6 +177,11 @@
     "**/@expo/fingerprint/glob": "14.0.6",
     "**/@expo/metro-config/glob": "14.0.6",
     "deepmerge": "file:vendor/deepmerge",
-    "**/@expo/cli/zod": "4.6.7"
+    "**/@expo/cli/zod": "4.6.7",
+    "**/@react-native/codegen/glob": "14.0.6",
+    "**/react-native/glob": "14.0.6",
+    "**/rimraf/glob": "14.0.6",
+    "**/test-exclude/glob": "14.0.6",
+    "**/css-select/css-what": "8.1.0"
   }
 }

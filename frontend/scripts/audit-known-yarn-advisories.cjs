@@ -1,7 +1,7 @@
 'use strict';
 
 /** Scoped, offline Yarn v1 security custody; does not suppress Dependabot.
- * The 2026-12-11 snapshot includes supplemental reviews through 2026-12-18.
+ * The 2026-12-11 snapshot includes supplemental reviews through 2026-12-19.
  * This check covers listed versions only. It cannot certify a full release.
  * It fails on affected or unreviewed versions. Use --report-only for evidence.
  */
@@ -25,9 +25,8 @@ const PATCHES = Object.freeze({
 // fresh advisory review.
 const RANGES = Object.freeze({
   'follow-redirects': { affectedFrom: '1.16.0', affectedUpTo: '1.16.1', fixed: { 1: '1.16.2' }, reviewedOutside: [], severity: 'high', advisory: 'GHSA-mrwp-f3q8-3g9p' },
-  // This glob rule excludes the newer GHSA-c6wh-w8c3-cv3g, which still
-  // affects callback-based glob 7.2.3. Do not override it with the 14.x API.
-  'glob': { affectedFrom: '9.0.0', affectedUpTo: '14.0.5', fixed: { 14: '14.0.6' }, reviewedOutside: ['7.2.3'], severity: 'moderate', advisory: 'GHSA-3g3m-2fjr-6pw4 / GHSA-qxr8-q827-836c' },
+  'glob': { affectedUpTo: '14.0.5', fixed: { 14: '14.0.6' }, reviewedFixed: ['14.0.6'], reviewedOutside: [], severity: 'moderate', advisory: 'GHSA-3g3m-2fjr-6pw4 / GHSA-qxr8-q827-836c / GHSA-c6wh-w8c3-cv3g' },
+  'css-what': { affectedFrom: '2.0.0', affectedBefore: '8.1.0', fixed: { 8: '8.1.0' }, reviewedFixed: ['8.1.0'], reviewedOutside: [], severity: 'moderate', advisory: 'GHSA-4x64-245j-54h4 / GHSA-2xp8-p559-r942 / GHSA-9j36-46c5-8qff' },
   'minimatch': { affectedFrom: '7.0.0', affectedUpTo: '11.0.9', fixed: { 11: '11.0.10' }, reviewedOutside: ['3.1.5'], severity: 'high', advisory: 'GHSA-g3hv-75wg-m249 / GHSA-cf2h-pxjq-68xw / GHSA-c859-jr93-m5j4 / GHSA-3924-r96c-gp9w' },
   'http-cache-semantics': { affectedUpTo: '4.2.0', reviewedOutside: ['4.3.0'], advisory: 'GHSA-ch52-4w7c-c8xp' },
   // 1.4.5 requalified 2026-12-18 against independently matching npm/tag RSA
@@ -135,7 +134,8 @@ function auditLock(source) {
     } else if (RANGES[name]) {
       const states = versions.map(v => {
         if ((!policy.affectedFrom || compareVersions(v, policy.affectedFrom) >= 0)
-            && compareVersions(v, policy.affectedUpTo) <= 0) return 'unpatched_affected';
+            && (policy.affectedBefore ? compareVersions(v, policy.affectedBefore) < 0
+              : compareVersions(v, policy.affectedUpTo) <= 0)) return 'unpatched_affected';
         const fixed = policy.fixed?.[versionParts(v)[0]];
         if (fixed && compareVersions(v, fixed) >= 0
             && (!policy.reviewedFixed || policy.reviewedFixed.includes(v))) return 'patched_in_lock';
@@ -159,7 +159,7 @@ function auditLock(source) {
   const outstanding = findings.filter(x => !['patched_in_lock', 'not_in_lock', 'advisory_withdrawn', 'outside_published_range'].includes(x.status));
   return {
     schema: 'skeleton.frontend.yarn.security-custody.v1',
-    advisory_snapshot: '2026-12-18',
+    advisory_snapshot: '2026-12-19',
     scope: TRACKED.length + ' explicitly tracked packages and listed advisories only; not complete Dependabot, live audit, production bundle inventory, or release certification',
     lockfile_entries: entries.length,
     findings, outstanding: outstanding.map(x => x.name),

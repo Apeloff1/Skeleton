@@ -208,7 +208,8 @@ test('the actual lockfile records only the reviewed snapshot, not a release cert
   assert.equal(status['decode-uri-component'], 'patched_in_lock');
   assert.equal(status['follow-redirects'], 'patched_in_lock');
   assert.equal(status.zod, 'patched_in_lock');
-  assert.equal(status.glob, 'outside_published_range');
+  assert.equal(status.glob, 'patched_in_lock');
+  assert.equal(status['css-what'], 'patched_in_lock');
   assert.equal(status.minimatch, 'outside_published_range');
   assert.equal(status.deepmerge, 'outside_published_range');
   assert.deepEqual(result.outstanding, []);

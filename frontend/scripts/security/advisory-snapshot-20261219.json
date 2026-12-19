@@ -1,0 +1,21 @@
+{
+  "schema": "skeleton.frontend.dependency-review.v1",
+  "reviewed_on": "2026-12-19",
+  "scope": "Patched selector parser and glob for all consumers, including legacy native tooling.",
+  "reviewed_artifacts": {
+    "css-what@8.1.0": {
+      "registry_metadata": "https://registry.npmjs.org/css-what/8.1.0",
+      "tarball": "https://registry.npmjs.org/css-what/-/css-what-8.1.0.tgz",
+      "integrity": "sha512-P7VMq265N8+Qgb8o6dPpyGgq4oPa8kLaLKOadQva5Tk+JwPALXRh9TIqN3U4moxXJIUFrMFbgqg9D54FuWpGgQ==",
+      "sha1": "375bd359f9210646abc778dded43e5e15deaee3e",
+      "sha256": "4875cfe1d74d81e3b1a0efeaa4407b099410ff7ffbabb1adc163d989bf71b33c"
+    },
+    "glob@14.0.6": {
+      "registry_metadata": "https://registry.npmjs.org/glob/14.0.6",
+      "tarball": "https://registry.npmjs.org/glob/-/glob-14.0.6.tgz",
+      "integrity": "sha512-OwXjVP2svY5EyLY75Vek96C8qK43gqrt4xsZ+qSILdnaEiJPXkd62mcfUSNx/TQErQRdu5uM5kF67sfONragKw==",
+      "sha1": "40f3f37b4bbd06ad274ba87be801b59dcea71164",
+      "sha256": "25783530017d408140b709492053f419379b272ecd6ec36b09e23b65bc2e7467"
+    }
+  }
+}
