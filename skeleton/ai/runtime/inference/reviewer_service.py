@@ -23,6 +23,9 @@ import time
 from typing import Any
 from starlette.requests import Request
 
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from skeleton.context.review_envelope import (
@@ -435,8 +438,10 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
     app.state.review_policy_sha256 = policy.digest
 
     def peer(request: Request) -> None:
+        validity = request.scope.get("reviewer_tls_validity")
         if (request.scope.get("scheme") != "https"
-                or request.scope.get("reviewer_tls_peer_sha256") != info["client_certificate_sha256"]):
+                or request.scope.get("reviewer_tls_peer_sha256") != info["client_certificate_sha256"]
+                or type(validity) is not _TLSValidity or not validity.current()):
             raise HTTPException(403, detail={"code": "reviewer_peer_denied"})
 
     async def body(request: Request, maximum: int) -> bytes:
@@ -456,6 +461,7 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
                     content.extend(chunk)
         except TimeoutError:
             raise HTTPException(408, detail={"code": "reviewer_body_timeout"}) from None
+        peer(request)
         return bytes(content)
 
     def nonce(value: str, expires: int) -> None:
@@ -476,6 +482,7 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
             await worker.assert_identity(deadline=time.monotonic() + _IDENTITY_SECONDS)
         except (TimeoutError, ReviewerServiceUnavailable):
             raise HTTPException(503, detail={"code": "reviewer_model_unavailable"}) from None
+        peer(request)
         return {"schema": "skeleton.local-reviewer-health.v2", "ready": True,
                 "policy_sha256": policy.digest, "model_digest": evaluator.model.model_digest,
                 "native_review_calls": evaluator.calls, "busy": worker._active is not None,
@@ -527,7 +534,9 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
         # No await separates this last expiry/binding check from signing.
         try:
             policy.check_envelope(envelope)
+            peer(request)
             signature = signing_key.sign(canonical_bound_verdict(fields))
+            peer(request)
             policy.check_envelope(envelope)
         except ReviewEnvelopeError:
             raise HTTPException(400, detail={"code": "reviewer_envelope_invalid"}) from None
@@ -552,7 +561,9 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
             validate_custody_challenge(payload)
         except (ReviewEnvelopeError, ReviewerServiceUnavailable, TimeoutError):
             raise HTTPException(403, detail={"code": "reviewer_custody_denied"}) from None
+        peer(request)
         signature = signing_key.sign(payload)
+        peer(request)
         try:
             validate_custody_challenge(payload)
         except ReviewEnvelopeError:
@@ -562,42 +573,113 @@ def create_reviewer_app(*, policy: LocalReviewPolicy, signing_key: Ed25519Privat
     return app
 
 
-def pinned_client_protocol(client_certificate_sha256: str):
+@dataclass(frozen=True, slots=True)
+class _TLSValidity:
+    """Current intersection of the local CA, role and connected peer lifetimes."""
+
+    start: float
+    stop: float
+
+    def current(self) -> bool:
+        return self.start <= time.time() < self.stop
+
+    def with_peer(self, certificate: x509.Certificate) -> _TLSValidity:
+        return _TLSValidity(max(self.start, certificate.not_valid_before_utc.timestamp()),
+                            min(self.stop, certificate.not_valid_after_utc.timestamp()))
+
+
+@dataclass(frozen=True, slots=True)
+class _ReviewerTLS:
+    context: ssl.SSLContext
+    validity: _TLSValidity
+
+
+def load_reviewer_tls(*, certificate: str, private_key: str, ca: str, server: bool) -> _ReviewerTLS:
+    """Admit the exact bytes held by a guarded Linux role before native startup.
+
+    The local operator provisions one root and a directly issued leaf per role.
+    OpenSSL checks the remote chain on handshake. Load our own key and leaf from
+    a private anonymous descriptor so it cannot reopen changed role paths.
+    """
+    if type(server) is not bool:
+        raise ReviewerServiceUnavailable("explicit reviewer TLS role required")
+    leaf_bytes = _role_file(certificate, private=False, maximum=65536)
+    root_bytes = _role_file(ca, private=False, maximum=65536)
+    try:
+        leaf, = x509.load_pem_x509_certificates(leaf_bytes)
+        root, = x509.load_pem_x509_certificates(root_bytes)
+        validity = _TLSValidity(root.not_valid_before_utc.timestamp(),
+                                root.not_valid_after_utc.timestamp()).with_peer(leaf)
+        if not validity.current():
+            raise ReviewerServiceUnavailable("reviewer TLS certificate or CA expired or not yet valid")
+        purpose = x509.oid.ExtendedKeyUsageOID.SERVER_AUTH if server else x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH
+        if (not root.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+                or leaf.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+                or purpose not in leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value):
+            raise ReviewerServiceUnavailable("reviewer TLS certificate role invalid")
+        leaf.verify_directly_issued_by(root)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(cadata=root.public_bytes(Encoding.DER))
+        key_bytes = _role_file(private_key, private=True, maximum=16384)
+        with os.fdopen(os.memfd_create("reviewer-mtls", os.MFD_CLOEXEC), "wb") as snapshot:
+            os.fchmod(snapshot.fileno(), 0o600)
+            snapshot.write(leaf.public_bytes(Encoding.PEM))
+            snapshot.write(key_bytes)
+            snapshot.flush()
+            context.load_cert_chain(f"/proc/self/fd/{snapshot.fileno()}", password=b"")
+    except (AttributeError, OSError, ValueError, TypeError, InvalidSignature,
+            UnsupportedAlgorithm, x509.ExtensionNotFound):
+        raise ReviewerServiceUnavailable("reviewer TLS role credentials invalid or unavailable") from None
+    return _ReviewerTLS(context, validity)
+
+
+def pinned_client_protocol(client_certificate_sha256: str, validity: _TLSValidity):
     """The ASGI peer field can only originate from the actual TLS connection."""
     from uvicorn.protocols.http.h11_impl import H11Protocol
     if not _digest(client_certificate_sha256):
         raise ReviewerServiceUnavailable("reviewer client certificate pin required")
 
     class PinnedReviewerH11Protocol(H11Protocol):
+        _peer_validity = None
+
         def connection_made(self, transport):
+            # Uvicorn's connection_lost callback requires initialized transport
+            # state even when a CA-trusted but unpinned client is rejected.
+            super().connection_made(transport)
             tls = transport.get_extra_info("ssl_object")
             cert = tls.getpeercert(binary_form=True) if tls is not None else None
             if type(cert) is not bytes or sha256(cert).hexdigest() != client_certificate_sha256:
                 transport.close()
                 return
-            self._reviewer_peer_sha256 = client_certificate_sha256
-            super().connection_made(transport)
+            self._peer_validity = validity.with_peer(x509.load_der_x509_certificate(cert))
 
         def handle_events(self):
+            if self._peer_validity is None or not self._peer_validity.current():
+                self.transport.close()
+                return
             # H11 schedules the request coroutine without yielding. Its scope
             # receives this transport-derived value before that coroutine runs.
             super().handle_events()
             if self.scope is not None:
-                self.scope["reviewer_tls_peer_sha256"] = self._reviewer_peer_sha256
+                self.scope["reviewer_tls_peer_sha256"] = client_certificate_sha256
+                self.scope["reviewer_tls_validity"] = self._peer_validity
 
     return PinnedReviewerH11Protocol
 
 
 def reviewer_uvicorn_config(app, *, policy: LocalReviewPolicy, host: str, port: int,
-                            certificate: str, private_key: str, client_ca: str):
+                            tls: _ReviewerTLS):
     import uvicorn
     if (host not in {"127.0.0.1", "::1", "0.0.0.0"} or type(port) is not int
             or not 1024 <= port <= 65535):
         raise ReviewerServiceUnavailable("reviewer listener invalid")
+    if (not tls.validity.current() or tls.context.verify_mode != ssl.CERT_REQUIRED
+            or tls.context.protocol != ssl.PROTOCOL_TLS_SERVER):
+        raise ReviewerServiceUnavailable("current reviewer server TLS credentials required")
     return uvicorn.Config(
-        app, host=host, port=port, ssl_certfile=certificate, ssl_keyfile=private_key,
-        ssl_ca_certs=client_ca, ssl_cert_reqs=ssl.CERT_REQUIRED,
-        proxy_headers=False, http=pinned_client_protocol(policy.to_dict()["client_certificate_sha256"]),
+        app, host=host, port=port, ssl_context_factory=lambda *_: tls.context,
+        proxy_headers=False, http=pinned_client_protocol(policy.to_dict()["client_certificate_sha256"], tls.validity),
         ws="none", access_log=False, log_level="error", limit_concurrency=10,
         timeout_keep_alive=2, timeout_graceful_shutdown=12,
     )
@@ -729,9 +811,8 @@ def run_reviewer_manifest(path: str | Path) -> int:
     key = serialization.load_pem_private_key(_role_file(config["signing_key"], private=True, maximum=4096), password=None)
     if not isinstance(key, Ed25519PrivateKey):
         raise ReviewerServiceUnavailable("role-owned Ed25519 signing key required")
-    _role_file(config["tls_private_key"], private=True, maximum=16384)
-    for field in ("tls_certificate", "client_ca"):
-        _role_file(config[field], private=False, maximum=65536)
+    tls = load_reviewer_tls(certificate=config["tls_certificate"], private_key=config["tls_private_key"],
+                            ca=config["client_ca"], server=True)
     if config["rendering_profile"] != "llama-completion-chat":
         raise ReviewerServiceUnavailable("explicit coding reviewer renderer required")
     resident = config["resident_policy"]
@@ -755,8 +836,7 @@ def run_reviewer_manifest(path: str | Path) -> int:
         evaluator = LocalModelPolicyEvaluator(backend, policy)
         app = create_reviewer_app(policy=policy, signing_key=key, evaluator=evaluator)
         server = uvicorn.Server(reviewer_uvicorn_config(app, policy=policy,
-            host=config["host"], port=config["port"], certificate=config["tls_certificate"],
-            private_key=config["tls_private_key"], client_ca=config["client_ca"]))
+            host=config["host"], port=config["port"], tls=tls))
         try:
             renewed = asyncio.run(_serve_until_renewal(server, app.state.review_worker,
                                                       session_deadline=session._deadline))

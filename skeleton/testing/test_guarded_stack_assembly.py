@@ -10,7 +10,6 @@ from dataclasses import asdict
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import threading
 
 import pytest
@@ -517,7 +516,7 @@ def _startup_ownership_fixtures(tmp_path, monkeypatch, gate_constructor):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     import motor.motor_asyncio as motor
-    import skeleton.app.guarded_stack as assembly
+    import skeleton.ai.runtime.inference.reviewer_service as reviewer_service
     import skeleton.persistence.mongo_source_epoch as epochs
     import skeleton.persistence.memory_repository as memory
     import skeleton.persistence.source_writer_custody as custody
@@ -538,8 +537,7 @@ def _startup_ownership_fixtures(tmp_path, monkeypatch, gate_constructor):
         path.write_bytes(public if name.endswith(".pub") else b"explicit-transport-fixture")
         path.chmod(0o600)
     stack = TrustedGuardedStack(GuardedEngineConfig.from_dict(value))
-    monkeypatch.setattr(assembly.ssl, "create_default_context",
-        lambda **kwargs: SimpleNamespace(load_cert_chain=lambda *args: None))
+    monkeypatch.setattr(reviewer_service, "load_reviewer_tls", lambda **kwargs: SimpleNamespace(context=object()))
 
     class Reviewer:
         async def aclose(self):

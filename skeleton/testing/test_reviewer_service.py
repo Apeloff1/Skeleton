@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import hashlib
 import threading
 import time
@@ -15,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from skeleton.ai.runtime.inference.local import LocalInferenceRequest
 from skeleton.ai.runtime.inference.reviewer_service import (
     BoundedReviewWorker, LocalModelPolicyEvaluator, LocalReviewPolicy,
-    ReviewerServiceUnavailable, create_reviewer_app,
+    ReviewerServiceUnavailable, create_reviewer_app, _TLSValidity, load_reviewer_tls,
 )
 from skeleton.context.pre_delivery_guard import DeliveryContract, TrustedContextSnapshot, merkle_root, request_parts
 from skeleton.context.review_envelope import (
@@ -52,6 +51,7 @@ def composition():
     app = create_reviewer_app(policy=policy, signing_key=key, evaluator=evaluator)
     async def scope_fixture(scope, receive, send):
         scope["reviewer_tls_peer_sha256"] = "1"*64
+        scope["reviewer_tls_validity"] = _TLSValidity(0, 2**40)
         await app(scope, receive, send)
     return policy, evaluator, key, app, scope_fixture
 
@@ -331,7 +331,6 @@ async def test_operator_selected_actual_model_service_mtls_semantics_and_custody
     """Opt-in real service acceptance. No evaluator, model or HTTP substitution."""
     import os
     import json
-    import ssl
     from pathlib import Path
     from cryptography.hazmat.primitives import serialization
     from skeleton.ai.runtime.inference.reviewer_custody import ReviewerTrustAnchor, ReviewerCustodyVerifier
@@ -346,8 +345,8 @@ async def test_operator_selected_actual_model_service_mtls_semantics_and_custody
     key = serialization.load_pem_public_key(Path(cfg['reviewer_public_key']).read_bytes())
     anchor = ReviewerTrustAnchor(cfg['authority_id'], cfg['deployment_domain'],
         key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw), cfg['review_policy_sha256'])
-    tls = ssl.create_default_context(cafile=cfg['tls_ca'])
-    tls.load_cert_chain(cfg['tls_certificate'], cfg['tls_private_key'])
+    tls = load_reviewer_tls(certificate=cfg['tls_certificate'], private_key=cfg['tls_private_key'],
+                            ca=cfg['tls_ca'], server=False).context
     client = SignedReviewerClient(base_url=cfg['base_url'], trust_anchor=anchor, tls_context=tls,
         protocol_version=2, review_policy_sha256=cfg['review_policy_sha256'], timeout_seconds=30)
     pins = cfg['model_pins']['chat']
@@ -546,6 +545,7 @@ async def _recording_fixture():
     app = create_reviewer_app(policy=policy, signing_key=signer, evaluator=evaluator)
     async def transport(scope, receive, send):
         scope['reviewer_tls_peer_sha256'] = '1' * 64
+        scope['reviewer_tls_validity'] = _TLSValidity(0, 2**40)
         await app(scope, receive, send)
     return policy, evaluator, signer, app, transport
 
@@ -611,3 +611,157 @@ async def test_failed_fresh_identity_never_emits_health_ready_or_signature():
         attest = await client.post('/v2/attest', content=_custody_fixture(policy))
         assert attest.status_code == 403 and signer.calls == []
     await app.state.review_worker.close()
+
+
+def _test_mtls_roles(directory):
+    """Short-lived test fixtures for loopback transport, never role provisioning."""
+    from datetime import datetime, timedelta, timezone
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    directory.chmod(0o700)
+    now = datetime.now(timezone.utc)
+    issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Test local root')])
+    root_key = ec.generate_private_key(ec.SECP256R1())
+
+    def write(name, contents):
+        path = directory / name
+        path.write_bytes(contents)
+        path.chmod(0o600)
+        return str(path)
+
+    def issue(name, key, *, server=False, ca=False, start=-1, stop=5):
+        subject = issuer if ca else x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+        builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
+                   .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                   .not_valid_before(now + timedelta(minutes=start)).not_valid_after(now + timedelta(minutes=stop))
+                   .add_extension(x509.BasicConstraints(ca=ca, path_length=0 if ca else None), critical=True))
+        if not ca:
+            usage = ExtendedKeyUsageOID.SERVER_AUTH if server else ExtendedKeyUsageOID.CLIENT_AUTH
+            builder = builder.add_extension(x509.ExtendedKeyUsage([usage]), critical=True)
+        if server:
+            builder = builder.add_extension(
+                x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False)
+        certificate = builder.sign(root_key, hashes.SHA256())
+        write(name + '.pem', certificate.public_bytes(serialization.Encoding.PEM))
+        return certificate.fingerprint(hashes.SHA256()).hex()
+
+    issue('root', root_key, ca=True)
+    issue('inactive-root', root_key, ca=True, start=1)
+    roles = {}
+    for name in ('server', 'client', 'unadmitted'):
+        key = ec.generate_private_key(ec.SECP256R1())
+        fingerprint = issue(name, key, server=name == 'server')
+        private_key = write(name + '.key', key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        roles[name] = dict(certificate=str(directory / (name + '.pem')), private_key=private_key,
+                           ca=str(directory / 'root.pem'), server=name == 'server')
+        if name == 'client':
+            client_pin = fingerprint
+            issue('expired', key, start=-2, stop=-1)
+    return roles, client_pin
+
+
+def test_mtls_rejects_expiry_before_touching_a_key_and_checks_role_and_key_pair(tmp_path):
+    roles, _ = _test_mtls_roles(tmp_path)
+    client = roles['client']
+    for invalid in (dict(certificate=str(tmp_path / 'expired.pem')), dict(ca=str(tmp_path / 'inactive-root.pem'))):
+        with pytest.raises(ReviewerServiceUnavailable, match='expired or not yet valid'):
+            load_reviewer_tls(**(client | invalid | dict(private_key='never read')))
+    with pytest.raises(ReviewerServiceUnavailable, match='role invalid'):
+        load_reviewer_tls(**(client | dict(server=True)))
+    with pytest.raises(ReviewerServiceUnavailable, match='credentials invalid'):
+        load_reviewer_tls(**(client | dict(private_key=roles['unadmitted']['private_key'])))
+    (tmp_path / 'client.key').chmod(0o640)
+    with pytest.raises(ReviewerServiceUnavailable, match='custody invalid'):
+        load_reviewer_tls(**client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation', ['health', 'attest', 'review'])
+async def test_mtls_expiry_during_final_identity_work_blocks_health_and_signatures(operation, monkeypatch):
+    policy, evaluator, signer, app, transport = await _recording_fixture()
+    current = [True]
+    monkeypatch.setattr(_TLSValidity, 'current', lambda validity: current[0])
+    evaluator.assert_identity = lambda: current.__setitem__(0, False)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=transport), base_url='https://local-reviewer') as client:
+            if operation == 'health':
+                result = await client.get('/health')
+            else:
+                raw = _custody_fixture(policy) if operation == 'attest' else evidence('postflight').canonical_bytes
+                result = await client.post('/v2/' + operation, content=raw)
+            assert not current[0] and result.status_code == 403
+            assert result.json() == {'detail': {'code': 'reviewer_peer_denied'}}
+            assert signer.calls == []
+    finally:
+        await app.state.review_worker.close()
+
+
+@pytest.mark.asyncio
+async def test_real_loopback_mtls_pinning_with_fixture_evaluator_and_snapshot_custody(tmp_path):
+    """Real sockets and signatures only. No trained-model or deployment qualification."""
+    import socket
+    import uvicorn
+    from skeleton.ai.runtime.inference.reviewer_custody import ReviewerTrustAnchor, ReviewerCustodyVerifier
+    from skeleton.ai.runtime.inference.reviewer_service import reviewer_uvicorn_config
+    from skeleton.ai.runtime.inference.signed_reviewer_client import SignedReviewerClient
+
+    roles, client_pin = _test_mtls_roles(tmp_path)
+    transports = {name: load_reviewer_tls(**role) for name, role in roles.items()}
+    # Loading and serving never reopen changed paths after custody was checked.
+    for file in tmp_path.iterdir():
+        file.unlink()
+    original, evaluator, key, unused, _ = composition()
+    await unused.state.review_worker.close()
+    policy = LocalReviewPolicy.from_dict(original.to_dict() | dict(client_certificate_sha256=client_pin))
+    evaluator.policy = policy
+    calls = []
+    evaluator.evaluate = lambda bound, *_: (calls.append(bound.binding_sha256) or (True, 'policy_allow'))
+    app = create_reviewer_app(policy=policy, signing_key=key, evaluator=evaluator)
+    anchor = ReviewerTrustAnchor('reviewer', 'reviewer-role', key.public_key().public_bytes_raw(), policy.digest)
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        host, port = listener.getsockname()
+        origin = f'https://{host}:{port}'
+        config = reviewer_uvicorn_config(app, policy=policy, host=host, port=port, tls=transports['server'])
+        server = uvicorn.Server(config)
+        service = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    if service.done():
+                        await service
+                        pytest.fail('local TLS service stopped before startup')
+                    await asyncio.sleep(.01)
+            async with httpx.AsyncClient(verify=transports['unadmitted'].context, trust_env=False, timeout=3) as bad:
+                with pytest.raises((httpx.NetworkError, httpx.RemoteProtocolError)):
+                    await bad.post(origin + '/v2/review', content=evidence().canonical_bytes,
+                                   headers={'reviewer_tls_peer_sha256': client_pin})
+                assert calls == []
+            tls = transports['client'].context
+            async with httpx.AsyncClient(verify=tls, trust_env=False, timeout=3) as transport:
+                for _ in range(2):
+                    health = await transport.get(origin + '/health')
+                    assert health.status_code == 200 and health.json()['ready'] is True
+            reviewer = SignedReviewerClient(base_url=origin, trust_anchor=anchor, tls_context=tls,
+                                            protocol_version=2, review_policy_sha256=policy.digest)
+            try:
+                expires = await ReviewerCustodyVerifier(reviewer=reviewer, authority_id='reviewer',
+                    trust_anchor=anchor).verify(tenant_id='tenant', actor_id='actor', context_id='context',
+                        epoch=2, model_digest='a'*64, runtime_digest='b'*64, tokenizer_digest='c'*64)
+                assert expires > time.time()
+                for stage in ('preflight', 'postflight'):
+                    bound = evidence(stage)
+                    verdict = await asyncio.to_thread(reviewer.review_bound, bound)
+                    assert verdict.allowed and verdict.stage == stage
+                    assert verdict.binding_sha256 == calls[-1] == bound.binding_sha256
+                assert len(calls) == 2
+            finally:
+                await reviewer.aclose()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(service, 5)

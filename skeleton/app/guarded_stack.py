@@ -13,14 +13,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import ssl
 import stat
 import signal
 import subprocess
 import sys
 import time
 from functools import partial
-from typing import Any
 from urllib.parse import urlsplit
 
 
@@ -396,6 +394,7 @@ class TrustedGuardedStack:
         from skeleton.persistence.mongo_source_epoch import MongoCanonicalSourceEpoch
         from skeleton.persistence.memory_repository import MongoMemoryRepository
         from skeleton.ai.runtime.inference.reviewer_custody import ReviewerTrustAnchor
+        from skeleton.ai.runtime.inference.reviewer_service import load_reviewer_tls
         from skeleton.ai.runtime.inference.signed_reviewer_client import SignedReviewerClient
         from skeleton.ai.runtime.inference.compose_activation import ExecutionScopedMongoGuardedActivation
         config=self._config;native=config["native"];reviewer=config["reviewer"]
@@ -404,10 +403,8 @@ class TrustedGuardedStack:
             review_key=serialization.load_pem_public_key(_role_file(reviewer["public_key"],private=False,maximum=4096))
             if not isinstance(source_key,Ed25519PublicKey) or not isinstance(review_key,Ed25519PublicKey):
                 raise GuardedStackError("pinned Ed25519 role public keys required")
-            for name in ["tls_ca","tls_certificate"]:_role_file(reviewer[name],private=False,maximum=65536)
-            _role_file(reviewer["tls_private_key"],private=True,maximum=16384)
-            tls=ssl.create_default_context(cafile=reviewer["tls_ca"])
-            tls.load_cert_chain(reviewer["tls_certificate"],reviewer["tls_private_key"])
+            tls=load_reviewer_tls(certificate=reviewer["tls_certificate"], private_key=reviewer["tls_private_key"],
+                ca=reviewer["tls_ca"], server=False).context
             anchor=ReviewerTrustAnchor(reviewer["authority_id"],reviewer["deployment_domain"],
                 review_key.public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw),reviewer["review_policy_sha256"])
             self._reviewer=SignedReviewerClient(base_url=reviewer["base_url"],trust_anchor=anchor,tls_context=tls,
