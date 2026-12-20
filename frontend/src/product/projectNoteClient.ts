@@ -3,7 +3,11 @@ import { randomUUID } from 'expo-crypto';
 import { getAuthEpoch, getAuthToken } from '../auth/gameforgeAuth';
 import api, { type ApiResult } from '../utils/apiClient';
 import { validPlaytestCatalog, type PlaytestCatalog } from './manualPlaytest';
+import {
+  mechanicInput, validMechanics, validPreview, type MechanicCatalog, type MechanicFamily, type MechanicPreview,
+} from './mechanics';
 
+const MECHANICS = '/api/game-studio-tools/mechanics';
 const ROOT = '/api/memory-engine/context';
 const KEY = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
 const ID = /^[a-f0-9]{64}$/;
@@ -94,6 +98,28 @@ export function projectNoteClient(project: string, epoch: number, signal: AbortS
     return reply.data;
   }
   return {
+    async mechanics(): Promise<MechanicCatalog> {
+      current();
+      const response = await api.get<MechanicCatalog>(MECHANICS, { ...opts, maxResponseChars: 128 * 1024 });
+      current();
+      if ([401, 403].includes(response.status)) result(response);
+      if (!response.ok || response.status !== 200 || !response.data || !validMechanics(response.data)) {
+        throw new ProjectNoteError('Could not load the mechanic library. Check the studio connection and try again.');
+      }
+      return response.data;
+    },
+    async previewMechanic(family: MechanicFamily, ordinal: string, values: Record<string, string>) {
+      current();
+      const input = mechanicInput(family, ordinal, values);
+      if (!input) throw new ProjectNoteError('Enter whole numbers in the indicated ranges.');
+      const response = await api.post<MechanicPreview>(MECHANICS + '/preview', input, { ...opts, maxResponseChars: 8192 });
+      current();
+      if ([401, 403].includes(response.status)) result(response);
+      if (!response.ok || response.status !== 200 || !response.data || !validPreview(response.data, input)) {
+        throw new ProjectNoteError('Could not verify this preview. Try again or reopen the lab to reload the library.');
+      }
+      return { input, preview: response.data };
+    },
     async playtest(): Promise<PlaytestCatalog> {
       current();
       const response = await api.get<PlaytestCatalog>('/api/game-studio-tools/playtest', {

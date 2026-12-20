@@ -10,6 +10,8 @@ import { useStudioAuth } from '../../auth/StudioLoginGate';
 import {
   newProjectNote, projectNoteClient, ProjectNoteError, type NewNote, type SavedNote,
 } from '../../product/projectNoteClient';
+import type { MechanicCatalog } from '../../product/mechanics';
+import MechanicsLab from './MechanicsLab';
 import s, { colors as C } from './ChatWorkspace.styles';
 
 function Action({ label, action, disabled, danger, primary }: {
@@ -24,6 +26,7 @@ function Action({ label, action, disabled, danger, primary }: {
 export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
   const { role } = useStudioAuth();
   const editor = role === 'admin' || role === 'editor';
+  const [mechanics, setMechanics] = useState<MechanicCatalog | null>(null);
   const [playtest, setPlaytest] = useState<{ catalog: PlaytestCatalog; previous?: Playtest } | null>(null);
   const [project, setProject] = useState('game-builder');
   const [query, setQuery] = useState('');
@@ -46,19 +49,22 @@ export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
     setError(''); setStatus(''); setRows(null); setConfirm(''); setExpanded('');
   };
   const clearDraft = () => {
-    setContext(''); setCode(''); setDecision(''); setPlaytest(null); setRetry(null); setWriting(false);
+    setContext(''); setCode(''); setDecision(''); setMechanics(null); setPlaytest(null); setRetry(null); setWriting(false);
   };
-  const run = async (action: 'load' | 'save' | 'retire' | 'playtest', id = '', report = '') => {
+  const run = async (action: 'load' | 'save' | 'retire' | 'playtest' | 'mechanics', id = '', report = '') => {
     if (request.current || epoch !== getAuthEpoch()) return;
     const ctl = new AbortController();
     const current = () => !ctl.signal.aborted && epoch === getAuthEpoch();
     request.current = ctl;
     setPending(true);
-    if (action === 'playtest') { setError(''); setStatus(''); setConfirm(''); }
+    if (action === 'playtest' || action === 'mechanics') { setError(''); setStatus(''); setConfirm(''); }
     else resetResults();
     try {
       const client = projectNoteClient(project, epoch, ctl.signal);
-      if (action === 'playtest') {
+      if (action === 'mechanics') {
+        const catalog = await client.mechanics();
+        if (current()) setMechanics(catalog);
+      } else if (action === 'playtest') {
         const catalog = await client.playtest();
         if (!current()) return;
         const old = rows?.find(row => row.session_id === id);
@@ -108,6 +114,16 @@ export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
     }
   };
 
+  if (mechanics) return <MechanicsLab catalog={mechanics} project={project} epoch={epoch} editor={editor}
+    close={message => {
+      setMechanics(null);
+      if (message) { clearDraft(); resetResults(); setQuery(''); setError(message); }
+    }}
+    draft={text => {
+      if (!editor || epoch !== getAuthEpoch()) return;
+      clearDraft(); resetResults(); setQuery(''); setContext(text); setWriting(true);
+    }} />;
+
   if (playtest) return <ScrollView key="playtest" keyboardShouldPersistTaps="handled" style={s.dialogScroll} contentContainerStyle={p.content}>
     <Text style={s.muted}>Manual playtest · {project}</Text>
     {!!error && <Text style={s.errorText} accessibilityRole="alert">{error}</Text>}
@@ -151,6 +167,7 @@ export default function ProjectNotesPanel({ epoch }: { epoch: number }) {
       <View style={p.actions}>
         <Action primary label={query.trim() ? 'Search' : 'Recent'} disabled={pending} action={() => void run('load')} />
         {!!query && <Action label="Clear" disabled={pending} action={() => { setQuery(''); resetResults(); }} />}
+        <Action label="Mechanic lab" disabled={pending || !!cleanup} action={() => void run('mechanics')} />
         <Action label="Playtest" disabled={pending || !!cleanup} action={() => void run('playtest')} />
         {editor && <Action label="New note" disabled={pending || !!cleanup} action={() => { resetResults(); setQuery(''); setWriting(true); }} />}
         {!!cleanup && <Action label="Retry removal" disabled={pending} action={() => void run('retire', cleanup)} />}
