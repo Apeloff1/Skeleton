@@ -110,14 +110,19 @@ def preview_weather(source: Any, actions: Any) -> dict[str, Any]:
 
 
 def cli(argv: Sequence[str]) -> int:
-    if argv and (argv[0] in ("demo", "verify") or "--operations-json" in argv):
+    if argv and (argv[0] in ("demo", "verify") or any(
+        arg.partition("=")[0] == "--operations-json" for arg in argv
+    )):
         return scene_travel_weather_author.cli(argv)
-    if argv and argv[0] == "survival-demo":
-        argv = ["demo", *argv[1:]]
     parser = argparse.ArgumentParser(prog="python -m skeleton scene-weather-author")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("demo")
-    p = sub.add_parser("edit")
+    sub.add_parser("demo", help="Edit a travel route and solve it")
+    sub.add_parser("verify", help="Verify a travel route edit receipt")
+    sub.add_parser("survival-demo", help="Preview a survival weather session")
+    p = sub.add_parser(
+        "edit",
+        description="Use --edits-json for survival or --operations-json and --expected-digest for travel.",
+    )
     p.add_argument("--source-json", required=True)
     p.add_argument("--edits-json", required=True)
     p.add_argument("--expected-digest")
@@ -126,7 +131,7 @@ def cli(argv: Sequence[str]) -> int:
     p.add_argument("--actions-json", required=True)
     args = parser.parse_args(list(argv))
     try:
-        if args.command == "demo":
+        if args.command == "survival-demo":
             source, actions = original_weather()
             result = preview_weather(source, actions)
         elif args.command == "edit":

@@ -191,7 +191,7 @@ def demo_author() -> dict[str, Any]:
 
 
 def cli(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="python -m skeleton combat-campaign-author")
+    parser = argparse.ArgumentParser(prog="python -m skeleton combat-campaign-author player")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("demo")
     run = sub.add_parser("run")

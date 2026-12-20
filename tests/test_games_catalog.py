@@ -44,3 +44,20 @@ def test_direct_and_grouped_gameplay_agree(capsys):
     assert session["author_receipt"]["after_digest"]
     assert app.main(["arena-control-accept", "demo"]) == 0
     assert json.loads(capsys.readouterr().out) == session
+
+
+def test_authored_player_campaign_can_pass_production_replay(capsys):
+    assert app.main(["games", "combat-campaign-author", "player", "demo"]) == 0
+    authored = json.loads(capsys.readouterr().out)
+    assert app.main([
+        "combat-campaign-production-accept", "accept", "--author-report-json", json.dumps(authored),
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["author_receipt"] == authored["receipt"]
+
+
+def test_survival_weather_example_still_replays(capsys):
+    assert app.main(["scene-weather", "survival-demo"]) == 0
+    session = json.loads(capsys.readouterr().out)
+    assert "survival_source" in session["source"]
+    assert app.main(["scene-weather", "verify", "--session-json", json.dumps(session)]) == 0
+    assert json.loads(capsys.readouterr().out) == session
