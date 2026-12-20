@@ -539,7 +539,7 @@
       "source": "skeleton/jeeves",
       "destination": "skeleton/ai/agents/jeeves",
       "kind": "tree",
-      "source_git_object_sha": "65465080ff7050b2cd79bf21e18ffadae24408cb",
+      "source_git_object_sha": "b46d9009ccf027d0088f999b40498a6ea235f835",
       "role": "Jeeves reasoning planning semantics verification and agent runtime",
       "work_package_refs": [
         "WP-W11",
@@ -1523,7 +1523,7 @@
       "source": "skeleton/forge",
       "destination": "skeleton/ai/forge",
       "kind": "tree",
-      "source_git_object_sha": "c240183a7a88ee447586b680ede1d711b8386cf8",
+      "source_git_object_sha": "04e35239eaf3c3bf81b943b6485a6f76037b8f35",
       "role": "bounded candidate generation and champion/challenger forge plane",
       "work_package_refs": [
         "WP-W27"
@@ -1602,7 +1602,7 @@
       "source": "skeleton/cortex",
       "destination": "skeleton/ai/runtime/cortex",
       "kind": "tree",
-      "source_git_object_sha": "66bcf46d50d1a1ee60ff9a57774c3b932f9a7416",
+      "source_git_object_sha": "e3676c0174edc131f6803cd273176806b41eae93",
       "role": "owned-model cognition, model interchange, routing, multimodal and learning runtime",
       "work_package_refs": [
         "WP-W05",

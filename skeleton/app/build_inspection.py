@@ -10,7 +10,6 @@ import stat
 import zipfile
 import zlib
 
-from skeleton.forge.source_manifest import source_manifest
 from .capability_index import INDEXES, load_capability
 
 _PACKAGES = {name.split(".")[1]: name for name in INDEXES}
@@ -20,7 +19,8 @@ _CORE = ("project.godot", "scripts/runtime/playable_game.gd", "data/content_bund
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
-def _receipt(path: Path) -> dict:
+def _receipt(path: Path, *, contracts: bool = False) -> dict:
+    from skeleton.forge.source_manifest import source_manifest
     # Never extract files or let the editor, engine or script loader see this input.
     if not path.is_file():
         raise ValueError("Select a local Forge source ZIP")
@@ -45,6 +45,9 @@ def _receipt(path: Path) -> dict:
     content = json.loads(files["data/content_bundle.json"])
     if not isinstance(content, dict) or content.get("schema_version") != "skeleton.game_content_bundle.v1":
         raise ValueError("Unrecognized game content")
+    if contracts:
+        from skeleton.app.source_contracts import inspect_contracts
+        manifest["contracts"] = inspect_contracts(files)
     return manifest
 
 
@@ -84,20 +87,25 @@ def _batch(name: str) -> dict:
     cards = group.pulse_all(1, 1)
     admitted = sum(c.get("hit") == 1 for c in cards)
     reversed_count = group.reverse_all()
-    if len(cards) != _BATCHES[name] or not admitted or reversed_count != admitted:
+    if len(cards) != _BATCHES[name] or admitted != len(cards) or reversed_count != admitted:
         raise ValueError("Volume response or reversal failed")
     return {"family": name, "checked": len(cards), "admitted": admitted, "reversed": reversed_count}
 
 
 def inspect_build(path: Path, *, against: Path | None = None, expected: str | None = None,
-                  library: str | None = None) -> dict:
+                  library: str | None = None, contracts: bool = False) -> dict:
     """Compare source identity, then run reversible local compatibility checks."""
-    current = _receipt(path)
+    current = _receipt(path, contracts=contracts)
     digest = current["sha256"]
     if expected is not None and (not _DIGEST.fullmatch(expected) or expected != digest):
         raise ValueError("Source does not match the expected Forge manifest")
     report = {"schema": "skeleton.forge.build_inspection.v1", "source_sha256": digest,
               "files": current["file_count"], "execution": "source-only", "checks": []}
+    if contracts:
+        report["contracts"] = current["contracts"]
+        if not current["contracts"]["passed"]:
+            report["checked"] = 0
+            return report
     if against is not None:
         previous = _receipt(against)["files"]
         now = current["files"]
@@ -131,12 +139,15 @@ def add_inspection_parser(sub) -> None:
     parser.add_argument("--expected", help="require this Forge source manifest SHA-256")
     parser.add_argument("--library", choices=sorted([*_PACKAGES, *_BATCHES]),
                         help="exercise an entire library instead of one selection per indexed family")
+    parser.add_argument("--contracts", action="store_true",
+                        help="check 44 cross-file requirements for current interactive exports")
     parser.add_argument("--json", action="store_true", dest="as_json")
 
 
 def run_inspection(args) -> int:
     try:
-        result = inspect_build(args.archive, against=args.against, expected=args.expected, library=args.library)
+        result = inspect_build(args.archive, against=args.against, expected=args.expected, library=args.library,
+                               contracts=args.contracts)
     except (OSError, LookupError, ImportError, AttributeError, TypeError, RuntimeError, ValueError,
             EOFError, zipfile.BadZipFile, zlib.error) as exc:
         # Archive member names and library details can contain private information.
@@ -148,9 +159,14 @@ def run_inspection(args) -> int:
         print(json.dumps(result, sort_keys=True))
     else:
         print(f"{result['files']} source files · {result['source_sha256']}")
+        if "contracts" in result:
+            failed = result["contracts"]["failed"]
+            print(f"{result['contracts']['checked']} source checks, {len(failed)} failed")
+            for name in failed:
+                print("  " + name)
         for change, paths in result.get("changes", {}).items():
             print(f"{len(paths)} {change}")
             for item in paths:
                 print("  " + json.dumps(item))
         print(f"{result['checked']} local capability checks. No project scripts executed.")
-    return 0
+    return 0 if result.get("contracts", {}).get("passed", True) else 1
