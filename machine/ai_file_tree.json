@@ -6440,6 +6440,11 @@
         "reason": "backend RAG state integration remains product persistence authority rather than canonical AI engine ownership"
       },
       {
+        "path": "skeleton/__main__.py",
+        "owner": "package CLI shell",
+        "reason": "The games command delegates to the original game owners and remains a package entrypoint."
+      },
+      {
         "path": "skeleton/app",
         "owner": "product/application assembly",
         "reason": "application manifest and product runtime assembly remain outside engine implementation ownership"
@@ -6453,6 +6458,11 @@
         "path": "skeleton/config",
         "owner": "configuration-secrets plane",
         "reason": "shared startup/configuration authority intentionally remains a top-level architecture plane"
+      },
+      {
+        "path": "skeleton/cue",
+        "owner": "package/compatibility boundary",
+        "reason": "GB46 routes bounded source suggestions without acquiring provider, retrieval or source approval authority."
       },
       {
         "path": "skeleton/deploy",
