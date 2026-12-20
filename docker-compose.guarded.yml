@@ -9,6 +9,8 @@ name: skeleton-guarded
 
 x-guarded-role: &guarded-role
   restart: unless-stopped
+  # Match the operator's stop deadline for supporting services.
+  stop_grace_period: 120s
   init: true
   read_only: true
   security_opt:
@@ -27,6 +29,7 @@ x-guarded-role: &guarded-role
 x-mongo: &mongo
   image: mongo:7.0.41@sha256:b096b4cb9269f3ebcf363be63f1c50920f786879d03a1890347a3bf33f1f0df0
   restart: unless-stopped
+  stop_grace_period: 120s
   command:
     - mongod
     - --replSet
@@ -80,6 +83,8 @@ services:
 
   local-reviewer:
     <<: *guarded-role
+    # Supervised roles can receive SIGTERM during physical model startup.
+    stop_grace_period: 300s
     image: ${SKL_GUARDED_REVIEWER_IMAGE:?Set an admitted reviewer image reference with its sha256 digest}
     user: '21027:21027'
     command: [python, -m, skeleton.app.guarded_stack, reviewer, --supervise, --manifest, /run/skeleton/reviewer.json]
@@ -96,6 +101,8 @@ services:
 
   skeleton:
     <<: *guarded-role
+    # Allow active native and embedding workers to retire before exit.
+    stop_grace_period: 300s
     image: ${SKL_GUARDED_ENGINE_IMAGE:?Set an admitted engine image reference with its sha256 digest}
     user: '21028:21028'
     command: [python, -m, skeleton.app.guarded_stack, engine, --supervise, --manifest, /run/skeleton/engine.json]
@@ -133,6 +140,8 @@ services:
 
   backend:
     <<: *guarded-role
+    # Leave time for retrieval, scheduler and probe drain before source closure.
+    stop_grace_period: 300s
     # Dragon retains its existing admitted web capture boundary. Only the
     # application role has outbound networking; inference/review stay private.
     networks:

@@ -22,6 +22,10 @@ from scripts.guarded_operator import compose, health, mongo
 
 SCHEMA = "skeleton.guarded-local-lifecycle.v1"
 SUPERVISED = {"skeleton", "backend", "local-reviewer"}
+# Match docker-compose.guarded.yml even for retained containers created with
+# a shorter daemon default. Leave room for the CLI to report the real exit.
+SUPERVISED_STOP_SECONDS = 300
+SUPPORT_STOP_SECONDS = 120
 
 
 def _completed(operator):
@@ -178,7 +182,8 @@ def start(operator):
 def _stop_service(operator, name, current):
     state = current[name]
     if state.get("Running"):
-        operator.compose("stop", "--timeout", "120", name, timeout=135)
+        grace = SUPERVISED_STOP_SECONDS if name in SUPERVISED else SUPPORT_STOP_SECONDS
+        operator.compose("stop", "--timeout", str(grace), name, timeout=grace + 15)
     after = _containers(operator)
     stopped = after.get(name)
     if (stopped is None or stopped["id"] != state["id"] or not _clean_exit(name, stopped)):

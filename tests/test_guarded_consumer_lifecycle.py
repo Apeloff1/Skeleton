@@ -109,6 +109,26 @@ def test_stop_proves_same_source_closed_before_stopping_mongo(configured, monkey
     assert all(value['Running'] is False for value in states.values())
 
 
+def test_stop_preserves_compose_drain_deadlines_and_waits_for_cli(configured):
+    yaml = pytest.importorskip('yaml')
+    services = yaml.safe_load((lifecycle.ROOT / 'docker-compose.guarded.yml').read_text(encoding='utf-8'))['services']
+    operator, states, calls = configured
+    original = operator.compose
+    timeouts = {}
+
+    def capture(*args, timeout):
+        timeouts[args[-1]] = timeout
+        original(*args, timeout=timeout)
+
+    operator.compose = capture
+    for name in compose.SERVICES:
+        grace = 300 if name in ('skeleton', 'backend', 'local-reviewer') else 120
+        assert services[name]['stop_grace_period'] == f'{grace}s'
+        lifecycle._stop_service(operator, name, deepcopy(states))
+        assert calls[-1] == ('stop', '--timeout', str(grace), name)
+        assert timeouts[name] > grace
+
+
 @pytest.mark.parametrize('after', [source('active'), source('closed', 'c'), source('closed', writing_absent=False)])
 def test_uncertain_source_close_keeps_reviewer_and_mongo_available(configured, monkeypatch, after):
     op, states, calls = configured

@@ -555,13 +555,14 @@ def test_windows_stop_preserves_containers_and_chroma_writable_data(monkeypatch,
     monkeypatch.setenv("COMPOSE_REMOVE_ORPHANS", "1")
 
     def runner(command, **kwargs):
-        calls.append((command, kwargs["env"]))
+        calls.append((command, kwargs["env"], kwargs["timeout"]))
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     monkeypatch.setattr(launcher, "_hidden_runner", runner)
     ok, detail = launcher.stop_runtime(tmp_path)
     assert ok and "stopped" in detail.lower()
-    assert len(calls) == 1 and calls[0][0][-1] == "stop"
+    assert len(calls) == 1 and calls[0][0][-3:] == ["stop", "--timeout", "120"]
+    assert calls[0][2] > len(launcher.load_manifest().services) * 120
     assert "--profile" in calls[0][0] and "full" in calls[0][0]
     assert "down" not in calls[0][0] and "--remove-orphans" not in calls[0][0]
     assert calls[0][1]["COMPOSE_REMOVE_ORPHANS"] == "0"
@@ -798,7 +799,7 @@ def test_real_compose_scopes_machine_services_and_named_volumes_to_one_profile(d
     assert Path(bind["source"]) == profile / "data/local-ai"
     stop = windows_launcher.compose_command("down")
     scoped, env, _ = windows_launcher._machine_compose(stop, program, profile, {})
-    assert scoped[-1] == "stop" and model["name"] in scoped
+    assert scoped[-3:] == ["stop", "--timeout", "120"] and model["name"] in scoped
     assert env["COMPOSE_REMOVE_ORPHANS"] == "0"
     second_profile = profile.parent.parent / "Bob" / profile.name
     second_profile.mkdir(parents=True)

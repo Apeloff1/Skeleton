@@ -811,6 +811,8 @@ def checks_ok(checks: Iterable[AssemblyCheck]) -> bool:
     return all(check.ok or not check.required for check in checks)
 
 
+COMPOSE_STOP_SECONDS = 120
+
 CHROMA_FULL_PROFILE_BLOCKED = (
     "Full-profile startup is unavailable: the pinned Chroma image writes /data "
     "outside the configured volume. Preserve any existing Chroma container and "
@@ -862,7 +864,9 @@ def compose_command(
         profiles = tuple(dict.fromkeys(service.profile for service in manifest.services if service.profile))
         for profile in profiles:
             base.extend(["--profile", profile])
-        return (*base, "stop")
+        # Existing containers may still carry the old 10s daemon default.
+        # Pass the grace period explicitly to cover upgrades without recreation.
+        return (*base, "stop", "--timeout", str(COMPOSE_STOP_SECONDS))
     if action == "ps":
         return (*base, "ps")
     if action == "logs":

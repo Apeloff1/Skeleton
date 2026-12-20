@@ -442,6 +442,9 @@ def test_actual_compose_render_ignores_ambient_image_volume_port_and_profile_ove
     monkeypatch.setenv("SKELETON_PORT", "8992")
     model = json.loads(operator.compose("config", "--format", "json"))
     assert set(model["services"]) == set(compose.SERVICES)
+    for name, service in model["services"].items():
+        expected = ("5m0s", "5m", "300s") if name in ("skeleton", "backend", "local-reviewer") else ("2m0s", "2m", "120s")
+        assert service["stop_grace_period"] in expected
     backend = model["services"]["backend"]
     assert backend["image"] == operator.state["images"]["backend"]
     assert model["volumes"]["backend_role"]["name"] == operator.volumes["backend_role"]

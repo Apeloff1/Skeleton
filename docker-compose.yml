@@ -22,6 +22,8 @@ services:
   skeleton:
     # Reap orphaned children and forward termination to the application.
     init: true
+    # Keep the engine alive while its execution workers drain durable work.
+    stop_grace_period: 120s
     build:
       context: .
       dockerfile: Dockerfile
@@ -114,6 +116,8 @@ services:
   backend:
     # Reap orphaned children and forward termination to the application.
     init: true
+    # SIGTERM sheds requests for 20s before Uvicorn and the scheduler drain.
+    stop_grace_period: 120s
     build:
       context: .
       dockerfile: backend/Dockerfile

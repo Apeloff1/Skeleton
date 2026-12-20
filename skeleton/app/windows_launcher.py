@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 import webbrowser
 
 from skeleton.app.assembly import (
-    _runtime_env, _windows_folder, checks_ok, compose_command, load_manifest,
+    COMPOSE_STOP_SECONDS, _runtime_env, _windows_folder, checks_ok, compose_command, load_manifest,
     preflight, public_service_urls, runtime_directory,
 )
 from skeleton.app.health import probe_application, probe_local_setup, probes_ok
@@ -234,13 +234,16 @@ def start_runtime(
 def stop_runtime(root: Path | None = None) -> tuple[bool, str]:
     root = (root or installation_root()).resolve()
     try:
+        manifest = load_manifest()
         completed = _hidden_runner(
-            list(compose_command("down", manifest=load_manifest())),
+            list(compose_command("down", manifest=manifest)),
             cwd=root,
             check=False,
             capture_output=True,
             text=True,
-            timeout=90,
+            # Compose stops dependants before dependencies. A single global
+            # timeout shorter than one service's grace could orphan the CLI.
+            timeout=COMPOSE_STOP_SECONDS * len(manifest.services) + 30,
             env={**os.environ, "COMPOSE_REMOVE_ORPHANS": "0"},
         )
     except (OSError, subprocess.SubprocessError) as exc:
