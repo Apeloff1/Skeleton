@@ -180,3 +180,56 @@ def test_pending_full_mode_retires_legacy_aliases_and_default_constructors_befor
     # the legacy alias never becomes that owner by changing a request field.
     prepared, _, _, _ = prepared_service()
     assert prepared._full_guarded is True and old._full_guarded is False
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_retrieval_shutdown_retires_aliases_and_closes_only_owned_client(monkeypatch, owned):
+    from skeleton.memory import rag
+    from skeleton.memory.local_embeddings import LocalEmbeddingUnavailable
+    monkeypatch.setattr(module, "_trusted_full_configuration", None)
+    monkeypatch.setattr(module, "rag_service", None)
+    _, state, client, provider = prepared_service()
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(rag, "create_chroma_http_client", factory)
+    owner = module.install_full_guarded_rag(
+        state_repository=state, embedding_provider=provider, chroma_client=None if owned else client,
+    )
+    alias = module.RAGService()
+    module.retire_full_guarded_rag(alias)
+    assert owner.get_stats()["status"] == "healthy"
+    client.close.assert_not_called()
+    module.retire_full_guarded_rag(owner)
+    module.retire_full_guarded_rag(owner)
+    assert client.close.call_count == factory.call_count == int(owned)
+    for operation in (
+        module.RAGService, module.get_chroma_client, module.get_rag_service, owner.get_stats,
+        lambda: alias.store_learning_session("alice", "topic", "text"),
+    ):
+        with pytest.raises(LocalEmbeddingUnavailable, match="stopped"):
+            operation()
+    state.put_learning_session.assert_not_called()
+    with pytest.raises(ValueError, match="restart"):
+        module.install_full_guarded_rag(embedding_provider=provider)
+
+
+@pytest.mark.parametrize("failure", ["collection", "heartbeat"])
+def test_retrieval_preparation_failure_releases_owned_pool_and_permits_clean_retry(monkeypatch, failure):
+    from skeleton.memory import rag
+    monkeypatch.setattr(module, "_trusted_full_configuration", None)
+    monkeypatch.setattr(module, "rag_service", None)
+    _, state, client, provider = prepared_service()
+    _, _, next_client, _ = prepared_service()
+    if failure == "collection":
+        client.get_or_create_collection.side_effect = ValueError("fixture")
+    else:
+        client.heartbeat.return_value = 0
+    monkeypatch.setattr(rag, "create_chroma_http_client", Mock(side_effect=[client, next_client]))
+    with pytest.raises(ValueError):
+        module.install_full_guarded_rag(state_repository=state, embedding_provider=provider)
+    client.close.assert_called_once_with()
+    assert module.rag_service is None and module._trusted_full_configuration is None
+    assert module._full_guarded_required is True
+    next_owner = module.install_full_guarded_rag(state_repository=state, embedding_provider=provider)
+    assert next_owner.client is next_client
+    module.retire_full_guarded_rag(next_owner)
+    next_client.close.assert_called_once_with()

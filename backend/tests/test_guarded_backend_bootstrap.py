@@ -190,6 +190,9 @@ async def test_source_start_failure_never_starts_retrieval_or_admits_jobs(monkey
 async def test_cancelled_bootstrap_retains_source_custody_until_physical_worker_drains(monkeypatch):
     from core import guarded_sources
     from services import rag_service
+    prepared = object()
+    retired = []
+    monkeypatch.setattr(rag_service, "retire_full_guarded_rag", retired.append)
     entered, release = threading.Event(), threading.Event()
     sources = SimpleNamespace(start=AsyncMock(), close=AsyncMock())
     monkeypatch.setattr(guarded_sources, "install_guarded_sources", AsyncMock(return_value=sources))
@@ -197,7 +200,7 @@ async def test_cancelled_bootstrap_retains_source_custody_until_physical_worker_
     def prepare(**kwargs):
         entered.set()
         assert release.wait(2), "test did not release its physical worker"
-        return object()
+        return prepared
 
     monkeypatch.setattr(rag_service, "install_full_guarded_rag", prepare)
     task = asyncio.create_task(bootstrap.install_guarded_application(config()))
@@ -214,6 +217,7 @@ async def test_cancelled_bootstrap_retains_source_custody_until_physical_worker_
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert retired == [prepared]
     sources.close.assert_awaited_once()
 
 
@@ -221,6 +225,9 @@ async def test_cancelled_bootstrap_retains_source_custody_until_physical_worker_
 async def test_phased_shutdown_and_repeated_cancellation_keep_source_custody_until_worker_exits(monkeypatch):
     from core import guarded_sources
     from services import rag_service
+    prepared = object()
+    retired = []
+    monkeypatch.setattr(rag_service, "retire_full_guarded_rag", retired.append)
     entered, release = threading.Event(), threading.Event()
     sources = SimpleNamespace(start=AsyncMock(), close=AsyncMock())
     monkeypatch.setattr(guarded_sources, 'install_guarded_sources', AsyncMock(return_value=sources))
@@ -229,7 +236,7 @@ async def test_phased_shutdown_and_repeated_cancellation_keep_source_custody_unt
     def prepare(**kwargs):
         entered.set()
         assert release.wait(2), 'test did not release its physical worker'
-        return object()
+        return prepared
     monkeypatch.setattr(rag_service, 'install_full_guarded_rag', prepare)
     runtime = await trusted.bootstrap()(object())
     for _ in range(100):
@@ -248,5 +255,50 @@ async def test_phased_shutdown_and_repeated_cancellation_keep_source_custody_unt
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await closing
+    assert retired == [prepared]
     sources.close.assert_awaited_once()
     assert runtime.phase == 'closed' and runtime.ready is False
+
+
+@pytest.mark.asyncio
+async def test_retrieval_pool_drains_after_physical_probe_before_source_shutdown(monkeypatch):
+    from services import rag_service
+    events = []
+    loop = asyncio.get_running_loop()
+    thread = threading.get_ident()
+    started = asyncio.Event()
+    owner = object()
+
+    def retire(installed):
+        assert installed is owner and threading.get_ident() != thread
+        events.append("pool")
+
+    monkeypatch.setattr(rag_service, "retire_full_guarded_rag", retire)
+    sources = SimpleNamespace(close=AsyncMock(side_effect=lambda: events.append("sources")))
+    runtime = bootstrap.GuardedApplicationRuntime(sources=sources, rag=owner, profile="full-guarded-local")
+
+    async def probe():
+        started.set()
+        await asyncio.sleep(0.02)
+        events.append("probe")
+
+    runtime._probe_worker = loop.create_task(probe())
+    await started.wait()
+    await asyncio.gather(runtime.close(), runtime.close())
+    assert events == ["probe", "pool", "sources"]
+    assert runtime.phase == "closed"
+
+
+@pytest.mark.asyncio
+async def test_pool_shutdown_failure_still_releases_sources_and_holds_admission(monkeypatch):
+    from services import rag_service
+    def fail(_owner):
+        raise RuntimeError("fixture pool shutdown")
+
+    monkeypatch.setattr(rag_service, "retire_full_guarded_rag", fail)
+    sources = SimpleNamespace(close=AsyncMock())
+    runtime = bootstrap.GuardedApplicationRuntime(sources=sources, rag=object(), profile="full-guarded-local")
+    with pytest.raises(RuntimeError, match="pool shutdown"):
+        await runtime.close()
+    assert runtime.ready is False and runtime.phase == "draining"
+    sources.close.assert_awaited_once()

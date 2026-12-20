@@ -72,10 +72,19 @@ def require_full_guarded_rag():
     _full_guarded_required = True
 
 
+def _check_retrieval_lifetime():
+    # Preserve the full-mode latch after drain. No consumer, including an
+    # inherited alias, may write to Mongo or recreate a legacy client then.
+    if _trusted_full_configuration is not None and _trusted_full_configuration["retired"]:
+        from skeleton.memory.local_embeddings import LocalEmbeddingUnavailable
+        raise LocalEmbeddingUnavailable("Full guarded retrieval has stopped")
+
+
 def _current_guarded_mode(method):
     from functools import wraps
     @wraps(method)
     def guarded(self, *args, **kwargs):
+        _check_retrieval_lifetime()
         if _full_guarded_required and self._full_guarded is not True:
             from skeleton.memory.local_embeddings import LocalEmbeddingUnavailable
             raise LocalEmbeddingUnavailable("Full guarded retrieval is required")
@@ -91,6 +100,7 @@ def _matches_projection(metadata: Dict, where: Dict) -> bool:
 
 def get_chroma_client(*, full_guarded: bool = False, host: str = "chroma", port: int = 8000, ssl: bool = False):
     """Get or create ChromaDB client (lazy initialization)."""
+    _check_retrieval_lifetime()
     if _trusted_full_configuration is not None:
         return _trusted_full_configuration["chroma_client"]
     if _full_guarded_required and full_guarded is not True:
@@ -225,6 +235,7 @@ class RAGService:
                  source_resolver=None, chroma_client=None,
                  chroma_host: str = "chroma", chroma_port: int = 8000,
                  chroma_ssl: bool = False):
+        _check_retrieval_lifetime()
         configured = _trusted_full_configuration
         if _full_guarded_required and configured is None and full_guarded is not True:
             from skeleton.memory.local_embeddings import LocalEmbeddingUnavailable
@@ -1220,27 +1231,50 @@ def install_full_guarded_rag(*, embedding_provider, state_repository=None,
     if _trusted_full_configuration is not None:
         raise ValueError("Full guarded retrieval already installed; restart to reconfigure")
     require_full_guarded_rag()
-    candidate = RAGService(full_guarded=True, embedding_provider=embedding_provider,
-                           state_repository=state_repository, source_resolver=source_resolver,
-                           chroma_client=chroma_client, chroma_host=chroma_host,
-                           chroma_port=chroma_port, chroma_ssl=chroma_ssl)
-    if candidate.get_stats()["status"] != "healthy":
-        raise ValueError("Full guarded retrieval dependencies were not observed")
+    # A contender must never borrow and later close the winning pool. Keep
+    # ownership local until both health admission and publication succeed.
+    owned = chroma_client is None
+    if owned:
+        from skeleton.memory.rag import create_chroma_http_client
+        chroma_client = create_chroma_http_client(host=chroma_host, port=chroma_port, ssl=chroma_ssl)
+    try:
+        candidate = RAGService(full_guarded=True, embedding_provider=embedding_provider,
+                               state_repository=state_repository, source_resolver=source_resolver,
+                               chroma_client=chroma_client)
+        if candidate.get_stats()["status"] != "healthy":
+            raise ValueError("Full guarded retrieval dependencies were not observed")
+        with _service_lock:
+            if _trusted_full_configuration is not None:
+                raise ValueError("Full guarded retrieval already installed; restart to reconfigure")
+            _trusted_full_configuration = {"embedding_provider": embedding_provider,
+                                           "state_repository": candidate.state,
+                                           "source_resolver": candidate._source_resolver,
+                                           "chroma_client": candidate.client,
+                                           "owned": owned, "retired": False}
+            rag_service = candidate
+        return candidate
+    except BaseException:
+        if owned:
+            chroma_client.close()
+        raise
+
+
+def retire_full_guarded_rag(installed):
+    """Drain only the installed lifetime's pool. Reconfiguration requires restart."""
     with _service_lock:
-        if _trusted_full_configuration is not None:
-            raise ValueError("Full guarded retrieval already installed; restart to reconfigure")
-        _trusted_full_configuration = {"embedding_provider": embedding_provider,
-                                       "state_repository": candidate.state,
-                                       "source_resolver": candidate._source_resolver,
-                                       "chroma_client": candidate.client}
-        rag_service = candidate
-    return candidate
+        configured = _trusted_full_configuration
+        if configured is None or installed is not rag_service or configured["retired"]:
+            return
+        configured["retired"] = True
+    if configured["owned"]:
+        configured["chroma_client"].close()
 
 
 def get_rag_service():
     """Resolve the currently trusted service instead of caching an old alias."""
     global rag_service
     with _service_lock:
+        _check_retrieval_lifetime()
         if _full_guarded_required and _trusted_full_configuration is None:
             from skeleton.memory.local_embeddings import LocalEmbeddingUnavailable
             raise LocalEmbeddingUnavailable("Full guarded retrieval is still preparing")

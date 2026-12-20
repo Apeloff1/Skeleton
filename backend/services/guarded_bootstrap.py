@@ -162,7 +162,12 @@ class GuardedApplicationRuntime:
             await asyncio.gather(self._retrieval_task, return_exceptions=True)
         if self._probe_worker is not None:
             await asyncio.gather(asyncio.shield(self._probe_worker), return_exceptions=True)
-        await self.sources.close()
+        try:
+            if self.profile == "full-guarded-local" and self.rag is not None:
+                from services.rag_service import retire_full_guarded_rag
+                await asyncio.to_thread(retire_full_guarded_rag, self.rag)
+        finally:
+            await self.sources.close()
         self._closed = True
 
 
@@ -194,7 +199,7 @@ class GuardedApplicationAdmissionMiddleware:
         await self.app(scope, receive, send)
 
 
-async def _prepare_retrieval(prepare, **kwargs):
+async def _prepare_retrieval(runtime, prepare, **kwargs):
     # Shield the executor Future itself, so cancellation cannot turn a running
     # physical operation into an apparently completed/cancelled Task. Source
     # custody is retained through its actual completion, including repeated
@@ -207,19 +212,22 @@ async def _prepare_retrieval(prepare, **kwargs):
             break
         except asyncio.CancelledError as exc:
             cancelled = exc
+    # Even a cancelled caller must give the drain path the actual owner.
+    # Keep it separate from the public memory alias until startup completes.
+    runtime.rag = result
     if cancelled is not None:
+        runtime.begin_drain()
         raise cancelled
     return result
 
 
 async def _initialize_retrieval(config, runtime):
     from services.rag_service import install_full_guarded_rag
-    rag = await _prepare_retrieval(install_full_guarded_rag,
+    rag = await _prepare_retrieval(runtime, install_full_guarded_rag,
         embedding_provider=EngineEmbeddingProxy(config.engine_client),
         chroma_host=config.chroma_host, chroma_port=config.chroma_port, chroma_ssl=config.chroma_ssl)
     from services import memory_engine
     memory_engine._rag = rag
-    runtime.rag = rag
 
 
 async def _start_phased_retrieval(config, runtime):
