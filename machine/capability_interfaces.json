@@ -4301,5 +4301,28 @@
       "authority": "Canonical Mongo remains source of truth; Chroma/index/outbox delivery are rebuildable projections. Query hits must still pass current tenant/namespace/record lifecycle checks.",
       "ready": "Full local mode requires observed remote heartbeat/version, actual persist/query/restart/rebuild and semantic embedding acceptance; empty mocks or container ping do not qualify retrieval."
     }
+  },
+  "indexed_game_build_tools": {
+    "owner": "skeleton/app/cli.py",
+    "intent": "Operate the installed capability libraries from the existing application and validate generated game builds offline. No new service, inference boundary, execution entitlement or durable state.",
+    "runtime_bindings": {
+      "indexed_capabilities": "skeleton/app/capability_index.py",
+      "sound_design": "skeleton/audio/original_synthesis.py",
+      "admitted_source_planning": "skeleton/research/social/ingest.py",
+      "query_cues": "skeleton/cue/gb46/conductor.py",
+      "build_inspection": "skeleton/app/build_inspection.py",
+      "jeeves_mechanics": "skeleton/jeeves/ecosystem/mechanics.py",
+      "authenticated_tools": "backend/routes/game_studio_tools.py",
+      "project_controls": "frontend/src/features/Jeeves/MechanicsLab.tsx",
+      "forge_policy": "skeleton/forge/game_content.py",
+      "game_runtime": "skeleton/forge/playable_runtime.py"
+    },
+    "interfaces": [
+      "python -m skeleton app inspect-build",
+      "GET /api/game-studio-tools/mechanics",
+      "POST /api/game-studio-tools/mechanics/preview"
+    ],
+    "authority": "Only fixed source packages, checked indexes, bounded integer selectors and local module contracts. Use the original audio, cue, facet, scatter and Forge owners. ERA-5120 may tune local sound. GB46 may rank already eligible handles using only tokens and pointers with no fetch or new source authority. Keep the existing project and account fences. Notes require explicit save. No user import paths, provider calls, credential access or execution of inspected project code.",
+    "acceptance": "Check all registered package indexes against the shipped bytes, exercise selection and rollback and reject invalid or unavailable data. Prove playability and private owner journeys separately. Static coverage, previews and local consistency checks confer no release approval."
   }
 }
