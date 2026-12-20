@@ -4307,6 +4307,16 @@
     "intent": "Operate the installed capability libraries from the existing application and validate generated game builds offline. No new service, inference boundary, execution entitlement or durable state.",
     "runtime_bindings": {
       "indexed_capabilities": "skeleton/app/capability_index.py",
+      "game_catalog": "skeleton/__main__.py",
+      "read_only_diagnostics": "skeleton/app/ai_diagnostics.py",
+      "local_metric_calculators": "skeleton/ai/runtime/operational_ai/agent_fabric/assurance/measurements/__init__.py",
+      "world_contract": "skeleton/ai/runtime/production_fabric/contracts/spec.py",
+      "laptop_readiness": "skeleton/jeeves/native_fabric/laptop_doctor.py",
+      "laptop_operations": "skeleton/jeeves/native_fabric/laptop_ops/runner.py",
+      "device_observation": "skeleton/ai/runtime/operational_ai/laptop_runtime/device_observer.py",
+      "offline_contracts": "skeleton/ai/runtime/operational_ai/offline_cognition/core/testing.py",
+      "reliability_contracts": "skeleton/ai/runtime/operational_ai/reliability_fabric/fixtures.py",
+      "world_structural_checks": "skeleton/ai/runtime/production_fabric/evaluation/structural.py",
       "sound_design": "skeleton/audio/original_synthesis.py",
       "admitted_source_planning": "skeleton/research/social/ingest.py",
       "query_cues": "skeleton/cue/gb46/conductor.py",
@@ -4318,6 +4328,8 @@
       "game_runtime": "skeleton/forge/playable_runtime.py"
     },
     "interfaces": [
+      "python -m skeleton games",
+      "python -m skeleton app ai-diagnostics",
       "python -m skeleton app inspect-build",
       "GET /api/game-studio-tools/mechanics",
       "POST /api/game-studio-tools/mechanics/preview"
