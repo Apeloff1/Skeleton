@@ -131,6 +131,67 @@ class TrackedRuntimeTests(unittest.TestCase):
             "frontend/app/(account)/forge/index.tsx", "frontend/src/product/surfaceAtlas.ts", "frontend/app/product.tsx",
         ])
 
+    def test_mirror_evidence_binds_each_exact_pair_to_the_source_tree_at_head(self):
+        self.write("skeleton/ai/lib/x.py", self.files["skeleton/lib/x.py"])
+        self.write("skeleton/ai/lib/y.py", self.files["skeleton/lib/y.py"])
+        self.write("skeleton/ai/tools.py", self.files["skeleton/tools.py"])
+        tree_pin = self.git("rev-parse", "HEAD:skeleton/lib")
+        tool_pin = self.git("rev-parse", "HEAD:skeleton/tools.py")
+        mappings = [
+            {"id": "lib", "kind": "tree", "source": "skeleton/lib", "destination": "skeleton/ai/lib",
+             "source_git_object_sha": tree_pin, "source_exclusions": ["exclude"]},
+            {"id": "tools", "kind": "file", "source": "skeleton/tools.py", "destination": "skeleton/ai/tools.py",
+             "source_git_object_sha": tool_pin},
+        ]
+        self.write("machine/ai_file_tree.json", json.dumps({"mappings": mappings}))
+        self.commit()
+
+        def evidence():
+            bundle = build_from_git(self.root, trace=True)
+            groups = json.loads(bundle["exact-duplicates.json"])["groups"]
+            meta = json.loads(bundle["manifest.json"])
+            self.assertEqual(sum(meta["duplicate_group_classifications"].values()), len(groups))
+            self.assertTrue(all(g["review_required"] for g in groups))
+            return {p: g["mirror"] for g in groups for p in g["paths"]}
+
+        self.write("skeleton/lib/exclude/q.py", "non_mirrored = 1")
+        before = evidence()
+        self.assertEqual(before["skeleton/lib/x.py"], {
+            "classification": "pinned-mirror-pair", "source": "skeleton/lib/x.py", "mapping_id": "lib",
+        })
+        self.assertEqual(before["skeleton/tools.py"]["classification"], "pinned-mirror-pair")
+        self.commit()
+        self.assertEqual(evidence()["skeleton/lib/x.py"]["classification"], "stale-source-pin")
+        mappings[0].pop("source_git_object_sha")
+        self.write("machine/ai_file_tree.json", json.dumps({"mappings": mappings}))
+        self.write("backend/other.py", self.files["skeleton/tools.py"])
+        self.commit()
+        after = evidence()
+        self.assertEqual(after["skeleton/lib/x.py"]["classification"], "missing-source-pin")
+        self.assertEqual(after["skeleton/tools.py"]["classification"], "multiple-copies")
+
+    def test_no_mirror_credit_for_facades_exclusions_overlays_or_different_modes(self):
+        files = ["exclude/q.py", "child/overlay.py", "facade.py", "mode.py"]
+        for name in files:
+            for directory in ("skeleton/lib", "skeleton/ai/lib"):
+                self.write(f"{directory}/{name}", f"# unique {name}")
+        self.commit()
+        self.write("machine/ai_file_tree.json", json.dumps({"mappings": [{
+            "id": "lib", "kind": "tree", "source": "skeleton/lib", "destination": "skeleton/ai/lib",
+            "source_git_object_sha": self.git("rev-parse", "HEAD:skeleton/lib"),
+            "source_exclusions": ["exclude"], "overlay_children": ["child"],
+            "parity_exceptions": [{"path": "facade.py", "mode": "compatibility_facade"}],
+        }]}))
+        self.git("add", ".")
+        self.git("update-index", "--chmod=+x", "skeleton/ai/lib/mode.py")
+        self.git("-c", "user.name=Atlas", "-c", "user.email=atlas@example.invalid", "commit", "-qm", "modes")
+        bundle = build_from_git(self.root, trace=True)
+        groups = json.loads(bundle["exact-duplicates.json"])["groups"]
+        kinds = {p: g["mirror"]["classification"] for g in groups for p in g["paths"]}
+        self.assertEqual(kinds["skeleton/lib/mode.py"], "mode-or-type-mismatch")
+        for name in files[:-1]:
+            self.assertEqual(kinds[f"skeleton/lib/{name}"], "outside-byte-mapping")
+
     def test_operator_and_installer_contracts_are_traced_without_loading_entrypoints(self):
         for name in ("offline", "guarded", "operator", "windows", "console"):
             self.write("skeleton/" + name + ".py", "raise RuntimeError('must not execute')\n")

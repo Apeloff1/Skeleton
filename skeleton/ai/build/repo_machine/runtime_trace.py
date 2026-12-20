@@ -358,6 +358,8 @@ class RuntimeTrace:
     parents: dict[str, tuple[str, str]] = field(default_factory=dict)
     issues: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     mirrors: dict[str, str] = field(default_factory=dict)
+    mirror_ids: dict[str, str] = field(default_factory=dict)
+    source_pins: dict[str, dict[str, str | None]] = field(default_factory=dict)
     roles: Counter[str] = field(default_factory=Counter)
     states: Counter[str] = field(default_factory=Counter)
     gaps: Counter[str] = field(default_factory=Counter)
@@ -367,6 +369,22 @@ class RuntimeTrace:
     package_data: dict[str, list[str]] = field(default_factory=dict)
     package_patterns: Counter[str] = field(default_factory=Counter)
     parsed: int = 0
+
+    def duplicate_evidence(self, paths: list[str], modes: list[str]) -> dict[str, str]:
+        """Only one regular source and its declared peer may form a pinned pair."""
+        if len(paths) != 2:
+            return {"classification": "multiple-copies"}
+        if len(modes) != 1 or modes[0] not in ("100644", "100755"):
+            return {"classification": "mode-or-type-mismatch"}
+        for destination, source in (paths, reversed(paths)):
+            mapping_id = self.mirror_ids.get(destination)
+            if mapping_id and self.mirrors[destination] == source:
+                pin = self.source_pins[mapping_id]
+                kind = ("missing-source-pin" if not pin["declared"] or not pin["observed"]
+                        else "stale-source-pin" if pin["declared"] != pin["observed"]
+                        else "pinned-mirror-pair")
+                return {"classification": kind, "mapping_id": mapping_id, "source": source}
+        return {"classification": "outside-byte-mapping"}
 
     def describe(self, path: str, mode: str, zone: str) -> dict[str, object]:
         role = _roles(path, mode)
@@ -407,6 +425,7 @@ class RuntimeTrace:
                 "Python and JavaScript/TypeScript sources are traversed. Other languages, seed data and assets need separate verification.",
                 "Package data declarations describe regular tracked files matching pyproject.toml. They do not prove wheel contents, installation or execution.",
             ],
+            "mirror_source_pins": self.source_pins,
             "package_data": {
                 "files": len(self.package_data),
                 "patterns": dict(self.package_patterns),
@@ -427,6 +446,7 @@ def trace_runtime(
     records: list[dict[str, object]],
     read: Callable[[Iterable[str]], dict[str, bytes]],
     max_bytes: int,
+    *, trees: dict[str, str],
 ) -> RuntimeTrace:
     """Traverse only reachable source blobs. No tracked file is opened by path."""
     trace = RuntimeTrace()
@@ -445,6 +465,18 @@ def trace_runtime(
     mappings = {m["destination"]: m for m in migration["mappings"]}
     if len(mappings) != len(migration["mappings"]):
         raise ValueError("duplicate migration destinations")
+    blobs = {str(row["path"]): str(row["oid"]) for row in records if row["path"] in paths}
+    for entry in mappings.values():
+        mapping_id = entry.get("id")
+        if not mapping_id:
+            continue  # An older declaration can record a counterpart without proving its pin.
+        if mapping_id in trace.source_pins:
+            raise ValueError("duplicate migration mapping ID")
+        source = entry["source"]
+        objects = {"tree": trees, "file": blobs}.get(entry.get("kind"), {})
+        trace.source_pins[mapping_id] = {
+            "source": source, "declared": entry.get("source_git_object_sha"), "observed": objects.get(source),
+        }
     for path in paths:
         if not path.startswith("skeleton/ai/"):
             continue
@@ -455,9 +487,16 @@ def trace_runtime(
                 original = entry["source"] + suffix
                 if original in paths and not any(
                     suffix == "/" + part or suffix.startswith("/" + part + "/")
-                    for part in entry.get("source_exclusions", ())
+                    for part in (*entry.get("source_exclusions", ()), *entry.get("overlay_children", ()))
                 ):
                     trace.mirrors[path] = original
+                    # Facades and historical overlays are declarations of ownership,
+                    # never a requirement to copy a module byte for byte.
+                    if (entry.get("id") and entry.get("kind") == ("tree" if suffix else "file")
+                            and not original.startswith("skeleton/ai/")
+                            and not entry.get("parity_mode")
+                            and not any(exc["path"] == suffix[1:] for exc in entry.get("parity_exceptions", ()))):
+                        trace.mirror_ids[path] = entry["id"]
                 break
 
     routes: dict[str, str] = {}

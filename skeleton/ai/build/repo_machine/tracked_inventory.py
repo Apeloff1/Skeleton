@@ -39,6 +39,22 @@ class _PinnedIndex(GitIndex):
             "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
         }
 
+    def tree_objects(self, commit: str) -> dict[str, str]:
+        """Resolve directory pins from this commit, including excluded children."""
+        raw = self._git(("ls-tree", "-r", "-d", "-z", "--full-tree", commit))
+        if len(raw) > MAX_TREE_BYTES or (raw and not raw.endswith(b"\0")):
+            raise TrackedAtlasError("incomplete or oversized directory listing")
+        trees = {}
+        for record in raw.split(b"\0")[:-1]:
+            meta, _, name = record.partition(b"\t")
+            path = self._canonical_path(name)
+            oid = meta.removeprefix(b"040000 tree ")
+            if (path in trees or len(oid) != len(commit) or
+                    any(c not in b"0123456789abcdef" for c in oid)):
+                raise TrackedAtlasError("ambiguous or invalid directory object")
+            trees[path] = oid.decode("ascii")
+        return trees
+
     def read_blobs(self, records: dict[str, dict[str, object]], paths: Iterable[str]) -> dict[str, bytes]:
         """Read bounded, preselected Git blobs without filters, checkout or network."""
         names = list(paths)
@@ -182,18 +198,24 @@ def build_artifacts(
     for zone in groups.values():
         zone["families"] = dict(sorted(zone["families"].items()))
     repeated = []
+    classifications: Counter[str] = Counter()
     for oid, members in duplicates.items():
         if len(members) < 2:
             continue
         modes = sorted({mode for _, mode in members})
+        paths = sorted(path for path, _ in members)
         repeated.append({
             "oid": oid,
             "mode": modes[0] if len(modes) == 1 else "mixed",
             "modes": modes,
-            "paths": sorted(path for path, _ in members),
+            "paths": paths,
             "count": len(members),
             "review_required": True,
         })
+        if trace is not None:
+            evidence = trace.duplicate_evidence(paths, modes)
+            repeated[-1]["mirror"] = evidence
+            classifications[evidence["classification"]] += 1
     repeated.sort(key=lambda row: (-row["count"], row["oid"]))
     manifest = {
         "schema": SCHEMA,
@@ -221,6 +243,7 @@ def build_artifacts(
     }
     if trace is not None:
         manifest["runtime_trace"] = trace.report()
+        manifest["duplicate_group_classifications"] = dict(classifications)
     manifest["artifacts"] = {
         name: {"sha256": sha256(content).hexdigest(), "size": len(content)}
         for name, content in sorted(outputs.items())
@@ -253,7 +276,8 @@ def build_from_git(
     config = parse_machine_config(read([policy])[policy])
     runtime = None
     if trace or require_trace or require_package_data:
-        runtime = trace_runtime(records, read, min(config.max_file_bytes, 2_000_000))
+        runtime = trace_runtime(records, read, min(config.max_file_bytes, 2_000_000),
+                                trees=git.tree_objects(commit))
         for path in require_package_data:
             if path not in runtime.package_data:
                 raise TrackedAtlasError(f"no explicit package-data match for {path!r}")
@@ -318,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
             "checked": args.check,
             **({
                 "trace": summary["runtime_trace"]["states"],
+                "duplicate_groups": summary["duplicate_group_classifications"],
                 "package_data_files": summary["runtime_trace"]["package_data"]["files"],
                 "unmatched_package_data": summary["runtime_trace"]["package_data"]["unmatched"],
             } if "runtime_trace" in summary else {}),
