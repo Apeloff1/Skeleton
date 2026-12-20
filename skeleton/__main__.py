@@ -48,6 +48,47 @@ Commands:
     forget       Existing organism/kernel owner
     helix        Existing organism/kernel owner
     recall       Existing organism/kernel owner
+    games       Browse offline games, create worlds and play local campaigns
+    arena-control  Capture control points and export a replay.
+    arena-control-author  Edit and preview a control-point map.
+    arena-control-campaign  Play several arenas with persistent rewards.
+    arena-control-campaign-author  Edit stages and preview campaign changes.
+    arena-control-contracts  Play capture contracts and earn rewards.
+    arena-control-contracts-author  Preview changes to capture contracts.
+    arena-control-contracts-play  Play a capture bounty against an AI opponent.
+    arena-control-interactive  Play a capture match turn by turn.
+    arena-control-render  Show the tactical board in plain text.
+    arena-control-solve  Search for a winning route and verify it by replay.
+    arena-control-accept  Check editing, play, saves and replay together.
+    combat-campaign-author  Edit a combat campaign and preview play.
+    combat-campaign-play  Play a campaign with turn-by-turn choices.
+    combat-campaign-board  Preview available decisions and their outcomes.
+    combat-campaign-captions  Read verified captions for a combat replay.
+    combat-campaign-package  Pack and verify portable campaign checkpoints.
+    combat-campaign-solve  Find playable combat routes.
+    combat-campaign-variants  Compare campaign variants.
+    combat-campaign-accept  Verify player decisions and replay.
+    combat-campaign-production-accept  Verify the full campaign creation process.
+    combat-objectives  Play objectives with checkpoints and rewards.
+    combat-objectives-author  Edit objectives and preview rewards.
+    combat-objectives-accept  Verify an authored objective campaign.
+    combat-supply  Plan and spend supplies between encounters.
+    combat-supply-author  Edit supply rules.
+    combat-supply-solve  Search for a route with earned supplies.
+    combat-supply-timeline  Audit checkpoint history and supply spending.
+    combat-supply-accept  Verify the supply campaign through replay.
+    weather-deliveries  Play caravan deliveries in changing weather.
+    weather-deliveries-author  Edit deliveries and preview routes.
+    weather-deliveries-plan  Plan a delivery route.
+    weather-market  Trade at markets along a caravan route.
+    weather-market-author  Configure trade and preview market changes.
+    weather-market-plan  Plan a profitable trade route.
+    scene-weather-package  Export and replay weather checkpoints.
+    scene-weather-rescue  Rescue stranded residents in severe weather.
+    scene-weather-rescue-author  Edit and preview rescue missions.
+    scene-weather-rescue-play  Play a rescue mission interactively.
+    scene-weather-rescue-solve  Plan a rescue route.
+    scene-rescue-epilogue  Compare rescue endings and consequences.
     gameforge-conduct  GameForge 7-step conductor -> ten-stage forge -> playable Godot
                 gameforge-conduct --title T --pitch P --genre G [--pillar X]...
                     [--era HOUSE_ERA] [--forge-era ID] [--no-playable] [--out DIR]
@@ -325,7 +366,292 @@ from __future__ import annotations
 
 import json
 import sys
+from importlib import import_module
 from typing import Any, Dict, List, Optional
+
+
+# Keep each launcher lazy. Neither a catalog query nor an invalid name can
+# import a game, open a display, touch a save slot or run a benchmark.
+_GAME_TOOLS = {
+    "world": (
+        "Worlds", "Explore terrain, residents and missions. Add --desktop for graphics.",
+        lambda: import_module("skeleton.game.generation.original_world_product_cli").main,
+    ),
+    "world-browse": (
+        "Worlds", "Browse original worlds and style options.",
+        lambda: import_module("skeleton.game.generation.original_world_cli").main,
+    ),
+    "world-play": (
+        "Worlds", "Play a settlement from the terminal.",
+        lambda: import_module("skeleton.game.generation.original_world_play_cli").main,
+    ),
+    "world-pack": (
+        "Worlds", "Build a Python zipapp for offline play.",
+        lambda: import_module("skeleton.game.generation.original_world_product_bundle").main,
+    ),
+    "world-campaign": (
+        "Worlds", "Play a campaign and manage its local save.",
+        lambda: import_module("skeleton.game.generation.original_world_campaign_cli").main,
+    ),
+    "world-laws": (
+        "Worlds", "Explore world rules and their interactions.",
+        lambda: import_module("skeleton.game.generation.original_foundation_cli").main,
+    ),
+    "world-era": (
+        "Worlds", "Play with technology, eras and traditions.",
+        lambda: import_module("skeleton.game.generation.original_world_era_cli").main,
+    ),
+    "world-frontier": (
+        "Worlds", "Explore settlements and recover resources.",
+        lambda: import_module("skeleton.game.generation.original_world_frontier_cli").main,
+    ),
+    "world-living": (
+        "Worlds", "Browse living worlds and save a session.",
+        lambda: import_module("skeleton.game.generation.original_world_living_10x_cli").main,
+    ),
+    "world-progression": (
+        "Worlds", "Try progression and genre combinations.",
+        lambda: import_module("skeleton.game.generation.original_world_million_cli").main,
+    ),
+    "world-architecture": (
+        "Worlds", "Explore world architectures and navigation.",
+        lambda: import_module("skeleton.game.generation.original_world_tenfold_cli").main,
+    ),
+    "npc-lab": (
+        "Worlds", "Simulate residents across multiple turns.",
+        lambda: import_module("skeleton.game.generation.original_world_npc_laboratory").main,
+    ),
+    "npc-cost": (
+        "Worlds", "Measure local population simulation costs.",
+        lambda: import_module("skeleton.game.generation.original_world_npc_cost_lab").main,
+    ),
+    "ridge": (
+        "Adventures", "Cinder Ridge rescue, campaign, challenges and map editor.",
+        lambda: import_module("skeleton.game.gameplay.ridge_rescue.studio_cli").main,
+    ),
+    "grid": (
+        "Adventures", "Play a grid campaign using a chosen save directory.",
+        lambda: import_module("skeleton.game.gameplay.offline_grid_player").main,
+    ),
+    "patrol": (
+        "Adventures", "Play and edit stealth patrols in Lantern Quay.",
+        lambda: import_module("skeleton.game.gameplay.harbor_crafting_patrol_cli").main,
+    ),
+    "salvage": (
+        "Adventures", "Explore Lantern Quay salvage routes and contracts.",
+        lambda: import_module("skeleton.game.gameplay.harbor_crafting_salvage_cli").main,
+    ),
+    "salvage-map": (
+        "Adventures", "Render a salvage map or edit glyphs.",
+        lambda: import_module("skeleton.game.gameplay.harbor_crafting_salvage_map_cli").main,
+    ),
+    "salvage-season": (
+        "Adventures", "Play a salvage championship and save progress.",
+        lambda: import_module("skeleton.game.gameplay.harbor_crafting_salvage_season_cli").main,
+    ),
+    "salvage-ending": (
+        "Adventures", "Choose a championship ending.",
+        lambda: import_module("skeleton.game.gameplay.harbor_crafting_salvage_season_choice_cli").main,
+    ),
+    "salvage-story": (
+        "Adventures", "Build and play salvage quests.",
+        lambda: import_module("skeleton.game.gameplay.harbor_crafting_salvage_story_cli").main,
+    ),
+    "arena-control": (
+        "Arena", "Capture control points and export a replay.",
+        lambda: import_module("skeleton.game.gameplay.arena_control").cli,
+    ),
+    "arena-control-author": (
+        "Arena", "Edit and preview a control-point map.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_author").cli,
+    ),
+    "arena-control-campaign": (
+        "Arena", "Play several arenas with persistent rewards.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_campaign").cli,
+    ),
+    "arena-control-campaign-author": (
+        "Arena", "Edit stages and preview campaign changes.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_campaign_author").cli,
+    ),
+    "arena-control-contracts": (
+        "Arena", "Play capture contracts and earn rewards.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_contracts").cli,
+    ),
+    "arena-control-contracts-author": (
+        "Arena", "Preview changes to capture contracts.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_contracts_author").cli,
+    ),
+    "arena-control-contracts-play": (
+        "Arena", "Play a capture bounty against an AI opponent.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_contracts_interactive").cli,
+    ),
+    "arena-control-interactive": (
+        "Arena", "Play a capture match turn by turn.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_interactive").cli,
+    ),
+    "arena-control-render": (
+        "Arena", "Show the tactical board in plain text.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_render").cli,
+    ),
+    "arena-control-solve": (
+        "Arena", "Search for a winning route and verify it by replay.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_solver").cli,
+    ),
+    "arena-control-accept": (
+        "Arena", "Check editing, play, saves and replay together.",
+        lambda: import_module("skeleton.game.gameplay.arena_control_acceptance").cli,
+    ),
+    "combat-campaign-author": (
+        "Campaigns", "Edit a combat campaign and preview play.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_author").cli,
+    ),
+    "combat-campaign-play": (
+        "Campaigns", "Play a campaign with turn-by-turn choices.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_interactive").cli,
+    ),
+    "combat-campaign-board": (
+        "Campaigns", "Preview available decisions and their outcomes.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_decision_board").cli,
+    ),
+    "combat-campaign-captions": (
+        "Campaigns", "Read verified captions for a combat replay.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_captions").cli,
+    ),
+    "combat-campaign-package": (
+        "Campaigns", "Pack and verify portable campaign checkpoints.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_package").cli,
+    ),
+    "combat-campaign-solve": (
+        "Campaigns", "Find playable combat routes.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_solver").cli,
+    ),
+    "combat-campaign-variants": (
+        "Campaigns", "Compare campaign variants.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_variants").cli,
+    ),
+    "combat-campaign-accept": (
+        "Campaigns", "Verify player decisions and replay.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_player_acceptance").cli,
+    ),
+    "combat-campaign-production-accept": (
+        "Campaigns", "Verify the full campaign creation process.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_production_acceptance").cli,
+    ),
+    "combat-objectives": (
+        "Campaigns", "Play objectives with checkpoints and rewards.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_objectives").cli,
+    ),
+    "combat-objectives-author": (
+        "Campaigns", "Edit objectives and preview rewards.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_objectives_author").cli,
+    ),
+    "combat-objectives-accept": (
+        "Campaigns", "Verify an authored objective campaign.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_objectives_acceptance").cli,
+    ),
+    "combat-supply": (
+        "Campaigns", "Plan and spend supplies between encounters.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_supply").cli,
+    ),
+    "combat-supply-author": (
+        "Campaigns", "Edit supply rules.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_supply_author").cli,
+    ),
+    "combat-supply-solve": (
+        "Campaigns", "Search for a route with earned supplies.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_supply_solver").cli,
+    ),
+    "combat-supply-timeline": (
+        "Campaigns", "Audit checkpoint history and supply spending.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_supply_timeline").cli,
+    ),
+    "combat-supply-accept": (
+        "Campaigns", "Verify the supply campaign through replay.",
+        lambda: import_module("skeleton.game.gameplay.combat_campaign_supply_acceptance").cli,
+    ),
+    "weather-deliveries": (
+        "Weather", "Play caravan deliveries in changing weather.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_delivery").cli,
+    ),
+    "weather-deliveries-author": (
+        "Weather", "Edit deliveries and preview routes.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_delivery_author").cli,
+    ),
+    "weather-deliveries-plan": (
+        "Weather", "Plan a delivery route.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_delivery_solver").cli,
+    ),
+    "weather-market": (
+        "Weather", "Trade at markets along a caravan route.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_market").cli,
+    ),
+    "weather-market-author": (
+        "Weather", "Configure trade and preview market changes.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_market_author").cli,
+    ),
+    "weather-market-plan": (
+        "Weather", "Plan a profitable trade route.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_market_planner").cli,
+    ),
+    "scene-weather-package": (
+        "Weather", "Export and replay weather checkpoints.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_package").cli,
+    ),
+    "scene-weather-rescue": (
+        "Weather", "Rescue stranded residents in severe weather.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_rescue").cli,
+    ),
+    "scene-weather-rescue-author": (
+        "Weather", "Edit and preview rescue missions.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_rescue_author").cli,
+    ),
+    "scene-weather-rescue-play": (
+        "Weather", "Play a rescue mission interactively.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_rescue_interactive").cli,
+    ),
+    "scene-weather-rescue-solve": (
+        "Weather", "Plan a rescue route.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_rescue_solver").cli,
+    ),
+    "scene-rescue-epilogue": (
+        "Weather", "Compare rescue endings and consequences.",
+        lambda: import_module("skeleton.game.gameplay.scene_weather_rescue_epilogue").cli,
+    ),
+}
+
+
+def _cmd_games(rest: List[str]) -> int:
+    if rest and rest[0] in _GAME_TOOLS:
+        return _GAME_TOOLS[rest[0]][2]()(rest[1:])
+    if rest and rest[0] not in ("list", "help", "--help", "-h", "--json"):
+        print("Unknown game command. Run python -m skeleton games list.", file=sys.stderr)
+        return 2
+    query = rest[1:] if rest and rest[0] != "--json" else rest
+    if any(item.startswith("-") and item != "--json" for item in query):
+        print("Usage: python -m skeleton games list [search words] [--json]", file=sys.stderr)
+        return 2
+    words = [item.casefold() for item in query if item != "--json"]
+    rows = [
+        {"name": name, "group": group, "description": summary}
+        for name, (group, summary, _) in _GAME_TOOLS.items()
+        if all(word in f"{name} {group} {summary}".casefold() for word in words)
+    ]
+    if "--json" in query:
+        print(json.dumps({"schema": "skeleton.games.v1", "commands": rows}, sort_keys=True))
+        return 0
+    print("Offline games   /   python -m skeleton games <command> --help")
+    print("Try a map       /   python -m skeleton games world --show-map")
+    print("Start a rescue  /   python -m skeleton games ridge consumer play --ascii")
+    print("Search tools    /   python -m skeleton games list salvage")
+    group = None
+    for row in rows:
+        if row["group"] != group:
+            group = row["group"]
+            print(f"\n{group}")
+        print(f"  {row['name']:<35}  {row['description']}")
+    if not rows:
+        print("No matching tools. Run python -m skeleton games list for all games.")
+    return 0
 
 
 def _cmd_contracts(_rest: List[str]) -> int:
@@ -966,6 +1292,52 @@ def main(argv: Optional[List[str]] = None) -> int:
         from skeleton.organism.operator_cli import run_operator_cli
         return run_operator_cli(cmd, rest)
     if cmd == "run": return _cmd_run(rest)
+    if cmd == "games":
+        return _cmd_games(rest)
+    # Preserve the public command names already printed by these parsers.
+    if cmd in (
+        "arena-control",
+        "arena-control-author",
+        "arena-control-campaign",
+        "arena-control-campaign-author",
+        "arena-control-contracts",
+        "arena-control-contracts-author",
+        "arena-control-contracts-play",
+        "arena-control-interactive",
+        "arena-control-render",
+        "arena-control-solve",
+        "arena-control-accept",
+        "combat-campaign-author",
+        "combat-campaign-play",
+        "combat-campaign-board",
+        "combat-campaign-captions",
+        "combat-campaign-package",
+        "combat-campaign-solve",
+        "combat-campaign-variants",
+        "combat-campaign-accept",
+        "combat-campaign-production-accept",
+        "combat-objectives",
+        "combat-objectives-author",
+        "combat-objectives-accept",
+        "combat-supply",
+        "combat-supply-author",
+        "combat-supply-solve",
+        "combat-supply-timeline",
+        "combat-supply-accept",
+        "weather-deliveries",
+        "weather-deliveries-author",
+        "weather-deliveries-plan",
+        "weather-market",
+        "weather-market-author",
+        "weather-market-plan",
+        "scene-weather-package",
+        "scene-weather-rescue",
+        "scene-weather-rescue-author",
+        "scene-weather-rescue-play",
+        "scene-weather-rescue-solve",
+        "scene-rescue-epilogue",
+    ):
+        return _cmd_games(args)
     if cmd == "gameforge-conduct":
         from skeleton.gameforge.serving import cli as conduct_cli
         return conduct_cli(rest)

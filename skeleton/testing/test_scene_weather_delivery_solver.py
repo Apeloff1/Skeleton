@@ -73,7 +73,7 @@ def test_source_and_session_are_mutually_exclusive():
 
 
 @pytest.mark.parametrize("edit", [
-    lambda r: r.update(status="solved"),
+    lambda r: r.update(status="unreachable"),
     lambda r: r.update(explored=999),
     lambda r: r["actions"].append({"kind": "wait"}),
     lambda r: r["terminal_package"]["manifest"].update(earned=999),

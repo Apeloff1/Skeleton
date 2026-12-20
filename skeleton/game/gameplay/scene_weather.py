@@ -14,6 +14,15 @@ from collections.abc import Sequence
 from typing import Any
 
 from skeleton.game.gameplay.flgb_gameplay_runtime import dig
+from skeleton.game.gameplay import scene_travel_weather
+from skeleton.game.gameplay.scene_travel_weather import (
+    _export as _export,
+    new_session as new_session,
+    original_weather_demo as original_weather_demo,
+    resume_session as resume_session,
+    simulate as simulate,
+    verify_session as verify_session,
+)
 from skeleton.game.gameplay.scene_tile_walk import MAX_BYTES, MAX_STEPS, _bounded, _json
 from skeleton.game.gameplay.scene_tile_survival import (
     _advance as advance_survival, new_survival, normalize_survival,
@@ -30,6 +39,13 @@ KINDS = ("clear", "rain", "frost", "heat", "storm")
 
 
 def normalize_weather(raw: Any) -> dict[str, Any]:
+    """Dispatch by source shape. Both formats use the same v1 schema id."""
+    if type(raw) is dict and "world" in raw:
+        return scene_travel_weather.normalize_weather(raw)
+    return _normalize_survival_weather(raw)
+
+
+def _normalize_survival_weather(raw: Any) -> dict[str, Any]:
     """Validate weather, equipment provenance and all finite resource budgets."""
     _bounded(raw, MAX_SOURCE_BYTES)
     obj = _object(raw, {
@@ -127,7 +143,7 @@ def _save(source: dict[str, Any], state: dict[str, Any],
 
 
 def new_weather(source: Any) -> dict[str, Any]:
-    spec = normalize_weather(source)
+    spec = _normalize_survival_weather(source)
     survival = new_survival(spec["survival_source"])
     state = {
         "tick": 0, "survival": survival, "health": survival["state"]["health"],
@@ -347,9 +363,16 @@ def original_weather() -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
 
 def cli(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="python -m skeleton scene-weather")
+    if argv and argv[0] in ("solve", "demo"):
+        return scene_travel_weather.cli(argv)
+    parser = argparse.ArgumentParser(
+        prog="python -m skeleton scene-weather",
+        description="Travel and survival weather. Use solve --demo to plan a travel route.",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("demo")
+    sub.add_parser("demo", help="Replay a weather-gated travel route")
+    sub.add_parser("solve", help="Plan travel from a source or checkpoint")
+    sub.add_parser("survival-demo", help="Play a survival weather example")
     for command in ("simulate", "resume"):
         p = sub.add_parser(command)
         p.add_argument("--source-json" if command == "simulate"
@@ -360,15 +383,23 @@ def cli(argv: Sequence[str]) -> int:
     sub.add_parser("import").add_argument("--bundle-json", required=True)
     args = parser.parse_args(list(argv))
     try:
-        if args.command == "demo":
+        if args.command == "survival-demo":
             source, actions = original_weather()
             result = simulate_weather(source, actions)
         elif args.command == "simulate":
-            result = simulate_weather(_json(args.source_json), _json(args.actions_json))
-        elif args.command == "resume":
-            result = resume_weather(_json(args.session_json), _json(args.actions_json))
-        elif args.command == "verify":
-            result = verify_weather(_json(args.session_json))
+            source = _json(args.source_json)
+            if type(source) is dict and "world" in source:
+                return scene_travel_weather.cli(argv)
+            result = simulate_weather(source, _json(args.actions_json))
+        elif args.command in ("resume", "verify"):
+            session = _json(args.session_json)
+            source = session.get("source") if type(session) is dict else None
+            if type(source) is dict and "world" in source:
+                return scene_travel_weather.cli(argv)
+            if args.command == "resume":
+                result = resume_weather(session, _json(args.actions_json))
+            else:
+                result = verify_weather(session)
         elif args.command == "export":
             result = export_weather(_json(args.session_json))
         else:

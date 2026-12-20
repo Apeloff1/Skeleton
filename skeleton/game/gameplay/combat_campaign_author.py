@@ -13,6 +13,10 @@ from collections.abc import Sequence
 from typing import Any
 
 from skeleton.game.gameplay.flgb_gameplay_runtime import dig
+from skeleton.game.gameplay.combat_campaign_player_author import (
+    demo_author as demo_author,
+    verify_author_report as verify_author_report,
+)
 from skeleton.game.gameplay.combat_campaign import (
     MAX_CURRENCY, MAX_ENCOUNTER_TURNS, finish_campaign,
     normalize_campaign, original_campaign,

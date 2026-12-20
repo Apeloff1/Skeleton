@@ -7,8 +7,9 @@ import re
 import sys
 from typing import Any
 
+from skeleton.game.gameplay.scene_atlas import _strict_json
 from skeleton.game.gameplay.scene_travel import (
-    MAX_JSON_BYTES, SceneTravelError, _json,
+    MAX_JSON_BYTES, SceneTravelError,
 )
 from skeleton.game.gameplay.scene_weather import _export
 from skeleton.game.gameplay.scene_weather_rescue import (
@@ -29,7 +30,7 @@ def parse_rescue_command(line: Any) -> dict[str, Any]:
         raise SceneTravelError("rescue player command exceeds 128 KiB")
     text = line.strip()
     if text.startswith("{"):
-        return _action(_json(text, "rescue player action"))
+        return _action(_strict_json(text, "rescue player action", max_bytes=MAX_JSON_BYTES))
     words = text.split()
     if words == ["wait"]:
         return {"kind": "weather", "action": {"kind": "wait"}}
@@ -194,13 +195,13 @@ def cli(argv: list[str]) -> int:
             )
         elif args.source_json is not None:
             result = play_rescue_interactive(
-                _json(args.source_json, "rescue source"),
+                _strict_json(args.source_json, "rescue source", max_bytes=MAX_JSON_BYTES),
                 expected_source_digest=args.expected_source_digest,
                 checkpoint_every=args.checkpoint_every,
             )
         else:
             result = play_rescue_interactive(
-                session=_json(args.resume_json, "rescue checkpoint"),
+                session=_strict_json(args.resume_json, "rescue checkpoint", max_bytes=MAX_JSON_BYTES),
                 expected_source_digest=args.expected_source_digest,
                 checkpoint_every=args.checkpoint_every,
             )
