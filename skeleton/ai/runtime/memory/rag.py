@@ -14,84 +14,12 @@ from skeleton.kernel.errors import RagUnavailableError, RagQueryError
 from .types import MemoryChunk, MemoryQueryResult
 from .store import MemoryStore
 
-CHROMA_CLIENT_VERSION = "1.5.9"
-# Observed binary version in the existing immutable Compose image 1e0b73a1…;
-# the independent thin-client pin is deliberately not a server version claim.
-CHROMA_SERVER_BINARY_VERSION = "1.4.4"
-# This pinned Rust release's /api/v2/version reports this distinct API value.
-# It is not evidence of the binary SHA; operator custody supplies that proof.
-CHROMA_SERVER_VERSION = "1.0.0"
-
-
-def create_chroma_http_client(*, host: str, port: int, ssl: bool = False, headers=None):
-    """Construct the pinned remote client; no in-process store or fallback."""
-    if (type(host) is not str or not host or len(host) > 253
-            or any(char.isspace() or char in "/\\@?#" for char in host)
-            or type(port) is not int or not 1 <= port <= 65535 or type(ssl) is not bool):
-        raise RagUnavailableError("Explicit Chroma HTTP endpoint required")
-    if headers is not None and (type(headers) is not dict or len(headers) > 32
-            or any(type(key) is not str or re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}", key) is None
-                   or type(value) is not str or len(value) > 2048
-                   or any(ord(char) < 32 or ord(char) > 126 for char in value)
-                   for key, value in headers.items())):
-        raise RagUnavailableError("Explicit bounded Chroma HTTP headers required")
-    try:
-        from importlib.metadata import version
-        from chromadb.api.client import Client
-        from chromadb.api.fastapi import FastAPI as ChromaHTTPAPI
-        from chromadb.config import Settings
-        if version("chromadb-client") != CHROMA_CLIENT_VERSION:
-            raise ValueError("client pin")
-        import httpx
-
-        def bound_transport(api):
-            # The pinned SDK creates its own HTTP session without timeouts.
-            # Client.__init__ calls these two virtual methods immediately
-            # before its first auth/tenant requests, so replace each exact
-            # session before any I/O. No global SDK or httpx monkeypatch.
-            if type(api) is not ChromaHTTPAPI or type(api._session) is not httpx.Client:
-                raise ValueError("HTTP transport identity")
-            if getattr(api, "_skeleton_bounded_session", None) is api._session:
-                return
-            previous = api._session
-            api._session = httpx.Client(
-                timeout=httpx.Timeout(10.0, connect=3.0, pool=3.0),
-                limits=api.http_limits,
-                verify=True if api._settings.chroma_server_ssl_verify is None else api._settings.chroma_server_ssl_verify,
-                headers=dict(previous.headers), trust_env=False, follow_redirects=False,
-            )
-            api._skeleton_bounded_session = api._session
-            previous.close()
-
-        class BoundedHTTPClient(Client):
-            def get_user_identity(self):
-                bound_transport(self._server)
-                return super().get_user_identity()
-
-            def _validate_tenant_database(self, tenant, database):
-                # The SDK constructs a distinct admin client during startup;
-                # it must be bounded too, before its first tenant lookup.
-                bound_transport(self._admin_client._server)
-                return super()._validate_tenant_database(tenant, database)
-
-        settings = Settings(anonymized_telemetry=False,
-            chroma_api_impl="chromadb.api.fastapi.FastAPI",
-            chroma_server_host=host, chroma_server_http_port=port,
-            chroma_server_ssl_enabled=ssl, chroma_server_headers=headers)
-        client = BoundedHTTPClient(settings=settings)
-        heartbeat = client.heartbeat()
-        if type(heartbeat) is not int or heartbeat <= 0 or client.get_version() != CHROMA_SERVER_VERSION:
-            raise ValueError("service identity")
-        return client
-    except Exception:
-        # Successful constructor followed by failed heartbeat/version must
-        # release its connection pools rather than leak an unreachable owner.
-        if "client" in locals():
-            try:
-                client.close()
-            except Exception:
-                pass
-        raise RagUnavailableError("Pinned Chroma HTTP service unavailable") from None
+from skeleton.memory.chroma_http import (
+    CHROMA_CLIENT_VERSION,
+    CHROMA_SERVER_BINARY_VERSION,
+    CHROMA_SERVER_VERSION,
+    create_chroma_http_client,
+)
 
 # =============================================================================
 # RAG — RETRIEVAL-AUGMENTED GENERATION

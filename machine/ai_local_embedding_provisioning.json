@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "engine": ["onnxruntime==1.24.4", "tokenizers==0.22.2"],
-    "thin_chroma_client": "chromadb-client==1.5.9"
+    "thin_chroma_client": "httpx==0.29.0"
   },
   "acquisition": "Explicit operator acquisition only, verify exact size/SHA before publishing create-only; never implicit Chroma embedding downloads.",
   "qualification": "Artifact provenance alone does not certify semantic quality, retrieval readiness or guarded-stack activation."

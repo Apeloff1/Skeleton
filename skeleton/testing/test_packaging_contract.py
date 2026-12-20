@@ -175,6 +175,7 @@ def test_backend_runtime_pins_satisfy_backend_and_shared_root_metadata() -> None
         pins[name] = Version(versions[0].version)
 
     assert "passlib" not in pins
+    assert "orjson" not in pins
     assert "bcrypt" in pins
     for metadata in (ROOT / "backend/pyproject.toml", ROOT / "pyproject.toml"):
         project = tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]
@@ -203,9 +204,18 @@ def test_backend_and_engine_share_direct_auth_and_guarded_vector_client() -> Non
         project = tomllib.loads(path.read_text(encoding="utf-8"))["project"]
         assert select(project["dependencies"], "bcrypt") == Requirement("bcrypt>=5.0.0,<6")
         guarded = project["optional-dependencies"]["guarded-local"]
-        client = select(guarded, "chromadb-client")
+        assert {canonicalize_name(req.name) for req in map(Requirement, guarded)}.isdisjoint(
+            {"chromadb-client", "chromadb", "orjson"}
+        )
+        client = select(guarded, "httpx")
         constraints = list(client.specifier)
         assert len(constraints) == 1 and constraints[0].operator == "=="
         assert not client.marker and not client.url
         clients.append(client)
-    assert clients[0] == clients[1]
+    import json
+
+    from skeleton.memory.chroma_http import CHROMA_CLIENT_VERSION
+
+    provisioning = json.loads((ROOT / "machine/ai_local_embedding_provisioning.json").read_text(encoding="utf-8"))
+    assert clients[0] == clients[1] == Requirement(provisioning["dependencies"]["thin_chroma_client"])
+    assert clients[0] == Requirement(f"httpx=={CHROMA_CLIENT_VERSION}")

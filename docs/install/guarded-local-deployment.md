@@ -110,6 +110,27 @@ and the legacy `chroma_data` volume separately. Restore one verified selected
 source into the new admitted volume; do not merge or overwrite stores. The new
 file mounts `/data`, while the ordinary profile's historic volume remains intact.
 
+### Guarded retrieval upgrade
+
+Rebuild the backend, engine and reviewer images together. The guarded
+extras pin HTTPX 0.29.0 for the Chroma v2 transport. New image probes reject
+the old `chromadb-client` package and its unpatched `orjson` dependency
+(PYSEC-2026-4403 through PYSEC-2026-4406). Use a clean environment for a
+source install. Updating requirements in place can leave these packages
+installed. The server image, index names, embedding identity and Mongo
+authority are unchanged. The reported client version now identifies HTTPX.
+
+The RAG client checks the default tenant and database, heartbeat and API
+version before admitting a collection. Requests use the configured endpoint
+directly with redirects disabled. Failed identity checks leave protected
+retrieval unavailable. Check the endpoint, credentials and image versions
+before retrying. Preserve Mongo and both Chroma backups during recovery.
+Recheck both phases of `tests/test_guarded_chroma_live.py` on isolated
+qualification data across an actual server restart before accepting an
+upgrade. This test covers retrieval only. Retain the previous approved
+release for recovery and keep guarded access closed if its dependencies
+cannot pass the security checks.
+
 ## Start and verify
 
 Role manifests are read by one known composition entrypoint:

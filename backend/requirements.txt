@@ -9,7 +9,8 @@ uvicorn[standard]==0.56.0
 python-multipart==0.0.34
 # Keep the backend websocket runtime on the maintained 16.x line.
 websockets==16.1.1
-orjson==3.13.0
+# FastAPI and the backend use the standard JSON stack. Keep orjson out of the
+# base install while PYSEC-2026-4403 through PYSEC-2026-4406 remain unpatched.
 aiofiles==25.1.0
 httpx==0.29.0
 requests==2.34.2

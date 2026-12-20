@@ -177,6 +177,7 @@ def wire_service():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            self.server.observed.append((self.path, self.headers.get("Authorization")))
             routes = {
                 "/api/v2/auth/identity": {"user_id": "fixture-only", "tenant": "default_tenant", "databases": ["default_database"]},
                 "/api/v2/tenants/default_tenant": {"name": "default_tenant"},
@@ -186,7 +187,10 @@ def wire_service():
                 "/api/v2/version": "1.0.0",
             }
             payload = json.dumps(routes[self.path]).encode()
-            self.send_response(200)
+            status, payload = self.server.overrides.get(self.path, (200, payload))
+            self.send_response(status)
+            if status == 307:
+                self.send_header("Location", "/api/v2/version")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -196,7 +200,9 @@ def wire_service():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    server.observed = []
+    server.overrides = {}
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     worker.start()
     try:
         yield server
@@ -221,7 +227,8 @@ def test_constructor_auth_and_admin_first_wire_requests_are_bounded_and_ignore_p
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
     monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
     monkeypatch.setenv("NO_PROXY", "")
-    client = create_chroma_http_client(host="127.0.0.1", port=wire_service.server_port)
+    client = create_chroma_http_client(host="127.0.0.1", port=wire_service.server_port,
+                                       headers={"Authorization": "Bearer fixture-only"})
     try:
         assert [row[0] for row in observed] == [
             "/api/v2/auth/identity", "/api/v2/tenants/default_tenant",
@@ -230,14 +237,67 @@ def test_constructor_auth_and_admin_first_wire_requests_are_bounded_and_ignore_p
         ]
         assert all(row[1] is False for row in observed)
         assert all(row[2] == {"connect": 3.0, "read": 10.0, "write": 10.0, "pool": 3.0} for row in observed)
-        assert client._server._session.follow_redirects is False
-        assert client._admin_client._server._session.follow_redirects is False
+        assert client._session.follow_redirects is False
+        assert wire_service.observed == [(row[0], "Bearer fixture-only") for row in observed]
     finally:
         client.close()
 
 
 @pytest.mark.parametrize("headers", [{"Authorization": "x\r\ny"}, {"bad\nheader": "x"},
-                                     {"Token": 1}, {"Token": "x" * 2049}, ["not-a-mapping"]])
+                                     {"Token": 1}, {"Token": "x" * 2049}, ["not-a-mapping"],
+                                     {"Host": "other"}, {"content-Length": "0"},
+                                     {"Token": "a", "token": "b"}, {"Accept-Encoding": "gzip"}])
 def test_invalid_headers_are_rejected_before_transport(headers):
     with pytest.raises(RagUnavailableError, match="headers"):
         create_chroma_http_client(host="localhost", port=8028, headers=headers)
+
+
+@pytest.mark.parametrize("path,status,body", [
+    ("auth/identity", 403, b'{"detail":"private"}'),
+    ("auth/identity", 307, b'{}'),
+    ("auth/identity", 200, b'{"user_id":"fixture","tenant":"other","databases":["default_database"]}'),
+    ("auth/identity", 200, b'{"user_id":"fixture","tenant":"default_tenant","databases":["other"]}'),
+    ("tenants/default_tenant", 200, b'{"name":"other"}'),
+    ("tenants/default_tenant/databases/default_database", 200, b'{"name":"other"}'),
+    ("heartbeat", 200, b'{"nanosecond heartbeat":true}'),
+    ("heartbeat", 200, b'{"nanosecond heartbeat":0,"nanosecond heartbeat":1}'),
+    ("version", 200, b'"2.0.0"'),
+    ("version", 200, b'invalid'),
+])
+def test_untrusted_startup_stops_at_failed_request_and_closes_pool(wire_service, monkeypatch, path, status, body):
+    import httpx
+
+    closed = []
+    original = httpx.Client.close
+
+    def record_close(client):
+        original(client)
+        closed.append(client.is_closed)
+
+    monkeypatch.setattr(httpx.Client, "close", record_close)
+    wire_service.overrides["/api/v2/" + path] = (status, body)
+    with pytest.raises(RagUnavailableError, match="Pinned Chroma HTTP service unavailable") as failure:
+        create_chroma_http_client(host="127.0.0.1", port=wire_service.server_port)
+    assert "private" not in str(failure.value)
+    assert wire_service.observed[-1][0] == "/api/v2/" + path
+    assert closed == [True]
+
+
+def test_httpx_pin_is_checked_before_transport(wire_service, monkeypatch):
+    monkeypatch.setattr("skeleton.memory.chroma_http.version", lambda _name: "0.0.0")
+    with pytest.raises(RagUnavailableError):
+        create_chroma_http_client(host="127.0.0.1", port=wire_service.server_port)
+    assert not wire_service.observed
+
+
+def test_response_size_and_collection_path_are_bounded(wire_service, monkeypatch):
+    client = create_chroma_http_client(host="127.0.0.1", port=wire_service.server_port)
+    try:
+        monkeypatch.setattr("skeleton.memory.chroma_http._MAX_RESPONSE_BYTES", 5)
+        with pytest.raises(RagUnavailableError):
+            client.get_version()
+        with pytest.raises(ValueError):
+            client.delete_collection("../other")
+        assert wire_service.observed[-1][0] == "/api/v2/version"
+    finally:
+        client.close()

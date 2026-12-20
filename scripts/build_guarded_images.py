@@ -249,13 +249,15 @@ def probe_command(role, image, *, nonce=None, cidfile=None):
             "--add-host", "backend:127.0.0.1", "--add-host", "skeleton:127.0.0.1",
             "--entrypoint", "/bin/sh", image, "-ec",
             "test \"$(id -u)\" = 10001; /docker-entrypoint.sh nginx -t >&2; printf '{\"uid\":10001,\"nginx_configuration_valid\":true}\\n'"]
-    packages = ["chromadb-client", "regex"] if role == "backend" else ["onnxruntime", "tokenizers", "chromadb-client", "regex"]
-    imports = "import services.guarded_bootstrap, chromadb, regex" if role == "backend" else "import onnxruntime, tokenizers, chromadb, regex"
+    packages = ["httpx", "regex"] if role == "backend" else ["onnxruntime", "tokenizers", "httpx", "regex"]
+    imports = "import services.guarded_bootstrap, httpx, regex" if role == "backend" else "import onnxruntime, tokenizers, httpx, regex"
     code = ("import os,sys,json,importlib.metadata as m; "
             "from skeleton.app.guarded_stack import GuardedEngineConfig; " + imports + "; "
             f"assert os.getuid()=={uid} and sys.version_info[:2]==(3,11); "
             f"v={{p:m.version(p) for p in {packages!r}}}; "
-            "assert v['chromadb-client']=='1.5.9' and v['regex']=='2026.11.25'; ")
+            "from skeleton.memory.chroma_http import CHROMA_CLIENT_VERSION; "
+            "assert v['httpx']==CHROMA_CLIENT_VERSION=='0.29.0' and v['regex']=='2026.11.25'; "
+            "assert not {'orjson', 'chromadb-client'} & {d.name.lower() for d in m.distributions()}; ")
     if role != "backend":
         code += "assert v['onnxruntime']=='1.24.4' and v['tokenizers']=='0.22.2'; assert 'CPUExecutionProvider' in onnxruntime.get_available_providers(); "
     code += "print(json.dumps({'uid':os.getuid(),'python':sys.version.split()[0],'packages':v,'model_loaded':False}))"

@@ -10670,6 +10670,7 @@
       "vector_projection": [
         "backend/services/rag_service.py",
         "skeleton/memory/rag.py",
+        "skeleton/memory/chroma_http.py",
         "backend/services/memory_engine.py",
         "backend/routes/memory_engine.py"
       ],
@@ -10831,7 +10832,7 @@
       "resource_rule": "Measured CPU/memory/storage budgets, bounded cancellation and physical child drainage; a logical timeout never releases still-occupied native/reviewer capacity."
     },
     "chroma_full": {
-      "client": "Pinned chromadb-client HTTP transport through existing RAG owners; no in-process MockChromaClient, local Client or silent TFIDF fallback in full guarded mode.",
+      "client": "The existing RAG owners use skeleton/memory/chroma_http.py with pinned httpx==0.29.0 and standard JSON for Chroma v2. Bound auth, tenant, database and collection requests to one explicit endpoint. Require positive heartbeat and API version 1.0.0. Reject redirects, ambient proxies, malformed responses, implicit embeddings and in-process fallback in full guarded mode.",
       "embedding": "Existing model-provider/memory boundary owns explicit pinned local semantic embeddings. Backend thin clients delegate to the engine; Chroma never downloads an implicit model. Vector dimensions/model identity/query/index scope are checked.",
       "storage": "Mount actual /data. Before upgrade preserve live-container data and legacy volume separately; restore a verified selected source create-only, never merge/overwrite ambiguously.",
       "authority": "Canonical Mongo remains source of truth; Chroma/index/outbox delivery are rebuildable projections. Query hits must still pass current tenant/namespace/record lifecycle checks.",

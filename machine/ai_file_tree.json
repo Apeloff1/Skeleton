@@ -390,7 +390,7 @@
       "source": "skeleton/memory",
       "destination": "skeleton/ai/runtime/memory",
       "kind": "tree",
-      "source_git_object_sha": "eb85b54629a792ecf03372d64cad5bc11a3a67bc",
+      "source_git_object_sha": "7045cea3fa12c934bdc7ad67b97f3aadf3477b7a",
       "role": "memory authority and recall",
       "work_package_refs": [
         "WP-W07"
