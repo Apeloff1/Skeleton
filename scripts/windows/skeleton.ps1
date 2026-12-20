@@ -96,7 +96,8 @@ try {
             $proc = Get-SkeletonApiProcess -Layout $layout
             if ($proc) { Write-SkeletonStep "Running (pid $($proc.Id)) on http://127.0.0.1:$(Get-Port)" -Kind ok }
             elseif (Test-Path -LiteralPath $layout.PidFile) {
-                Write-SkeletonStep 'API identity could not be verified. The prior process receipt was retained. Check the API logs before restarting.' -Kind fail
+                $reason = Get-SkeletonApiIdentityFailure -Layout $layout
+                Write-SkeletonStep "API identity could not be verified. $reason The prior receipt was retained. Check the API logs before restarting." -Kind fail
                 exit 4
             }
             else { Write-SkeletonStep 'Not running. Start it with: skeleton.ps1 start' -Kind info; exit 3 }

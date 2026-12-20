@@ -288,6 +288,36 @@ Describe 'Venv redirector custody' {
         $receipt.python_path = @('installed-venv-python')
         Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt | Should -BeNullOrEmpty
     }
+    It 'explains an unavailable runtime without exposing the receipt or granting stop authority: <state>' -TestCases @(
+        @{ state = 'exited'; reason = 'runtime has exited' }
+        @{ state = 'reused'; reason = 'different process' }
+        @{ state = 'live'; reason = 'process is live' }
+    ) {
+        param($state, $reason)
+        if ($state -eq 'exited') { $runtime.HasExited = $true }
+        if ($state -eq 'reused') { $runtime.StartTime = $runtime.StartTime.AddTicks(1) }
+        $receipt.runtime.python_path = 'PRIVATE_VALUE'
+        InModuleScope SkeletonFirstInstall -Parameters @{ runtime = $runtime; receipt = $receipt; reason = $reason } {
+            param($runtime, $receipt, $reason)
+            $script:runtimeFixture = $runtime; $script:v2Receipt = $receipt
+            Mock Read-SkeletonApiProcessReceipt { $script:v2Receipt }
+            Mock Get-Process { $script:runtimeFixture }
+            $message = Get-SkeletonApiIdentityFailure -Layout ([pscustomobject]@{})
+            $message | Should -Match $reason
+            $message | Should -Not -Match 'PRIVATE_VALUE'
+            $runtime.Kills | Should -Be 0
+            $runtime.Disposed | Should -BeTrue
+        }
+    }
+    It 'recognizes a missing process after the launching shell has exited' {
+        $layout = Get-SkeletonLayout -DataRoot (Join-Path $TestDrive 'missing-process')
+        Initialize-SkeletonLayout -Layout $layout
+        $receipt.runtime.pid = [int]::MaxValue
+        $receipt.pid = $receipt.runtime.pid
+        Write-SkeletonApiProcessReceipt -Layout $layout -Receipt $receipt
+        Get-SkeletonApiIdentityFailure -Layout $layout | Should -Match 'runtime could not be found'
+        Test-Path -LiteralPath $layout.PidFile | Should -BeTrue
+    }
     It 'rejects changed runtime identity and extra receipt fields' {
         $receipt | Add-Member -NotePropertyName unexpected -NotePropertyValue $true
         Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt | Should -BeNullOrEmpty
@@ -451,7 +481,30 @@ Describe 'Physical Windows venv API roundtrip' {
             $first.WaitForExit(1000) | Should -BeTrue
             Test-SkeletonApiPortClosed -Port $port | Should -BeTrue
             Test-Path -LiteralPath $layout.PidFile | Should -BeFalse
-            $second = Start-SkeletonApi -RepoRoot $repo -Layout $layout
+            # Model a host which captures stdout and stderr and waits for EOF
+            # before moving to the next step. A background API inheriting these
+            # handles keeps its launcher's pipes open until the host kills it.
+            $shell = [Diagnostics.Process]::new()
+            try {
+                $shell.StartInfo.FileName = if ($PSVersionTable.PSEdition -eq 'Core') {
+                    Join-Path $PSHOME 'pwsh.exe'
+                } else { Join-Path $PSHOME 'powershell.exe' }
+                $launcher = Join-Path $repo 'scripts\windows\skeleton.ps1'
+                $shell.StartInfo.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $launcher + '" start -DataRoot "' + $root + '"'
+                $shell.StartInfo.UseShellExecute = $false
+                $shell.StartInfo.RedirectStandardOutput = $true
+                $shell.StartInfo.RedirectStandardError = $true
+                $shell.Start() | Should -BeTrue
+                $stdout = $shell.StandardOutput.ReadToEndAsync()
+                $stderr = $shell.StandardError.ReadToEndAsync()
+                $shell.WaitForExit(150000) | Should -BeTrue
+                $shell.ExitCode | Should -Be 0
+                $stdout.Wait(3000) | Should -BeTrue -Because 'the API must not retain shell stdout'
+                $stderr.Wait(3000) | Should -BeTrue -Because 'the API must not retain shell stderr'
+            }
+            finally { $shell.Dispose() }
+            $second = Get-SkeletonApiProcess -Layout $layout
+            $second | Should -Not -BeNullOrEmpty
             Wait-SkeletonApi -Port $port -TimeoutSeconds 30 | Should -BeTrue
             $second.StartTime.ToUniversalTime().ToString('o') | Should -Not -Be $receipt.runtime.started_utc
             Stop-SkeletonApi -Layout $layout | Should -BeTrue

@@ -785,6 +785,81 @@ function Get-SkeletonApiProcess {
     finally { if (-not $verified -and $proc -is [System.Diagnostics.Process]) { $proc.Dispose() } }
 }
 
+function Get-SkeletonApiIdentityFailure {
+    <# Diagnostic only. Do not grant custody, reveal paths or log a receipt or command line. #>
+    [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
+    $receipt = Read-SkeletonApiProcessReceipt -Layout $Layout
+    if (-not $receipt -or -not $receipt.PSObject.Properties['schema']) { return 'The API receipt is unreadable or invalid.' }
+    if ($receipt.schema -ceq 'skeleton.windows-native-api-launch-pending.v1') { return 'The Python launcher never completed API child verification.' }
+    $runtime = $null
+    try {
+        $identity = if ($receipt.schema -ceq 'skeleton.windows-native-api-process.v2') { $receipt.runtime } else { $receipt }
+        if (-not ($identity.pid -is [int] -or $identity.pid -is [long]) -or
+            $identity.pid -le 0 -or $identity.pid -gt [int]::MaxValue) { return 'The recorded API PID is invalid.' }
+        $runtime = Get-Process -Id $identity.pid -ErrorAction Stop
+        if ($runtime.HasExited) { return 'The recorded API runtime has exited.' }
+        if ($runtime.StartTime.ToUniversalTime().ToString('o') -cne $identity.started_utc) {
+            return 'The recorded PID now belongs to a different process.'
+        }
+        return 'The recorded process is live but its installed Python, command or parent could not be verified.'
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoProcessFoundForGivenId,*') {
+            return 'The recorded API runtime could not be found. Check whether the launching shell or job terminated it.'
+        }
+        return 'The recorded API process could not be inspected.'
+    }
+    finally { if ($runtime) { $runtime.Dispose() } }
+}
+
+function Start-SkeletonWindowsApiProcess {
+    [CmdletBinding()] param([Parameter(Mandatory)][hashtable]$StartArgs,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$ChildEnvironment)
+    # Start-Process uses CreateProcess with bInheritHandles=true, even when both
+    # output streams are redirected to files. Inheriting the caller's pipe
+    # handles keeps readers waiting for EOF after PowerShell exits. Hosts such
+    # as Actions then terminate the entire step process tree, including the API.
+    if (-not ('Skeleton.Native.PipeHandles' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace Skeleton.Native {
+    public static class PipeHandles {
+        [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int stream);
+        [DllImport("kernel32.dll")] public static extern uint GetFileType(IntPtr handle);
+        [DllImport("kernel32.dll")] public static extern bool GetHandleInformation(IntPtr handle, out uint flags);
+        [DllImport("kernel32.dll")] public static extern bool SetHandleInformation(IntPtr handle, uint mask, uint value);
+    }
+}
+'@ -ErrorAction Stop
+    }
+    $changed = New-Object 'System.Collections.Generic.List[IntPtr]'
+    try {
+        foreach ($stream in @(-10, -11, -12)) {  # STD_INPUT, STD_OUTPUT, STD_ERROR
+            $handle = [Skeleton.Native.PipeHandles]::GetStdHandle($stream)
+            if ([Skeleton.Native.PipeHandles]::GetFileType($handle) -ne 3) { continue }  # FILE_TYPE_PIPE
+            [uint32]$flags = 0
+            if (-not [Skeleton.Native.PipeHandles]::GetHandleInformation($handle, [ref]$flags)) {
+                throw 'Cannot inspect the launching shell pipe handles. No API process was started.'
+            }
+            if ($flags -band 1) {  # HANDLE_FLAG_INHERIT
+                if (-not [Skeleton.Native.PipeHandles]::SetHandleInformation($handle, 1, 0)) {
+                    throw 'Cannot isolate the launching shell pipes. No API process was started.'
+                }
+                $changed.Add($handle)
+            }
+        }
+        return Invoke-SkeletonWithEnvironment -Environment $ChildEnvironment -Script { Start-Process @StartArgs -ErrorAction Stop }
+    }
+    finally {
+        foreach ($handle in $changed) {
+            if (-not [Skeleton.Native.PipeHandles]::SetHandleInformation($handle, 1, 1)) {
+                Write-Warning 'Could not restore pipe inheritance for this shell. Reopen the shell before running more commands.'
+            }
+        }
+    }
+}
+
 function Start-SkeletonApi {
     <# Start the loopback API in the background, logging to logs\api-*.log. Returns the process. #>
     [CmdletBinding()] param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)]$Layout)
@@ -839,8 +914,11 @@ function Start-SkeletonApi {
         RedirectStandardError  = $err
         PassThru               = $true
     }
-    if ($windowsHost) { $startArgs['WindowStyle'] = 'Hidden' }
-    $proc = Invoke-SkeletonWithEnvironment -Environment $envMap -Script { Start-Process @startArgs }
+    if ($windowsHost) {
+        $startArgs['WindowStyle'] = 'Hidden'
+        $proc = Start-SkeletonWindowsApiProcess -StartArgs $startArgs -ChildEnvironment $envMap
+    }
+    else { $proc = Invoke-SkeletonWithEnvironment -Environment $envMap -Script { Start-Process @startArgs } }
     $null = $proc.Handle
     $identity = Get-SkeletonNativeProcessIdentity -ProcessId $proc.Id -PythonPath $py
     if (-not $identity -or $proc.HasExited -or $proc.StartTime.ToUniversalTime().ToString('o') -cne $identity.started_utc) {
