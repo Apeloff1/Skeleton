@@ -16,8 +16,8 @@ import math
 import re
 from typing import Any, Mapping
 
-from skeleton.audio.original_synthesis import SoundPatch, synthesize
-from skeleton.forge.game_design_spec import gameplay_for_spec
+from skeleton.audio.original_synthesis import SoundPatch, forge_voice, synthesize, tune_forge_cue
+from skeleton.forge.game_design_spec import gameplay_for_spec, spec_digest
 
 RUNTIME_PATH = "scripts/runtime/playable_game.gd"
 SCENE_PATH = "scenes/gameplay.tscn"
@@ -106,6 +106,9 @@ var paused: bool = false
 var reduced_effects: bool = false
 var guide: Dictionary = {}
 var score: int = 0
+var expedition: Dictionary = {}
+var expedition_choice: String = ""
+var finish_bonus: int = 0
 var salvage: int = 0
 var defeated: int = 0
 var wave: int = 1
@@ -242,6 +245,7 @@ func _ready() -> void:
     _bind_inputs()
     _prepare_sounds()
     _prepare_emitters()
+    _read_expedition()
     # This scene owns simulation time. The scaffold's collapse timer belongs
     # to the extraction map, and the tactical clock must also freeze on pause.
     GameState.set_process(false)
@@ -323,6 +327,7 @@ func _bind_inputs() -> void:
         "forge_weapon_3": [KEY_3], "forge_vent": [KEY_Q],
         "forge_dash": [KEY_SHIFT], "forge_pause": [KEY_ESCAPE, KEY_P, KEY_H],
         "forge_effects": [KEY_M], "forge_sound": [KEY_N],
+        "forge_convoy": [KEY_C], "forge_courier": [KEY_V],
         "forge_restart": [KEY_R], "forge_interact": [KEY_E, KEY_ENTER],
         "forge_save_records": [KEY_F6], "forge_load_records": [KEY_F9]
     }
@@ -358,6 +363,8 @@ func _reset(count_restart: bool = true) -> void:
     phase = "playing"
     paused = false
     score = 0
+    expedition_choice = ""
+    finish_bonus = 0
     salvage = 0
     defeated = 0
     wave = 1
@@ -400,6 +407,43 @@ func _reset(count_restart: bool = true) -> void:
         _begin_encounter()
     queue_redraw()
 
+func _read_expedition() -> void:
+    # Old projects have no expedition. Never accept unbounded score or HP
+    # from a modified content bundle, or turn display data into script.
+    var offer: Variant = content.get("expedition")
+    if not offer is Dictionary or offer.get("schema") != "skeleton.forge.expedition.v1":
+        return
+    var convoy: Variant = offer.get("convoy")
+    var courier: Variant = offer.get("courier")
+    if not convoy is Dictionary or not courier is Dictionary:
+        return
+    var limits: Array = [[convoy.get("healing"), 10, 45], [courier.get("cost"), 1, 30], [courier.get("win_bonus"), 1, 700]]
+    for entry: Array in limits:
+        var amount: Variant = entry[0]
+        if not (amount is int or amount is float) or not is_finite(float(amount)):
+            return
+        if amount < entry[1] or amount > entry[2] or float(amount) != floorf(float(amount)):
+            return
+    for key: String in ["guide", "cargo", "event"]:
+        if not offer.get(key) is String or offer[key].length() > 35:
+            return
+    expedition = offer
+
+func _choose_expedition() -> void:
+    if not expedition_choice.is_empty() or expedition.is_empty():
+        return
+    if Input.is_action_just_pressed("forge_convoy") and hp < 100.0:
+        hp = minf(100.0, hp + float(expedition.convoy.healing))
+        expedition_choice = "Convoy delivered supplies"
+    elif Input.is_action_just_pressed("forge_courier") and hp > float(expedition.courier.cost):
+        hp -= float(expedition.courier.cost)
+        finish_bonus = int(expedition.courier.win_bonus)
+        expedition_choice = "Courier hired   ·   +%d points on victory" % finish_bonus
+    else:
+        return
+    _cue("reward")
+    _say(expedition_choice, 3.5)
+
 func _say(text: String, seconds: float = 2.0) -> void:
     notice = text
     notice_time = seconds
@@ -424,6 +468,8 @@ func _physics_process(delta: float) -> void:
         _reset()
     if Input.is_action_just_pressed("forge_pause") and phase == "playing":
         paused = not paused
+    if phase == "playing" and paused:
+        _choose_expedition()
     if phase != "playing" or paused:
         queue_redraw()
         return
@@ -906,7 +952,7 @@ func _finish(success: bool) -> void:
     _cue(phase)
     velocity = Vector2.ZERO
     if success:
-        score += int(hp) * 10
+        score += int(hp) * 10 + finish_bonus
         _burst(player, _ink(3), 24)
     _record_result(success)
     print("FORGE_GAMEPLAY_RESULT genre=%s outcome=%s input_frames=%d time=%.3f score=%d" % [genre, phase, input_frames, elapsed, score])
@@ -1311,7 +1357,7 @@ func _panel(fill: Color, border: Color, radius: int) -> StyleBoxFlat:
 func _draw_overlay() -> void:
     draw_rect(Rect2(Vector2.ZERO, WORLD), Color(0.02, 0.04, 0.07, 0.78))
     if paused:
-        draw_style_box(_panel(_ink(1), _ink(3, 0.5), 18), Rect2(160, 112, 800, 496))
+        draw_style_box(_panel(_ink(1), _ink(3, 0.5), 18), Rect2(160, 112, 800, 555))
         _text(Vector2(204, 165), "PAUSED    /    FIELD GUIDE", 15, _ink(4))
         _text(Vector2(204, 209), str(guide.get("name", "Your mission")), 30, Color("#f1f2ed"))
         _text(Vector2(204, 253), str(guide.get("goal", objective)), 18, _ink(3), 715.0)
@@ -1323,7 +1369,20 @@ func _draw_overlay() -> void:
         _text(Vector2(204, 428), "F6   ·   Save records       F9   ·   Load records       Position stays unchanged", 16, _ink(3))
         _text(Vector2(204, 465), "Wins   %d      Best score   %d      Records   %s" % [int(profile["wins"]), int(profile["best_score"]), save_status], 16, _ink(3))
         draw_line(Vector2(204, 498), Vector2(916, 498), _ink(2), 1.0)
-        _text(Vector2(204, 555), "Esc / H / P   ·   Resume          R   ·   Restart", 20, Color("#f1f2ed"))
+        if not expedition.is_empty():
+            var dispatch: String = "%s   /   %s   ·   %s   ·   Vitality %d" % [expedition.event, expedition.guide, expedition.cargo, int(hp)]
+            _text(Vector2(204, 527), dispatch, 16, _ink(4), 712.0)
+            if expedition_choice.is_empty():
+                var cost: int = int(expedition.courier.cost)
+                var heal: int = int(expedition.convoy.healing)
+                var aid: String = "C   ·   Convoy     +%d vitality" % heal if hp < 100.0 else "C   ·   Convoy     Already healthy"
+                var offer: String = "V   ·   Courier     −%d vitality, +%d on win" % [cost, int(expedition.courier.win_bonus)]
+                _text(Vector2(204, 561), aid, 16, _ink(3))
+                _text(Vector2(535, 561), offer if hp > cost else "V   ·   Courier     Need more vitality", 16, _ink(3))
+                _text(Vector2(204, 588), "Optional   ·   Choose once per run", 14, _ink(4))
+            else:
+                _text(Vector2(204, 561), expedition_choice, 16, _ink(3))
+        _text(Vector2(204, 635), "Esc / H / P   ·   Resume          R   ·   Restart", 20, Color("#f1f2ed"))
         return
     draw_style_box(_panel(_ink(1), _ink(3, 0.5), 18), Rect2(290, 227, 540, 276))
     _diamond(Vector2(770, 284), 21, _ink(3 if phase == "won" else 5))
@@ -1596,6 +1655,21 @@ func _run() -> void:
     if str(game.phase) != "playing" or int(game.restart_count) != initial_restarts + 1 or int(game.defeated) != 0 or int(game.collected) != 0 or int(game.activations) != 0:
         _fail("restart did not restore a fresh live run")
         return
+    # Exercise the optional choice on the restarted run, leaving the earned
+    # score and the original win untouched. No second reward may be claimed.
+    if not game.expedition.is_empty():
+        await _records_action("forge_pause")
+        await _records_action("forge_convoy")
+        if not game.expedition_choice.is_empty():
+            _fail("full-health convoy consumed the offer")
+            return
+        await _records_action("forge_courier")
+        await _records_action("forge_convoy")
+        await _records_action("forge_courier")
+        if int(game.finish_bonus) != int(game.expedition.courier.win_bonus) or int(game.hp) != 100 - int(game.expedition.courier.cost) or int(game.score) != 0:
+            _fail("courier offer cost, bonus or one-use limit failed")
+            return
+        receipt["expedition_verified"] = true
     receipt["pause_verified"] = true
     receipt["restart_verified"] = true
     receipt["save_verified"] = true
@@ -1878,8 +1952,9 @@ def _project_title(value: object) -> str:
     return " ".join(text.split())[:48].strip() or "Forge Original"
 
 
-def _sound_bank(theme: str) -> str:
+def _sound_bank(theme: str, spec: Mapping[str, Any]) -> str:
     """Render original effects as portable PCM inside the same sealed text bundle."""
+    voice = forge_voice(spec.get("era"), spec_digest(spec))
     tonic = {"moss": 220, "neon": 294, "ember": 196, "frost": 262}[theme]
     presets = (
         # name, shape, frequency in Hz, length, peak amplitude (per mille)
@@ -1898,10 +1973,11 @@ def _sound_bank(theme: str) -> str:
             "frequency_millihz": hz * 1000, "sample_rate": 8000, "duration_ms": duration,
             "gain_permille": gain, "attack_ms": 4, "release_ms": duration - 8, "seed": 1009 + index,
         })
+        patch, tuning = tune_forge_cue(voice, patch, index + 1)
         rendered = synthesize(patch)
         with wave.open(BytesIO(rendered.wav_bytes), "rb") as wav:
             pcm = wav.readframes(wav.getnframes())
-        cues[name] = {"patch": patch.manifest(), "receipt": rendered.receipt(),
+        cues[name] = {"tuning": tuning, "patch": patch.manifest(), "receipt": rendered.receipt(),
                       "pcm": base64.b64encode(pcm).decode("ascii")}
     data = json.dumps({"schema": 1, "theme": theme, "cues": cues}, sort_keys=True, separators=(",", ":")) + "\n"
     if len(data.encode("utf-8")) > 32768:
@@ -1937,6 +2013,7 @@ def runtime_manifest(spec: Mapping[str, Any]) -> dict[str, Any]:
             "pause": "Esc, P or H to open the field guide and pause", "restart": "R",
             "sound": "N cycles normal, quiet and muted effects for this session",
             "effects": "M toggles reduced flashes and particles for this session",
+            "expedition": "While paused, C calls a convoy to heal or V spends vitality for a victory bonus.",
             "save_records": "F6 saves progression records; it does not checkpoint the live level",
             "load_records": "F9 restores matching progression records; the live run is unchanged",
         },
@@ -1994,7 +2071,7 @@ def attach_playable(files: Mapping[str, str], spec: Mapping[str, Any]) -> dict[s
         '[node name="ForgePlayableGame" type="Node2D"]\n'
         'script = ExtResource("1")\n'
     )
-    out["data/forge_sounds.json"] = _sound_bank(manifest["gameplay"]["theme"])
+    out["data/forge_sounds.json"] = _sound_bank(manifest["gameplay"]["theme"], spec)
     out["data/interactive_runtime.json"] = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     guide = manifest["guide"]
     out["PLAY.md"] = (
@@ -2004,8 +2081,10 @@ def attach_playable(files: Mapping[str, str], spec: Mapping[str, Any]) -> dict[s
         + (f"Finish at the {guide['landmark']}. {guide['ending']}\n\n" if "landmark" in guide else "")
         + f"- {guide['input']}\n"
         "- Esc, P or H opens the field guide and pauses the game. Press again to resume. R restarts.\n"
-        "- N cycles normal, quiet and muted sound. The six original effects in data/forge_sounds.json include their CC0-1.0 patches and render receipts.\n"
+        "- N cycles normal, quiet and muted sound. The six original effects in data/forge_sounds.json include their era tuning, CC0-1.0 patches and render receipts.\n"
         "- M toggles reduced flashes and particles for the session. Switching away pauses the game.\n"
+        "- Optional expedition: open H and choose once per run. C restores lost vitality. V pays vitality now for extra points only on victory. R resets both offers.\n"
+        "- Mention a route, resource, guide or event in your next brief to shape the offers. Try airship travel, mana, an academy librarian or a climate monsoon. The selected profiles are in data/content_bundle.json.\n"
         "- F6 saves progression records; F9 loads them. Wins, losses and best results are separate for each complete accepted design. Records do not restore your live position, enemies or current level. Completed results also save automatically.\n\n"
         "The CoreLoop startup line proves content-table consistency. It does not prove a human played the game.\n"
         "The Forge builder executes the maintained input replay in an isolated temporary player-data directory. Linux uses a private temporary XDG_DATA_HOME. Windows uses a fresh SKELETON_FORGE_NATIVE_USERDATA_ROOT with APPDATA set to its Roaming child and LOCALAPPDATA to its Local child; the replay checks the actual user:// path. Use the full Godot engine executable for bounded proof, not a console wrapper. Unsupported or missing data isolation cannot qualify the replay.\n"

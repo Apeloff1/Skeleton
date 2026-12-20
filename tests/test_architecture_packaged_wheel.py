@@ -53,6 +53,10 @@ class PackagedWheelTests(unittest.TestCase):
             wheel = root / "skeleton.whl"
             paths = [
                 "skeleton/audio/eras/caps/INDEX.csv",
+                "skeleton/forge/questflows_v1/scenarios/example.json",
+                "skeleton/forge/questflows_v1/contracts/example.schema.json",
+                "skeleton/forge/game_mechanics_v2/scenarios/example.json",
+                "skeleton/forge/game_mechanics_v2/contracts/example.schema.json",
                 "skeleton/ai/game_builder/catalogs/studio_ecosystem/v1/index.json",
                 "skeleton/ai/game_builder/catalogs/studio_ecosystem/v1/example/quest.json",
                 "skeleton/ai/game_builder/catalogs/dragon_sources_20261010/manifest.json",

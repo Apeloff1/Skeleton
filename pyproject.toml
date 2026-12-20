@@ -30,6 +30,10 @@ include = ["skeleton*"]
 ]
 "skeleton.native" = ["asm/*.S", "asm/*.md", "asm/*.h"]
 "skeleton.app" = ["manifest.json", "local_studio_assets/*"]
+"skeleton.forge" = [
+  "*_v1/scenarios/*.json", "*_v1/contracts/*.schema.json",
+  "game_mechanics_v2/scenarios/*.json", "game_mechanics_v2/contracts/*.schema.json",
+]
 "skeleton.game.gameplay" = ["fixtures/*.json"]
 # Offline policy readers and their bundled regression cases. No operator state or weights.
 "skeleton.ai.runtime.operational_ai.offline_cognition" = ["families/*/profile.json", "families/*/cases/*.json"]

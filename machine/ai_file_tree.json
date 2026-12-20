@@ -1523,7 +1523,7 @@
       "source": "skeleton/forge",
       "destination": "skeleton/ai/forge",
       "kind": "tree",
-      "source_git_object_sha": "9b6939a55b39076d6d9940d67c2e17245c436d03",
+      "source_git_object_sha": "c240183a7a88ee447586b680ede1d711b8386cf8",
       "role": "bounded candidate generation and champion/challenger forge plane",
       "work_package_refs": [
         "WP-W27"
@@ -2536,7 +2536,7 @@
       "source": "skeleton/research/social",
       "destination": "skeleton/ai/research/social",
       "kind": "tree",
-      "source_git_object_sha": "8648d7d27f18e87620b1603d1adc4335a887d690",
+      "source_git_object_sha": "32238b2789c427f4619d0a3ebf23bd55b1260215",
       "role": "Canonical archive/source ingestion, coverage, graph and SOTA discovery code under research evidence ownership, mirrored exactly into AI research without serving authority.",
       "work_package_refs": [
         "WP-W26"
@@ -6047,7 +6047,7 @@
       "source": "skeleton/audio",
       "destination": "skeleton/ai/runtime/extensions/audio",
       "kind": "tree",
-      "source_git_object_sha": "0a0cf7ae82b1078d7fc81c6bf903f733bf66bfdf",
+      "source_git_object_sha": "c5fe5aa5f83f76a633c3dd994068de4f74368fa7",
       "role": "Bounded audio asset, segmentation, timestamp, confidence, and model-provenance contracts.",
       "work_package_refs": [
         "WP-W28",

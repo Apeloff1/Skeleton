@@ -73,6 +73,10 @@ def _verify_catalog_payload(root: Path, wheel: Path) -> int:
     policies = "skeleton/ai/runtime/operational_ai"
     patterns = (
         "skeleton/*/*/caps/INDEX.csv",
+        "skeleton/forge/*_v1/scenarios/*.json",
+        "skeleton/forge/*_v1/contracts/*.schema.json",
+        "skeleton/forge/game_mechanics_v2/scenarios/*.json",
+        "skeleton/forge/game_mechanics_v2/contracts/*.schema.json",
         f"{catalogs}/studio_ecosystem/v1/index.json",
         f"{catalogs}/studio_ecosystem/v1/*/*.json",
         f"{catalogs}/dragon_sources_20261010/manifest.json",
