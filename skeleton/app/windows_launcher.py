@@ -923,6 +923,20 @@ def _headless(args: argparse.Namespace, root: Path) -> int:
         # Docker-free verification of the real installed, frozen payload.
         # Check the same architecture manifest paths that runtime setup uses.
         checks = preflight(root, runtime=False, manifest=load_manifest())
+        # Exercise the frozen import table and bundled data without launching
+        # Compose, opening user state or invoking tools from the source tree.
+        try:
+            from skeleton.app.capability_index import load_capability
+            from skeleton.forge.expedition_profiles import expedition
+            load_capability("skeleton.audio.eras.caps", 5120)
+            load_capability("skeleton.cue.gb46.caps", 2560)
+            plan = expedition({"spec_id": "installed-check", "genre": "platformer"}, {"difficulty": "normal"})
+            if len(plan["profiles"]) != 10:
+                raise ValueError("Incomplete policy families")
+        except Exception as exc:
+            if not args.quiet:
+                print("Game library verification failed " + type(exc).__name__)
+            return 1
         if not args.quiet:
             for check in checks:
                 state = "PASS" if check.ok else ("WARN" if not check.required else "FAIL")
