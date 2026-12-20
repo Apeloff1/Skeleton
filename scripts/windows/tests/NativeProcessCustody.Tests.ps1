@@ -184,7 +184,40 @@ Describe 'Venv redirector custody' {
         $observed.schema | Should -BeExactly 'skeleton.windows-native-api-process.v2'
         $observed.runtime.pid | Should -Be 88
         $observed.launcher.command_sha256 | Should -BeExactly $launchIdentity.command_sha256
+        $observed.launcher.started_utc | Should -BeOfType ([string])
+        $observed.runtime.started_utc | Should -BeOfType ([string])
+        Test-SkeletonNativeIdentityEqual -Expected $launchIdentity -Observed $observed.launcher | Should -BeTrue
+        Test-SkeletonNativeIdentityEqual -Expected $runtimeIdentity -Observed $observed.runtime | Should -BeTrue
         @(Get-ChildItem -LiteralPath $layout.Run -Filter '*.tmp-*').Count | Should -Be 0
+    }
+    It 'retains exact UTC generation strings on current and legacy JSON readers' -TestCases @(
+        @{ nested = $true }, @{ nested = $false }
+    ) {
+        param($nested)
+        $layout = Get-SkeletonLayout -DataRoot (Join-Path $TestDrive "dates-$nested")
+        Initialize-SkeletonLayout -Layout $layout
+        $launchIdentity.started_utc = '2026-12-02T16:00:00.0000000Z'
+        $runtimeIdentity.started_utc = '2026-12-02T16:00:00.0123400Z'
+        $runtimeIdentity.python_path = 'C:\' + [char]0xf8 + '\python.exe'
+        $runtimeIdentity.executable_path = $runtimeIdentity.python_path
+        $source = if ($nested) { $receipt } else { $runtimeIdentity }
+        Write-SkeletonApiProcessReceipt -Layout $layout -Receipt $source
+        $json = Get-Content -LiteralPath $layout.PidFile -Raw -Encoding UTF8
+        $current = Read-SkeletonApiProcessReceipt -Layout $layout
+        $legacy = ConvertFrom-SkeletonLegacyProcessReceipt -Json $json
+        foreach ($parsed in @($current, $legacy)) {
+            if ($nested) {
+                Test-SkeletonNativeIdentityEqual -Expected $launchIdentity -Observed $parsed.launcher | Should -BeTrue
+                $actual = $parsed.runtime
+            } else { $actual = $parsed }
+            $actual.started_utc | Should -BeOfType ([string])
+            $actual.started_utc | Should -BeExactly '2026-12-02T16:00:00.0123400Z'
+            Test-SkeletonNativeIdentityEqual -Expected $runtimeIdentity -Observed $actual | Should -BeTrue
+            $actual.started_utc = '2026-12-02T16:00:00.0123401Z'
+            Test-SkeletonNativeIdentityEqual -Expected $runtimeIdentity -Observed $actual | Should -BeFalse
+        }
+        ('[' + $json + ']') | Set-Content -LiteralPath $layout.PidFile -Encoding UTF8
+        Read-SkeletonApiProcessReceipt -Layout $layout | Should -BeNullOrEmpty
     }
     It 'rejects an ambiguous redirector child tree' {
         InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; launchIdentity = $launchIdentity } {
@@ -229,8 +262,11 @@ Describe 'Venv redirector custody' {
         @{ present = $true }, @{ present = $false }
     ) {
         param($present)
-        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; receipt = $receipt; present = $present } {
-            param($launcher, $runtime, $receipt, $present)
+        $layout = Get-SkeletonLayout -DataRoot (Join-Path $TestDrive "revalidate-$present")
+        Initialize-SkeletonLayout -Layout $layout
+        Write-SkeletonApiProcessReceipt -Layout $layout -Receipt $receipt
+        InModuleScope SkeletonFirstInstall -Parameters @{ launcher = $launcher; runtime = $runtime; receipt = $receipt; present = $present; layout = $layout } {
+            param($launcher, $runtime, $receipt, $present, $layout)
             $script:launcherFixture = $launcher; $script:runtimeFixture = $runtime; $script:v2Receipt = $receipt; $script:launcherPresent = $present
             Mock Get-SkeletonConfig { [pscustomobject]@{ repo_root = 'installed-repo' } }
             Mock Get-SkeletonVenvPython { 'installed-venv-python' }
@@ -238,7 +274,7 @@ Describe 'Venv redirector custody' {
             Mock Get-Process { if ($Id -eq 88) { $script:runtimeFixture } elseif ($script:launcherPresent) { $script:launcherFixture } }
             Mock Get-SkeletonNativeProcessIdentity { if ($ProcessId -eq 88) { $script:v2Receipt.runtime } else { $script:v2Receipt.launcher } }
             Mock Get-CimInstance { [pscustomobject]@{ ParentProcessId = 77 } }
-            $verified = Get-SkeletonV2ApiProcess -Layout ([pscustomobject]@{}) -Receipt $receipt
+            $verified = Get-SkeletonApiProcess -Layout $layout
             $verified.Id | Should -Be 88
             if ($present) { $verified.SkeletonLauncherProcess.Id | Should -Be 77 }
             else { $verified.SkeletonLauncherProcess | Should -BeNullOrEmpty }

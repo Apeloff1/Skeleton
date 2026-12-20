@@ -357,7 +357,7 @@ function Write-SkeletonSecretStore {
 function Get-SkeletonConfig {
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
     if (-not (Test-Path -LiteralPath $Layout.ConfigFile)) { return $null }
-    return Get-Content -LiteralPath $Layout.ConfigFile -Raw | ConvertFrom-Json
+    return Get-Content -LiteralPath $Layout.ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
 function Set-SkeletonConfig {
@@ -536,7 +536,7 @@ function Get-SkeletonBasePythonPath {
     $info = Get-Item -LiteralPath $configPath -ErrorAction Stop
     if ($info.PSIsContainer -or $info.Length -gt 16384 -or
         ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'The installed pyvenv.cfg is not a bounded regular file.' }
-    $entries = @(Get-Content -LiteralPath $configPath | Where-Object { $_ -match '^executable\s*=' })
+    $entries = @(Get-Content -LiteralPath $configPath -Encoding UTF8 | Where-Object { $_ -match '^executable\s*=' })
     if ($entries.Count -ne 1) { throw 'The installed pyvenv.cfg must name exactly one base executable.' }
     $base = ($entries[0] -replace '^executable\s*=\s*', '').Trim()
     if (-not [IO.Path]::IsPathRooted($base) -or -not (Test-Path -LiteralPath $base -PathType Leaf)) {
@@ -712,12 +712,38 @@ function Write-SkeletonApiProcessReceipt {
     finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
 }
 
+function ConvertFrom-SkeletonLegacyProcessReceipt {
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$Json)
+    # Older PowerShell releases cannot disable JSON date conversion. Keep the
+    # original seven fractional digits, including trailing zeroes, without ever
+    # accepting a converted or localized DateTime as a process identity.
+    $marker = [Guid]::NewGuid().ToString('N') + ':'
+    $protected = [regex]::Replace($Json, '("started_utc"\s*:\s*")(?=[0-9]{4}-)', ('${1}' + $marker))
+    $receipt = ConvertFrom-Json -InputObject $protected -ErrorAction Stop
+    if ($null -eq $receipt) { return $null }
+    foreach ($field in @('started_utc', 'launcher', 'runtime')) {
+        if (-not $receipt.PSObject.Properties[$field]) { continue }
+        $identity = if ($field -ceq 'started_utc') { $receipt } else { $receipt.$field }
+        if ($null -eq $identity -or $identity.started_utc -isnot [string] -or
+            -not $identity.started_utc.StartsWith($marker, [StringComparison]::Ordinal)) { return $null }
+        $identity.started_utc = $identity.started_utc.Substring($marker.Length)
+    }
+    return $receipt
+}
+
 function Read-SkeletonApiProcessReceipt {
     [CmdletBinding()] param([Parameter(Mandatory)]$Layout)
     try {
         if (-not (Test-Path -LiteralPath $Layout.PidFile -PathType Leaf) -or
             (Get-Item -LiteralPath $Layout.PidFile).Length -gt 16384) { return $null }
-        return Get-Content -LiteralPath $Layout.PidFile -Raw | ConvertFrom-Json
+        $raw = Get-Content -LiteralPath $Layout.PidFile -Raw -Encoding UTF8
+        # Reject top-level arrays even on shells that unwrap single-element
+        # collections before the closed process receipt checks can see them.
+        if ($raw -cnotmatch '\A\s*\{') { return $null }
+        if ((Get-Command ConvertFrom-Json -CommandType Cmdlet).Parameters.ContainsKey('DateKind')) {
+            return ConvertFrom-Json -InputObject $raw -DateKind String -ErrorAction Stop
+        }
+        return ConvertFrom-SkeletonLegacyProcessReceipt -Json $raw
     }
     catch { return $null }
 }

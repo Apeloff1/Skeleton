@@ -154,6 +154,11 @@ try {
         if (-not (Wait-SkeletonApi -Port $config.port -TimeoutSeconds 120)) {
             throw "The API did not start; see logs in $($layout.Logs)"
         }
+        $observed = Get-SkeletonApiProcess -Layout $layout
+        if (-not $observed -or $observed.Id -ne $proc.Id -or $observed.HasExited -or
+            $observed.StartTime.ToUniversalTime() -ne $proc.StartTime.ToUniversalTime()) {
+            throw 'The API answered but its saved identity could not be revalidated. Its receipt was retained for inspection.'
+        }
         Write-SkeletonStep "API running (pid $($proc.Id)); logs in $($layout.Logs)" -Kind ok
     }
     if ($Smoke) {
