@@ -508,3 +508,32 @@ def test_goal_art_only_uses_closed_landmarks(loop, landmark):
     guide = runtime_manifest(spec)["guide"]
     assert guide["landmark"] == landmark
     assert landmark in guide["goal"] and "res://" not in guide["goal"]
+
+
+@pytest.mark.parametrize("genre", LIVE_GENRES)
+def test_source_contracts_match_real_games_and_reject_modified_offers(built, genre):
+    from skeleton.app.source_contracts import inspect_contracts
+
+    files = dict(built[genre][0]["files"])
+    assert inspect_contracts(files) == {"checked": 44, "failed": [], "passed": True}
+    bundle = json.loads(files["data/content_bundle.json"])
+    expedition = bundle["expedition"]
+    expedition["convoy"]["healing"] = 45 if expedition["convoy"]["healing"] != 45 else 44
+    expedition["courier"]["via"] = ["start", "safehouse", "goal"]
+    expedition["profiles"]["route_planners_v1"] = "../unexpected"
+    files["data/content_bundle.json"] = json.dumps(bundle)
+    assert inspect_contracts(files)["failed"] == ["expedition_policies", "convoy", "courier"]
+
+
+@pytest.mark.parametrize("genre", LIVE_GENRES)
+def test_source_contract_requires_an_explicit_or_shipped_ending(built, genre):
+    from skeleton.app.source_contracts import inspect_contracts
+
+    files = dict(built[genre][0]["files"])
+    runtime = json.loads(files["data/interactive_runtime.json"])
+    if genre == "platformer":
+        del runtime["guide"]["ending"]
+        files["data/interactive_runtime.json"] = json.dumps(runtime)
+    else:
+        files[RUNTIME_PATH] = files[RUNTIME_PATH].replace('guide.get("ending", "You made it back.")', '""')
+    assert inspect_contracts(files)["failed"] == ["ending_guide"]

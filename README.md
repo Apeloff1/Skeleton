@@ -61,10 +61,48 @@ roguelike RPG) have targeted tests. CI coverage is being restored separately
 by #4109 and extended by #4114; a local build must not be called fully
 verified until the relevant tests and Godot smoke pass.
 
-Still data, not a finished commercial game: sprites, meshes, audio, full
-input-driven play, multiplayer, and a driving simulation. The compiler is
-deterministic; it does not call a model provider.
+## Play and inspect a Forge export
 
+In Studio, sign in, open the project notes and select **Mechanic lab**. Pick a
+rule, run a preview and use **Compare changes** to test another input. **Draft
+note** copies both results into an editable note. Save it to keep the comparison.
+The calculation previews the selected rule. The game still needs its own playtest.
+
+In Dragon, reviewed references can flag shared documents, repeated quotations
+and years mentioned only in a note. Check the cited passage before reusing a
+claim. These hints confer no permission to train or publish.
+
+Export **Godot source** from Forge. Extract the ZIP into its own folder,
+import `project.godot` in Godot 4 and press F5. Open the field guide with H.
+While paused, C uses supplies after damage and V trades vitality for a bonus
+on victory. Press N to toggle sound, M to reduce flashes and R to restart.
+Read `PLAY.md` in each project for the goal and genre controls.
+
+| Game | First move |
+| --- | --- |
+| Platformer | Move with A or D and jump with Space. Collect the crystals before reaching the landmark. |
+| Puzzle | Move onto a pad with the arrow keys and press Space to enter the sequence. |
+| Top-down shooter | Move with WASD, aim with the mouse and fire with a click. Q vents heat. |
+| Roguelike | Approach a sentinel, strike with Space and dash with Shift. Collect the relic before leaving. |
+
+These commands run in the Python checkout or installed Python package.
+Replace the ZIP names with your own exports.
+
+```sh
+python -m skeleton app inspect-build current.zip --contracts --against previous.zip
+python -m skeleton app inspect-build current.zip --check-layers --json
+python -m skeleton games --help
+python -m skeleton games world --show-map
+python -m skeleton app ai-diagnostics --suite all --json
+```
+
+The inspector reads the archive as data. It checks the source manifest, lists
+changed files and can replay the selected expedition rules against the installed
+profiles. A failed check names the affected property. Compare with the builder
+version used for that export. The optional layer tests check local validator
+behavior under invalid inputs and recovery. They do not run the game or
+approve a release. The diagnostics use bounded local examples and never
+activate inference or approve a reviewer.
 
 ## First install
 

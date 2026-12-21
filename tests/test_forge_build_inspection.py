@@ -109,3 +109,19 @@ def test_layer_diagnostics_hold_on_stratum_registry_drift(monkeypatch):
     monkeypatch.setitem(s30.LAYERS, "CS300-300", "wrong")
     result = check_layers("a" * 64, 256, 256)
     assert result["failed"] == ["CS300-300"] and not result["passed"]
+
+
+def test_convoy_can_use_the_direct_route_and_rejects_a_forged_stop():
+    from skeleton.app.source_contracts import Convoy, _replay_expedition
+    from skeleton.forge.game_design_spec import compile_brief
+
+    spec = compile_brief("A puzzle game. Fantasy: Moonwake Observatory. Relight a chart of drowned stars. "
+                         "Core loop: read the glyphs, step on each matching pad in order, then walk through the lit gate.")
+    offer = _replay_expedition(spec)
+    assert offer["convoy"]["via"] == ["start", "goal"]
+    exported = json.loads(json.dumps(offer))
+    evidence = {"planned_offer": offer, "content": {"expedition": exported}}
+    assert Convoy().confirm(evidence)["passed"]
+    exported["convoy"]["via"].insert(1, "safehouse")
+    assert not Convoy().confirm(evidence)["passed"]
+    assert _replay_expedition(dict(spec, brief=["bad"])) == {}

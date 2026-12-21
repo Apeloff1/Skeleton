@@ -96,6 +96,24 @@ _CHECKS = (
 )
 
 
+def _replay_expedition(design: dict) -> dict:
+    """Recompute the offer from shipped policies. Never trust route IDs in the ZIP."""
+    from skeleton.forge.expedition_profiles import expedition
+
+    # Only copy the inputs needed by the planner. In particular, a JSON structure
+    # in place of the brief must never be stringified into a selection key.
+    if (not isinstance(design.get("spec_id"), str) or len(design["spec_id"]) != 64
+            or any(not isinstance(design.get(k, ""), str) or len(design.get(k, "")) > 4000
+                   for k in ("brief", "fantasy", "genre"))
+            or not isinstance(design.get("gameplay"), dict)
+            or design["gameplay"].get("difficulty") not in ("easy", "normal", "hard")):
+        return {}
+    try:
+        return expedition(design, design["gameplay"])
+    except (KeyError, OSError, ValueError, TypeError, ImportError):
+        return {}
+
+
 def inspect_contracts(files: dict[str, str]) -> dict:
     evidence = {"files": files}
     for key, name in (("runtime", "interactive_runtime"), ("design", "design_spec"),
@@ -105,6 +123,7 @@ def inspect_contracts(files: dict[str, str]) -> dict:
         if not isinstance(data, dict):
             raise ValueError("Expected a project data object")
         evidence[key] = data
+    evidence["planned_offer"] = _replay_expedition(evidence["design"])
     checks = [t().confirm(evidence) for t in _CHECKS]
     failed = [item["check"] for item in checks if item["passed"] is not True]
     return {"checked": len(checks), "failed": failed, "passed": not failed}
