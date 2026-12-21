@@ -428,3 +428,25 @@ def test_individual_and_batch_lead_reviews_require_live_editor_role(reviewed_app
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT COUNT(*) FROM lead_review_events").fetchone()[0] == 1
         assert db.execute("SELECT state FROM lead_nodes WHERE id=?", (lead,)).fetchone()[0] == "held"
+
+
+def test_review_context_checks_the_exact_quote_without_authorizing_a_claim(reviewed_app):
+    client, row, account = reviewed_app
+    sign_in(client, account)
+    body = {**draft(row), "statement": "In 2022 and 2025 the windcatchers became easier to see."}
+    response = client.post(ROOT + "/candidates", json=body)
+    assert response.status_code == 200
+    candidate = response.json()["candidate"]
+    url = ROOT + "/search?q=Windcatchers"
+    assert client.get(url).json()["references"] == []
+    review = client.post(f"{ROOT}/candidates/{candidate['candidate_id']}/review", json=DECISION)
+    assert review.status_code == 200, review.text
+    first = client.get(url).json()
+    item, = first["references"]
+    assert item["review_context"] == {"statement_only_years": [2022, 2025], "related": [], "reasons": []}
+    assert not item["truth_verified"] and not item["training_allowed"]
+    assert "review_context" not in first["evidence_refs"][0]
+    assert item["review_pin"] == first["evidence_refs"][0]
+    assert client.get(url).json()["references"][0]["review_context"] == item["review_context"]
+    account["tenant_id"] = "unrelated-team"
+    assert client.get(url).json()["references"] == []

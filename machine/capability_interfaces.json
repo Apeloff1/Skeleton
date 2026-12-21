@@ -4315,6 +4315,27 @@
       "laptop_operations": "skeleton/jeeves/native_fabric/laptop_ops/runner.py",
       "device_observation": "skeleton/ai/runtime/operational_ai/laptop_runtime/device_observer.py",
       "offline_contracts": "skeleton/ai/runtime/operational_ai/offline_cognition/core/testing.py",
+      "reliability_bindings": [
+        "skeleton/ai/runtime/operational_ai/reliability_fabric/bindings",
+        "skeleton/ai/runtime/operational_ai/reliability_fabric/states",
+        "skeleton/ai/runtime/operational_ai/reliability_fabric/flows/evidence_bundle.py",
+        "skeleton/ai/runtime/operational_ai/reliability_fabric/flows/preflight.py"
+      ],
+      "offline_validator_probes": [
+        "skeleton/app/layer_diagnostics.py",
+        "skeleton/cs300/layers",
+        "skeleton/cs300/registry.py",
+        "skeleton/cs300/contract.py",
+        "skeleton/cs300/layer_runner.py"
+      ],
+      "studio_rehearsals": "skeleton/jeeves/studio/rehearsals.py",
+      "reviewed_source_advice": [
+        "backend/core/dragon_runtime.py",
+        "skeleton/ai/webcrawler/dragon_truth_review.py",
+        "skeleton/ai/webcrawler/dragon_provenance_binding.py",
+        "skeleton/ai/webcrawler/temporal_semantics.py",
+        "frontend/src/product/dragonKnowledgeClient.ts"
+      ],
       "reliability_contracts": "skeleton/ai/runtime/operational_ai/reliability_fabric/fixtures.py",
       "world_structural_checks": "skeleton/ai/runtime/production_fabric/evaluation/structural.py",
       "sound_design": "skeleton/audio/original_synthesis.py",

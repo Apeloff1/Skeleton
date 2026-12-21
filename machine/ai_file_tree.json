@@ -539,7 +539,7 @@
       "source": "skeleton/jeeves",
       "destination": "skeleton/ai/agents/jeeves",
       "kind": "tree",
-      "source_git_object_sha": "b46d9009ccf027d0088f999b40498a6ea235f835",
+      "source_git_object_sha": "82bd7b86c3b35838f2bf79f68469f565799ac601",
       "role": "Jeeves reasoning planning semantics verification and agent runtime",
       "work_package_refs": [
         "WP-W11",
@@ -6458,6 +6458,11 @@
         "path": "skeleton/config",
         "owner": "configuration-secrets plane",
         "reason": "shared startup/configuration authority intentionally remains a top-level architecture plane"
+      },
+      {
+        "path": "skeleton/cs300",
+        "owner": "CS-300 ladder curriculum surface",
+        "reason": "The inspector probes validator behavior locally. Qualification and independent signatures remain with the CS-300 authority."
       },
       {
         "path": "skeleton/cue",

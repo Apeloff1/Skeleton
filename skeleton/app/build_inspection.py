@@ -14,6 +14,7 @@ from .capability_index import INDEXES, load_capability
 
 _PACKAGES = {name.split(".")[1]: name for name in INDEXES}
 _BATCHES = {"audio-assets": 1280, "documents": 640, "video": 320, "supply-chain": 160}
+_MAX_FILES = 256
 _MAX_BYTES = 8 * 1024 * 1024
 _CORE = ("project.godot", "scripts/runtime/playable_game.gd", "data/content_bundle.json")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -31,7 +32,7 @@ def _receipt(path: Path, *, contracts: bool = False) -> dict:
     files = {}
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         members = archive.infolist()
-        if not 1 <= len(members) <= 256 or sum(x.file_size for x in members) > _MAX_BYTES:
+        if not 1 <= len(members) <= _MAX_FILES or sum(x.file_size for x in members) > _MAX_BYTES:
             raise ValueError("Project exceeds the inspection budget")
         for item in members:
             if (item.filename in files or item.orig_filename != item.filename or item.is_dir()
@@ -93,7 +94,7 @@ def _batch(name: str) -> dict:
 
 
 def inspect_build(path: Path, *, against: Path | None = None, expected: str | None = None,
-                  library: str | None = None, contracts: bool = False) -> dict:
+                  library: str | None = None, contracts: bool = False, layers: bool = False) -> dict:
     """Compare source identity, then run reversible local compatibility checks."""
     current = _receipt(path, contracts=contracts)
     digest = current["sha256"]
@@ -104,6 +105,12 @@ def inspect_build(path: Path, *, against: Path | None = None, expected: str | No
     if contracts:
         report["contracts"] = current["contracts"]
         if not current["contracts"]["passed"]:
+            report["checked"] = 0
+            return report
+    if layers:
+        from .layer_diagnostics import check_layers
+        report["layers"] = check_layers(digest, current["file_count"], _MAX_FILES)
+        if not report["layers"]["passed"]:
             report["checked"] = 0
             return report
     if against is not None:
@@ -139,6 +146,8 @@ def add_inspection_parser(sub) -> None:
     parser.add_argument("--expected", help="require this Forge source manifest SHA-256")
     parser.add_argument("--library", choices=sorted([*_PACKAGES, *_BATCHES]),
                         help="exercise an entire library instead of one selection per indexed family")
+    parser.add_argument("--check-layers", action="store_true",
+                        help="probe the installed CS-300 validators for refusal and recovery using project size")
     parser.add_argument("--contracts", action="store_true",
                         help="check 44 cross-file requirements for current interactive exports")
     parser.add_argument("--json", action="store_true", dest="as_json")
@@ -147,7 +156,7 @@ def add_inspection_parser(sub) -> None:
 def run_inspection(args) -> int:
     try:
         result = inspect_build(args.archive, against=args.against, expected=args.expected, library=args.library,
-                               contracts=args.contracts)
+                               contracts=args.contracts, layers=args.check_layers)
     except (OSError, LookupError, ImportError, AttributeError, TypeError, RuntimeError, ValueError,
             EOFError, zipfile.BadZipFile, zlib.error) as exc:
         # Archive member names and library details can contain private information.
@@ -164,9 +173,14 @@ def run_inspection(args) -> int:
             print(f"{result['contracts']['checked']} source checks, {len(failed)} failed")
             for name in failed:
                 print("  " + name)
+        if "layers" in result:
+            layers = result["layers"]
+            print(f"{layers['checked']} local validators, {len(layers['failed'])} failed. No release approval.")
+            for name in layers["failed"]:
+                print("  " + name)
         for change, paths in result.get("changes", {}).items():
             print(f"{len(paths)} {change}")
             for item in paths:
                 print("  " + json.dumps(item))
         print(f"{result['checked']} local capability checks. No project scripts executed.")
-    return 0 if result.get("contracts", {}).get("passed", True) else 1
+    return 0 if all(result.get(key, {}).get("passed", True) for key in ("contracts", "layers")) else 1

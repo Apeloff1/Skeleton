@@ -85,3 +85,32 @@ def test_combat_and_procedural_results_follow_the_owners_and_react_to_inputs():
     assert "Shortcut to boss · yes" in long["lines"]
     assert "Loot · epic" in long["lines"]
     assert "Planned assets · project.godot, world.tscn" in lab.mechanic_preview("scale", 1, dict(era=0, power=90))["lines"]
+
+
+def test_studio_rehearsals_replay_independently_and_expose_outcomes():
+    combat = {"attack": 35, "defense": 20, "power": 90}
+    shielded = lab.mechanic_preview("combat", 1, combat)
+    assert "Chained hit damage · 5, 26, 27" in shielded["lines"]
+    assert "Health after shielded combo (%) · 42" in shielded["lines"]
+    assert "Shield left · 0" in shielded["lines"]
+    assert shielded == lab.mechanic_preview("combat", 1, combat)
+    weak = lab.mechanic_preview("bosses", 1, {"damage": 24, "power": 90})
+    assert "Hits targeting weak points · 8" in weak["lines"]
+    assert "Attacks encountered · dash, spread, denial" in weak["lines"]
+    assert "Burn protection · no" in lab.mechanic_preview("a11y", 1, {"enabled": 0})["lines"]
+    assert "Burn protection · yes" in lab.mechanic_preview("a11y", 1, {"enabled": 1})["lines"]
+    assert "Stock at end of burst · 1" in lab.mechanic_preview("ammo", 1, {"stock": 7, "cost": 3})["lines"]
+
+
+def test_studio_estimates_respond_to_project_settings():
+    def field(family, prefix, **inputs):
+        lines = lab.mechanic_preview(family, 1, inputs)["lines"]
+        return next(v.split(" · ", 1)[1] for v in lines if v.startswith(prefix + " · "))
+
+    assert field("achievements", "Ending", progress=80) == "in progress"
+    assert field("achievements", "Ending", progress=100) != "in progress"
+    assert float(field("projectiles", "Range after one second", speed=10)) < float(
+        field("projectiles", "Range after one second", speed=20))
+    assert 3 * int(field("multiplayer", "Estimated units per second", peers=1)) == int(
+        field("multiplayer", "Estimated units per second", peers=3))
+    assert field("i18n", "Norwegian", entry=2) == "Du velger å forlate."

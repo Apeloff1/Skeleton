@@ -13,6 +13,7 @@ import re
 from types import MappingProxyType, ModuleType
 from typing import Any, Callable
 
+from ..studio import rehearsals
 from .variants_a import VARIANTS as _A
 from .variants_m import VARIANTS as _M
 
@@ -70,7 +71,8 @@ _BUDGET = _Control("budget", "Budget", 100, 10000, 1)
 
 def _damage(module: ModuleType, attack: int, defense: int, power: int) -> dict:
     loss = module.resolve(attack, defense, power / 100)["damage"]
-    return {"damage": loss, "hits to remove 100 HP": math.ceil(100 / loss), "health after three hits": max(0, 100 - 3 * loss)}
+    return {"damage": loss, "hits to remove 100 HP": math.ceil(100 / loss), "health after three hits": max(0, 100 - 3 * loss),
+            **rehearsals.combo(loss, defense)}
 
 
 def _route(module: ModuleType, power: int, count: int | None = None) -> dict:
@@ -82,7 +84,8 @@ def _route(module: ModuleType, power: int, count: int | None = None) -> dict:
         links = module.edges(count)
         layout = {"seed": rooms[0]["seed"], "links": len(links), "shortcut to boss": [0, count - 1] in links,
                   "loot": module.loot(power / 100), "last room weight": rooms[-1]["weight"]}
-    return {"route": " → ".join(row["kind"] for row in rooms), "rooms": len(rooms), **layout}
+    return {"route": " → ".join(row["kind"] for row in rooms), "rooms": len(rooms), **layout,
+            **rehearsals.layout(rooms, power)}
 
 
 def _material(module: ModuleType, era: int) -> dict:
@@ -120,18 +123,17 @@ def _asset(title: str) -> _Rule:
 # divided into fractions at the receiving boundary, never rounded on input.
 _RULES = MappingProxyType({
     "combat": _Rule("Combat damage", _damage, (_ATTACK, _DEFENSE, _POWER)),
-    "bosses": _Rule("Boss durability", lambda m, p, a: {
-        "hits to defeat": math.ceil(m.hp(p / 100) / a), "health": m.hp(p / 100), "phases": m.phases(p / 100)},
+    "bosses": _Rule("Boss durability", rehearsals.boss,
         (_POWER, _Control("damage", "Damage per hit", 24, 250, 1))),
     "procedural": _Rule("Procedural dungeon", _route, (_POWER, _ROOM_COUNT)),
-    "a11y": _Rule("Accessibility switches", lambda m, v: m.apply(bool(v)), (_Control("enabled", "Enabled (1 yes)", 1, 1),)),
+    "a11y": _Rule("Accessibility switches", rehearsals.hazard, (_Control("enabled", "Enabled (1 yes)", 1, 1),)),
     "abilities": _Rule("Ability costs", lambda m, b: {
         "available casts": b // m.cost(), "cost": m.cost(), **m.apply(_HERO, _FOE)}, (_BUDGET,)),
-    "achievements": _Rule("Achievement thresholds", lambda m, p: m.unlock(p / 100), (_Control("progress", "Progress (%)", 85),)),
+    "achievements": _Rule("Achievement thresholds", rehearsals.expedition, (_Control("progress", "Progress (%)", 85),)),
     "agents": _Rule("Specialist brief routing", lambda m, e: m.run(_BRIEF, _ERAS[e]), (_ERA,)),
     "alchemy": _Rule("Potion brewing", lambda m, n: m.mix(_MATERIALS[:n]), (_Control("count", "Reagents", 2, 4),)),
     "ambient": _Rule("Ambient event thresholds", lambda m, p: m.trigger(p / 100), (_Control("chance", "Chance (%)", 60),)),
-    "ammo": _Rule("Ammunition", lambda m, h, n: m.consume(h, n), (
+    "ammo": _Rule("Ammunition", rehearsals.ammo, (
         _Control("stock", "Ammunition", 20, 250), _Control("cost", "Cost per attack", 3, 50, 1))),
     "arenas": _Rule("Arena matchmaking seed", lambda m: m.queue(_HERO)),
     "armor": _Rule("Armor defense", lambda m, a: {"damage after armor": max(0, a - m.defense()), **m.equip("chest")}, (_ATTACK,)),
@@ -139,20 +141,19 @@ _RULES = MappingProxyType({
     "assets_material": _asset("Material conversion"),
     "assets_mesh": _asset("Mesh conversion"),
     "assets_texture": _asset("Texture conversion"),
-    "audio": _Rule("Sound cue gain", lambda m: m.cue("lantern pickup")),
+    "audio": _Rule("Sound cue gain", rehearsals.sound),
     "banks": _Rule("Inventory deposits", lambda m: {**m.deposit("lantern"), **m.withdraw("lantern")}),
     "barriers": _Rule("Energy barriers", lambda m, p: m.blocks(p / 100), (_Control("energy", "Energy (%)", 95, 150),)),
     "battlepass": _Rule("Level reward track", lambda m, n: m.reward(n), (_Control("level", "Level", 10, 100, 1),)),
     "biomes": _Rule("Biome hazards", lambda m: {"hazards": m.hazards(), **m.climate()}),
     "bounties": _Rule("Bounty rewards", lambda m, g: m.post(_FOE, g), (_GOLD,)),
     "buffs": _Rule("Buff stacking", lambda m, n: m.apply(_HERO, n), (_STACKS,)),
-    "cameras": _Rule("Follow camera", lambda m, d: m.follow(_HERO, d), (_DISTANCE,)),
+    "cameras": _Rule("Follow camera", rehearsals.camera, (_DISTANCE,)),
     "caravans": _Rule("Caravan cargo", lambda m, n: m.depart(_MATERIALS[:n]), (_Control("count", "Goods", 3, 4),)),
     "catalogs": _Rule("Catalog rarity", _browse, (_Control("entry", "Entry", 1, 3, 1),)),
     "checkpoints": _Rule("Checkpoint activation", lambda m: m.activate(_HERO)),
     "chests": _Rule("Chest locks", lambda m, k: m.open_chest(bool(k)), (_KEY,)),
-    "clips": _Rule("Animation timing", lambda m, s: {
-        "seconds at speed": m.duration() / (s / 100), **m.play(s / 100)}, (_Control("speed", "Playback (%)", 100, 300, 10),)),
+    "clips": _Rule("Animation timing", rehearsals.clip, (_Control("speed", "Playback (%)", 100, 300, 10),)),
     "collectibles": _Rule("Pickup scores", lambda m, n: {"total points": n * m.pickup(_HERO)["points"], **m.pickup(_HERO)},
                           (_Control("count", "Pickups", 4),)),
     "companions": _Rule("Companion decisions", lambda m, t, l: {"action": m.decide(t / 100, l / 100)}, (
@@ -192,8 +193,8 @@ _RULES = MappingProxyType({
     "encounters": _Rule("Encounter pressure", lambda m, p: {
         "difficulty": m.difficulty(p / 100), "composition": m.composition()}, (_POWER,)),
     "endings": _Rule("Ending sequences", lambda m, p: {"beats": m.sequence(p / 100)}, (_POWER,)),
-    "enemies": _Rule("Enemy detection", lambda m, d: {"aggro": m.aggro(d), **m.combat_stats()}, (_DISTANCE,)),
-    "eras": _Rule("Era palettes", lambda m: {"palette": m.palette(), "abilities": m.abilities(), "scale": m.scale()}),
+    "enemies": _Rule("Enemy detection", rehearsals.detection, (_DISTANCE,)),
+    "eras": _Rule("Era palettes", rehearsals.era),
     "espionage": _Rule("Infiltration thresholds", lambda m, s: m.infiltrate("ruin", s / 100), (_SKILL,)),
     "events": _Rule("Event windows", lambda m, h: {**m.active(h, 6, 12), "hours": "06–12"}, (_CLOCK,)),
     "explosions": _Rule("Blast damage", lambda m, r: m.detonate(r), (_Control("radius", "Blast radius", 4, 50, 1),)),
@@ -207,9 +208,9 @@ _RULES = MappingProxyType({
     "hazards": _Rule("Hazard contact", lambda m, c: m.damage(bool(c)), (_CONTACT,)),
     "housing": _Rule("Furnishings", lambda m: m.furnish("lantern")),
     "hud": _Rule("HUD meter", lambda m, p: m.render(p / 100), (_Control("fill", "Fill (%)", 75),)),
-    "i18n": _Rule("Menu text keys", lambda m, k: {"lookup": m.t(m.keys()[k - 1]), "keys": m.keys()},
+    "i18n": _Rule("Menu text keys", rehearsals.menu,
                   (_Control("entry", "Menu entry", 2, 4, 1),)),
-    "inputs": _Rule("Input bindings", lambda m: {"default jump": m.defaults()["jump"], **m.bind("jump", "w")}),
+    "inputs": _Rule("Input bindings", rehearsals.keybinds),
     "interactables": _Rule("Prop interaction", lambda m: m.interact(_HERO)),
     "items": _Rule("Item values", lambda m: {**m.stats(), **m.use(_HERO)}),
     "jewels": _Rule("Gem cutting", lambda m: m.cut("quartz")),
@@ -219,7 +220,7 @@ _RULES = MappingProxyType({
     "levels": _Rule("Room progression", _route, (_POWER,)),
     "lights": _Rule("Light colors", lambda m, p: {"intensity": m.intensity(p / 100), "color": m.color()}, (_POWER,)),
     "logistics": _Rule("Supply delivery", lambda m, g, d: m.deliver(g, d), (_Control("goods", "Goods", 4), _DISTANCE)),
-    "loot": _Rule("Loot rarity", lambda m, p: m.roll(p / 100), (_POWER,)),
+    "loot": _Rule("Loot rarity", rehearsals.drops, (_POWER,)),
     "mail": _Rule("Message template", lambda m: m.send(_HERO, "The lantern awaits")),
     "maps": _Rule("Map reveal", lambda m, n: {"fog fraction": m.fog(12, m.reveal(n, [0, 1])),
                                              "known rooms": m.reveal(n, [0, 1])}, (_Control("room", "Reveal room", 3, 11),)),
@@ -230,8 +231,7 @@ _RULES = MappingProxyType({
     "morale": _Rule("Party morale", lambda m, p, d: {"state": m.state(m.adjust(p, d)), "morale": m.adjust(p, d)},
                     (_Control("morale", "Current morale", 65), _CHANGE)),
     "mounts": _Rule("Mount speed", lambda m: m.ride(_HERO)),
-    "multiplayer": _Rule("Co-op update sample", lambda m, n: {
-        **m.open_session(_HERO), **m.pack_delta({"hp": 90}, _PARTY[1:n + 1])}, (_Control("peers", "Other players", 2, 3, 1),)),
+    "multiplayer": _Rule("Co-op update sample", rehearsals.multiplayer, (_Control("peers", "Other players", 2, 3, 1),)),
     "music": _Rule("Music tempo", lambda m, n: m.play(_MOODS[n]), (_MOOD,)),
     "navmesh": _Rule("Navigation mesh size", lambda m, n: m.bake(n), (_ROOM_COUNT,)),
     "npcs": _Rule("NPC greetings", lambda m: {"can trade": m.can_trade(), **m.greet(_HERO)}),
@@ -242,7 +242,7 @@ _RULES = MappingProxyType({
     "pets": _Rule("Pet loyalty", lambda m: m.follow(_HERO)),
     "photomode": _Rule("Photo mode", lambda m, v: m.capture(v), (_Control("fov", "Field of view (°)", 60, 120, 30),)),
     "platforms": _Rule("Moving platforms", lambda m, d: m.move(d / 10), (_Control("delta", "Movement (tenths)", 10, 100, -100),)),
-    "projectiles": _Rule("Projectile damage", lambda m, s: m.fire("bow", s), (_Control("speed", "Speed", 12, 100, 1),)),
+    "projectiles": _Rule("Projectile damage", rehearsals.projectile, (_Control("speed", "Speed", 12, 100, 1),)),
     "puzzles": _Rule("Puzzle keys", lambda m, k: {"hint": m.hint(), **m.check(f"key_{k}")}, (_Control("key", "Key number", 1, 79),)),
     "quest_rewards": _Rule("Quest payouts", lambda m, n: m.payout(("common", "rare", "epic")[n]),
                            (_Control("tier", "Tier (0 common, 1 rare, 2 epic)", 1, 2),)),

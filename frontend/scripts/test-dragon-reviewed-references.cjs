@@ -240,3 +240,53 @@ test('manual citations never trigger a lookup and interrupted checks cannot cros
   c.state.beforeResponse = () => { c.auth.epoch++; };
   await assert.rejects(c.resolveDragonCitation(saved), { kind: 'authorization' });
 });
+
+test('a note year absent from the quotation triggers a check without changing the citation', async () => {
+  const c = client();
+  const row = c.state.found.references[0];
+  row.statement = row.citation.statement = 'The 2022 and 2024 revisions improved the indicator in 2022.';
+  row.text = row.statement + '\nExact source quotation: ' + row.exact_quote;
+  row.content_digest = row.review_pin.content_digest = c.state.found.evidence_refs[0].content_digest = hash(row.text);
+  row.review_context = { related: [], reasons: [], statement_only_years: [2022, 2024] };
+  const { references: [hit] } = await c.searchDragonReferences('marker');
+  assert.match(c.dragonReviewAdvice(hit), /2022, 2024/);
+  assert.deepEqual(hit.review_pin, c.state.found.evidence_refs[0]);
+  assert.equal(hit.training_allowed, false);
+  row.review_context.statement_only_years = [];
+  await assert.rejects(c.searchDragonReferences('marker'), protocol);
+});
+
+test('review advice refuses foreign references, executable labels or unsupported year claims', async () => {
+  for (const value of [
+    { related: [hash('foreign')], reasons: ['canonical_origin'], statement_only_years: [] },
+    { related: [], reasons: ['download external file'], statement_only_years: [] },
+    { related: [], reasons: [], statement_only_years: [2026] },
+    { related: [], reasons: [], statement_only_years: [], training_allowed: true },
+  ]) {
+    const c = client();
+    c.state.found.references[0].review_context = value;
+    await assert.rejects(c.searchDragonReferences('marker'), protocol);
+    await assert.rejects(c.searchHoagHistory('marker'), protocol);
+  }
+});
+
+test('related citations must be on this page and point back to each other', async () => {
+  const c = client();
+  const row = c.state.found.references[0];
+  const other = structuredClone(row);
+  const pin = other.review_pin;
+  pin.candidate_id = hash('different proposal');
+  pin.source_id = 'crawler-review:' + pin.candidate_id;
+  pin.note_id = 'note-' + pin.candidate_id;
+  other.citation.source_id = pin.source_id;
+  other.citation.note_id = pin.note_id;
+  other.reference_id = hash(JSON.stringify({ note_id: pin.note_id, revision_digest: pin.revision_digest }));
+  row.review_context = { related: [other.reference_id], reasons: ['shared_lineage'], statement_only_years: [] };
+  other.review_context = { related: [row.reference_id], reasons: ['shared_lineage'], statement_only_years: [] };
+  c.state.found.references.push(other);
+  c.state.found.evidence_refs.push(pin);
+  const { references } = await c.searchDragonReferences('wind');
+  assert.match(c.dragonReviewAdvice(references[0]), /1 other result.*repeated quotation/);
+  delete other.review_context;
+  await assert.rejects(c.searchDragonReferences('wind'), protocol);
+});

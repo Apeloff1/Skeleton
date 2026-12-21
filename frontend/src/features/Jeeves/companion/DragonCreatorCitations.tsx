@@ -6,7 +6,7 @@ import { getAuthEpoch, subscribeAuthChanges } from '../../../auth/gameforgeAuth'
 import { validCreatorCitations, type CreatorCitation } from '../../../product/dragonCreatorProject';
 import {
   dragonCreatorCitation, resolveDragonCitation, searchDragonReferences,
-  type DragonDesignReference, type DragonKnowledgeCandidate,
+  dragonReviewAdvice, type DragonDesignReference, type DragonKnowledgeCandidate,
 } from '../../../product/dragonKnowledgeClient';
 
 type Props = {
@@ -152,6 +152,7 @@ export default function DragonCreatorCitations({ raw, disabled, readOnly, onChan
         <Text style={s.ok}>{ref.mechanic.replaceAll('_', ' ')} · reviewed design note</Text>
         <Text selectable style={s.label}>{ref.statement}</Text>
         <Text selectable style={s.quote}>{ref.exact_quote}</Text>
+        {!!dragonReviewAdvice(ref) && <Text style={s.small}>{dragonReviewAdvice(ref)}</Text>}
         <Text selectable style={s.small}>{ref.citation.source_title} · {ref.source_url}</Text>
         <Text style={s.small}>Source use expires {new Date(ref.valid_until).toLocaleString()}. Research only, with no training rights or factual verification.</Text>
         {existing ? <Text style={s.small}>This source is already in the brief. Check the saved citation above.</Text>

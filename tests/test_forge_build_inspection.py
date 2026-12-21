@@ -73,3 +73,39 @@ def test_frozen_policy_hook_includes_all_paired_scenarios():
     modules = runpy.run_path(str(hook))["hiddenimports"]
     assert len(set(modules)) == 500
     assert len({name.split(".")[2] for name in modules}) == 10
+
+
+def test_layer_diagnostics_are_opt_in_and_bound_to_the_export(tmp_path, capsys):
+    path, _ = write(tmp_path, "demo.zip", **{"a.txt": "first"})
+    changed, _ = write(tmp_path, "other.zip", **{"a.txt": "second"})
+    assert "layers" not in inspector.inspect_build(path)
+    assert run_app_cli(["inspect-build", str(path), "--check-layers", "--json"]) == 0
+    layers = json.loads(capsys.readouterr().out)["layers"]
+    assert layers["passed"] and layers["checked"] == 300 and not layers["failed"]
+    assert layers["release_certified"] is False
+    assert inspector.inspect_build(path, layers=True)["layers"] == layers
+    assert inspector.inspect_build(changed, layers=True)["layers"]["receipt_sha256"] != layers["receipt_sha256"]
+
+
+def test_check_layers_with_broken_rejection_holds_without_leaking_card(tmp_path, capsys, monkeypatch):
+    from skeleton.cs300.layers import l005
+
+    original = l005.build
+    monkeypatch.setattr(l005, "build", lambda card: original({**card, "authority_expansion": False}))
+    path, _ = write(tmp_path, "demo.zip")
+    assert run_app_cli(["inspect-build", str(path), "--check-layers", "--json"]) == 1
+    text = capsys.readouterr().out
+    assert "Never execute this" not in text
+    result = json.loads(text)
+    assert result["checked"] == 0 and not result["layers"]["passed"]
+    assert result["layers"]["receipt_sha256"] is None
+    assert result["layers"]["failed"] == ["CS300-005"]
+
+
+def test_layer_diagnostics_hold_on_stratum_registry_drift(monkeypatch):
+    from skeleton.app.layer_diagnostics import check_layers
+    from skeleton.cs300.strata import s30
+
+    monkeypatch.setitem(s30.LAYERS, "CS300-300", "wrong")
+    result = check_layers("a" * 64, 256, 256)
+    assert result["failed"] == ["CS300-300"] and not result["passed"]

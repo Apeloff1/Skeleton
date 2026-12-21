@@ -641,7 +641,16 @@ async def search_reviewed_references(scope: dict, query: str, limit: int = 8) ->
                 ]
 
         pairs = await asyncio.to_thread(read)
+        # Derive warnings only from scoped, already visible quotation bytes.
+        # Do not add them to the immutable pins or skip the final consent check.
+        from skeleton.ai.webcrawler.dragon_truth_review import ReviewedPassage, review_passages
+
+        warnings = review_passages(tuple(
+            ReviewedPassage(ref["reference_id"], ref["source_url"], ref["citation"]["source_text_digest"],
+                            ref["statement"], ref["exact_quote"]) for ref, _ in pairs
+        ), authorized=True)
         for reference, pin in pairs:
+            reference["review_context"] = warnings[reference["reference_id"]]
             reference["practice_receipts"] = await _practice_discovery(scope, owner, pin["candidate_id"])
         pins = [pin for _, pin in pairs]
         await assert_reviewed_references(scope, pins)

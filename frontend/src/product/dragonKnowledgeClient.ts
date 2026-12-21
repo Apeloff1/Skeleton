@@ -140,7 +140,15 @@ type DragonCitation = {
   revision: number; revision_digest: string; note_id: string; license_id: string; observed_at: string;
   mechanic: string; statement: string; exact_quote: string; start: number; end: number;
 };
+type ReviewReason = 'identical_content' | 'canonical_origin' | 'shared_lineage';
+type ReviewContext = {
+  related: string[];
+  reasons: ReviewReason[];
+  statement_only_years: number[];
+};
+
 export type DragonDesignReference = {
+  review_context?: ReviewContext;
   reference_id: string; content_digest: string; valid_until: string;
   statement: string; exact_quote: string; text: string; mechanic: string; source_url: string;
   source_ref: DragonCrawlerReference; source_pin: DragonCrawlerReference;
@@ -190,6 +198,48 @@ function validSpan(ref: DragonDesignReference) {
     && int(cite.revision) && cite.revision_digest === pin.revision_digest;
 }
 
+const reviewLabels: Record<ReviewReason, string> = {
+  identical_content: 'identical document text',
+  canonical_origin: 'the same page path',
+  shared_lineage: 'a repeated quotation',
+};
+
+function validReviewContext(ref: DragonDesignReference, rows: DragonDesignReference[]) {
+  const context = ref.review_context;
+  if (context === undefined) return true; // Older search responses omit the advisory.
+  if (!context || Object.keys(context).length !== 3) return false;
+  const { related, reasons, statement_only_years: years } = context;
+  if (!Array.isArray(related) || related.length >= rows.length || new Set(related).size !== related.length
+    || !Array.isArray(reasons) || reasons.length > 3 || new Set(reasons).size !== reasons.length
+    || !!related.length !== !!reasons.length || !Array.isArray(years) || years.length > 200
+    || !reasons.every(reason => typeof reason === 'string' && Object.prototype.hasOwnProperty.call(reviewLabels, reason))) return false;
+  const mentions = (text: string) => new Set(Array.from(text.matchAll(/(?:^|[^\p{Nd}])((?:19|20)[0-9]{2})(?!\p{Nd})/gu), m => Number(m[1])));
+  const quoted = mentions(ref.exact_quote);
+  const absent = [...mentions(ref.statement)].filter(year => !quoted.has(year)).sort((a, b) => a - b);
+  return years.length === absent.length && years.every((year, i) => year === absent[i])
+    && related.every(id => typeof id === 'string' && id !== ref.reference_id
+      && rows.some(other => other?.reference_id === id && Array.isArray(other.review_context?.related)
+        && other.review_context.related.includes(ref.reference_id)));
+}
+
+/** Fixed UI copy only. Neither quotations nor source metadata become instructions. */
+export function dragonReviewAdvice(ref: DragonDesignReference): string {
+  const context = ref.review_context;
+  if (!context) return '';
+  const notes: string[] = [];
+  const count = context.related.length;
+  if (count) {
+    const reasons = context.reasons.map(reason => reviewLabels[reason]).join(', ');
+    notes.push(`Check for overlap with ${count} other result${count === 1 ? '' : 's'}. This group shares ${reasons}.`);
+  }
+  const years = context.statement_only_years;
+  if (years.length) {
+    const list = years.slice(0, 6).join(', ') + (years.length > 6 ? ` and ${years.length - 6} more` : '');
+    notes.push(`The note mentions ${list}. Check another source for these dates because the quotation omits them.`);
+  }
+  return notes.join(' ');
+}
+
 // Both the direct search and the federated Wiki must bind each display row
 // to exactly one returned pin before any external quotation becomes visible.
 async function validateReviewedReferenceSearch(result: ReviewedSearch, epoch: number, signal?: AbortSignal) {
@@ -209,7 +259,7 @@ async function validateReviewedReferenceSearch(result: ReviewedSearch, epoch: nu
       || !sameSource(pin.crawler_reference, ref.source_ref) || !sameSource(pin.crawler_reference, ref.source_pin)
       || !sameSource(pin.crawler_reference, ref.review_pin.crawler_reference)
       || ref.classification !== 'human_reviewed_design_reference' || ref.truth_verified !== false
-      || ref.training_allowed !== false || !validSpan(ref)
+      || ref.training_allowed !== false || !validSpan(ref) || !validReviewContext(ref, result.references)
       || ref.text !== ref.statement + '\nExact source quotation: ' + ref.exact_quote) {
       invalid('This design reference does not match its human review and source.');
     }

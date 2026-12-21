@@ -20,9 +20,14 @@ def add_diagnostics_parser(sub) -> None:
     )
     parser.add_argument("--suite", choices=("safeguards", "reasoning", "worlds", "all"),
                         default="safeguards", help="run additional checks on the installed software")
-    parser.add_argument("--measure", metavar="DOMAIN.METRIC", help="compute a local metric from JSON on stdin")
+    stdin = parser.add_mutually_exclusive_group()
+    stdin.add_argument("--check-claims", choices=("inference", "all"),
+                       help="check 9 inference or all 40 reliability input records keyed by domain in JSON on stdin "
+                            "(512 KiB maximum). Supply --tenant, --subject and --model-sha256. "
+                            "Checks consistency only. No proof of origin or current freshness.")
+    stdin.add_argument("--measure", metavar="DOMAIN.METRIC", help="compute a local metric from JSON on stdin")
     parser.add_argument("--state-dir", type=Path, help="inspect memory and disk for this absolute local folder")
-    group = parser.add_argument_group("optional read-only installed model check (supply all five plus --state-dir)")
+    group = parser.add_argument_group("identity and optional model check (for installed model supply all five plus --state-dir)")
     group.add_argument("--model-root", type=Path, help="absolute folder with the installed model receipt")
     group.add_argument("--tenant")
     group.add_argument("--subject")
@@ -109,6 +114,212 @@ def _reliability() -> dict:
             "rejections_checked": sum(x["rejected"] for x in cases)}
 
 
+def _claim_owners(name: str):
+    """Resolve only reviewed adapters. Input never becomes a module path."""
+    if name == "native_identity":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import native_identity as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import native_identity as ledger
+    elif name == "weight_custody":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import weight_custody as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import weight_custody as ledger
+    elif name == "tokenizer_custody":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import tokenizer_custody as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import tokenizer_custody as ledger
+    elif name == "model_capacity":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import model_capacity as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import model_capacity as ledger
+    elif name == "memory_pressure":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import memory_pressure as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import memory_pressure as ledger
+    elif name == "admission_queue":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import admission_queue as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import admission_queue as ledger
+    elif name == "request_dedupe":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import request_dedupe as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import request_dedupe as ledger
+    elif name == "context_packing":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import context_packing as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import context_packing as ledger
+    elif name == "prompt_roles":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import prompt_roles as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import prompt_roles as ledger
+    elif name == "output_receipt":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import output_receipt as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import output_receipt as ledger
+    elif name == "stream_sequence":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import stream_sequence as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import stream_sequence as ledger
+    elif name == "stream_backpressure":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import stream_backpressure as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import stream_backpressure as ledger
+    elif name == "cancellation":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import cancellation as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import cancellation as ledger
+    elif name == "retry_budget":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import retry_budget as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import retry_budget as ledger
+    elif name == "session_scope":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import session_scope as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import session_scope as ledger
+    elif name == "memory_consent":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import memory_consent as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import memory_consent as ledger
+    elif name == "memory_deletion":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import memory_deletion as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import memory_deletion as ledger
+    elif name == "retrieval_integrity":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import retrieval_integrity as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import retrieval_integrity as ledger
+    elif name == "citation_provenance":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import citation_provenance as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import citation_provenance as ledger
+    elif name == "tool_grant":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import tool_grant as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import tool_grant as ledger
+    elif name == "tool_intent":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import tool_intent as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import tool_intent as ledger
+    elif name == "audit_journal":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import audit_journal as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import audit_journal as ledger
+    elif name == "outbox_ack":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import outbox_ack as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import outbox_ack as ledger
+    elif name == "snapshot_cas":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import snapshot_cas as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import snapshot_cas as ledger
+    elif name == "backup_integrity":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import backup_integrity as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import backup_integrity as ledger
+    elif name == "restore_order":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import restore_order as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import restore_order as ledger
+    elif name == "key_rotation":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import key_rotation as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import key_rotation as ledger
+    elif name == "lease_epoch":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import lease_epoch as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import lease_epoch as ledger
+    elif name == "transport_local":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import transport_local as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import transport_local as ledger
+    elif name == "http_framing":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import http_framing as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import http_framing as ledger
+    elif name == "device_probe":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import device_probe as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import device_probe as ledger
+    elif name == "installer_attestation":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import installer_attestation as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import installer_attestation as ledger
+    elif name == "process_isolation":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import process_isolation as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import process_isolation as ledger
+    elif name == "health_circuit":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import health_circuit as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import health_circuit as ledger
+    elif name == "metrics_sampling":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import metrics_sampling as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import metrics_sampling as ledger
+    elif name == "evaluation_evidence":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import evaluation_evidence as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import evaluation_evidence as ledger
+    elif name == "canary_evidence":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import canary_evidence as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import canary_evidence as ledger
+    elif name == "rollout_authority":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import rollout_authority as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import rollout_authority as ledger
+    elif name == "release_qualification":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import release_qualification as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import release_qualification as ledger
+    elif name == "privacy_boundary":
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.bindings import privacy_boundary as binding
+        from skeleton.ai.runtime.operational_ai.reliability_fabric.states import privacy_boundary as ledger
+    else:
+        raise ValueError("unknown reliability domain")
+    return binding.inspect, ledger.Evidence
+
+
+class _ClaimIssue(ValueError):
+    """Public hint built only from fixed messages and installed domain names."""
+
+    def __init__(self, hint: str):
+        super().__init__(hint)
+        self.hint = hint
+
+
+def _bundle(records: dict, required: tuple, *, tenant: str, subject: str, model_sha256: str) -> dict:
+    """Cross-check the independent binding, ephemeral ledger and bundle receipts."""
+    from skeleton.ai.runtime.operational_ai.reliability_fabric.contracts import Rejected
+    from skeleton.ai.runtime.operational_ai.reliability_fabric.flows.evidence_bundle import EvidenceBundle
+
+    if type(records) is not dict or set(records) != set(required) or len(required) != len(records):
+        raise _ClaimIssue("Supply exactly one record for each domain including " + ", ".join(required) + ".")
+    bundle = EvidenceBundle(maximum=len(required))
+    for name in required:
+        inspect, evidence = _claim_owners(name)
+        record = records[name]
+        try:
+            receipt = inspect(record, tenant=tenant, subject=subject, model_sha256=model_sha256)
+        except Rejected as error:
+            raise _ClaimIssue(f"Check the {name} record against the expected identity and model digest.") from error
+        if (receipt["domain"] != name or receipt["status"] != "input-claim-validated-not-proven"
+                or receipt["real_native_inference_tested"] is not False or receipt["release_certified"] is not False):
+            raise ValueError("invalid input receipt")
+        ledger = evidence(maximum=1)
+        observed = ledger.observe(name, record)
+        try:
+            if observed != receipt or ledger.read(name) != receipt or bundle.add(name, record) != receipt:
+                raise ValueError("receipt disagreement")
+        except Rejected as error:
+            raise _ClaimIssue(f"Check that {name} uses the same scope and observation time as earlier records.") from error
+        finally:
+            ledger.forget(name)
+        if ledger.read(name) is not None:
+            raise ValueError("failed to clear ephemeral ledger")
+    sealed = bundle.seal(required=required)
+    if (sealed.domains != tuple(sorted(required)) or sealed.source_only is not True
+            or sealed.release_certified is not False):
+        raise ValueError("unexpected bundle scope")
+    return {"domains_checked": len(required), "bundle_sha256": sealed.evidence_sha256,
+            "source_only": True, "origin_verified": False, "live_freshness_verified": False}
+
+
+def _binding_controls() -> dict:
+    from importlib.resources import files
+    from skeleton.ai.runtime.operational_ai import reliability_fabric
+    from skeleton.ai.runtime.operational_ai.reliability_fabric.catalog import domains
+    from skeleton.ai.runtime.operational_ai.reliability_fabric.contracts import strict_json
+
+    records = {}
+    for name in domains():
+        path = files(reliability_fabric).joinpath("cases", name, "00_valid.json")
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("unsafe reliability example")
+        with path.open("rb") as stream:
+            case = strict_json(stream.read(131073), maximum=131072)
+        if case["domain"] != name or case["expected"] != "accept" or case["release_claim"] is not False:
+            raise ValueError("incorrect reliability example")
+        records[name] = case["record"]
+    return _bundle(records, domains(), tenant="local", subject="operator", model_sha256="a" * 64)
+
+
+def _claims(args) -> dict:
+    from skeleton.ai.runtime.operational_ai.reliability_fabric.catalog import domains
+    from skeleton.ai.runtime.operational_ai.reliability_fabric.contracts import Rejected, strict_json
+    from skeleton.ai.runtime.operational_ai.reliability_fabric.flows.preflight import REQUIRED_INFERENCE
+
+    required = REQUIRED_INFERENCE if args.check_claims == "inference" else domains()
+    if len(required) != (9 if args.check_claims == "inference" else 40) or sys.stdin.isatty():
+        raise ValueError("incomplete claims or missing input")
+    try:
+        records = strict_json(sys.stdin.buffer.read(524289), maximum=524288)
+    except Rejected as error:
+        raise _ClaimIssue("Supply up to 512 KiB of UTF-8 JSON with unique keys and finite numbers.") from error
+    return _bundle(records, required, tenant=args.tenant, subject=args.subject, model_sha256=args.model_sha256)
+
+
 def _worlds() -> dict:
     from skeleton.ai.runtime.production_fabric.contracts.spec import parse_world
     from skeleton.ai.runtime.production_fabric.evaluation.structural import evaluate
@@ -178,6 +389,7 @@ def run_diagnostics(args) -> int:
         checks.extend([
             ("reasoning", _reasoning, "Check the installed reasoning profiles and cases."),
             ("reliability", _reliability, "Check the installed reliability policies and cases."),
+            ("binding_controls", _binding_controls, "Check the installed identity bindings and evidence ledgers."),
         ])
     if args.suite in ("worlds", "all"):
         checks.append(("worlds", _worlds, "Check the installed worlds, quests and dialogue."))
@@ -188,7 +400,14 @@ def run_diagnostics(args) -> int:
         checks.append(("device", lambda: _device(args.state_dir),
                        "Check the state directory and Linux memory and disk telemetry."))
     model = (args.model_root, args.tenant, args.subject, args.model_sha256, args.tokenizer_sha256)
-    if any(field is not None for field in model):
+    if args.check_claims is not None:
+        if not all((args.tenant, args.subject, args.model_sha256)) or (
+                args.model_root is not None or args.tokenizer_sha256 is not None):
+            report["holds"].append("For claim checks supply only tenant, subject and model digest as identity options.")
+        else:
+            checks.append(("claims", lambda: _claims(args),
+                           "Check the domain records, expected identity, model digest and shared observation time."))
+    elif any(field is not None for field in model):
         if args.state_dir is None or not all(model):
             report["holds"].append("Provide all five model options and the state directory together.")
         else:
@@ -196,6 +415,8 @@ def run_diagnostics(args) -> int:
     for name, check, hint in checks:
         try:
             data = check()
+        except _ClaimIssue as issue:
+            report["holds"].append(issue.hint if name == "claims" else hint)
         except Exception:
             # Never echo supplied private paths, raw counters or exception text.
             report["holds"].append(hint)
@@ -213,5 +434,5 @@ def run_diagnostics(args) -> int:
                 if key not in {"schema", "holds", "assessment"} and not key.endswith("sha256"):
                     print(f"  {key.replace('_', ' ')}  {value}")
         for hint in report["holds"]:
-            print("Hold · " + hint.replace("_", " "))
+            print("Hold · " + (hint if " " in hint else hint.replace("_", " ")))
     return 3 if report["holds"] else 0

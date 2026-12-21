@@ -6,7 +6,7 @@ import { getAuthToken, subscribeAuthChanges } from '../../auth/gameforgeAuth';
 import {
   createDragonCandidate, dragonEvidenceKey, getDragonCandidate, getDragonKnowledgeReadiness, listDragonCandidates,
   reopenDragonReference, resumeDragonReview, reviewDragonCandidate, runDragonPractice, searchDragonReferences, searchHoagHistory, getDragonPracticeHistory,
-  type DragonKnowledgeCandidate, type DragonKnowledgeReadiness, type DragonPracticeReceipt, type DragonDesignReference,
+  dragonReviewAdvice, type DragonKnowledgeCandidate, type DragonKnowledgeReadiness, type DragonPracticeReceipt, type DragonDesignReference,
 } from '../../product/dragonKnowledgeClient';
 import { ChatClientError } from '../../product/chatErrors';
 import type { CrawlPassageSelection } from './CrawlerSourceLibrary';
@@ -309,6 +309,7 @@ function ReferenceSearch({ available, disabled, onSelect }: SearchProps) {
       <Text style={s.label}>{ref.statement}</Text>
       <Text selectable style={s.small}>{ref.citation.source_title} · characters {ref.citation.start + 1}–{ref.citation.end}</Text>
       <Text selectable style={k.quote}>{ref.exact_quote}</Text>
+      {!!dragonReviewAdvice(ref) && <Text style={s.small}>{dragonReviewAdvice(ref)}</Text>}
       <Text selectable style={s.small}>{ref.source_url}</Text>
       <Text style={s.small}>{human(ref.mechanic)} · human-reviewed design reference · truth unverified · training unauthorized</Text>
       {verified?.candidate_id === ref.review_pin.candidate_id && verified.review
