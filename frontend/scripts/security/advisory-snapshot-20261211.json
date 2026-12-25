@@ -1,0 +1,488 @@
+{
+  "schema": "skeleton.frontend.dependency-review.v1",
+  "reviewed_on": "2026-12-11",
+  "scope": "Four npm packages and the listed advisory ranges; not a complete dependency audit, runtime exploit proof, or release qualification.",
+  "advisories": {
+    "tar": {
+      "source": "https://api.github.com/advisories?ecosystem=npm&affects=tar%407.5.21&per_page=100",
+      "advisories": [
+        {
+          "ghsa": "GHSA-5qxq-cgm8-6j7r",
+          "severity": "high",
+          "summary": "node-tar async extract: deep symlink linkpath reaches quadratic getDirs, causing uncatchable heap-exhaustion DoS",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-343g-5v7x-x325",
+          "severity": "high",
+          "summary": "node-tar: Uncapped linkpath drives quadratic getDirs in async path reservation causing uncatchable OOM DoS",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-9239-v992-p74f",
+          "severity": "high",
+          "summary": "node-tar: Denial of service via unbounded memory allocation bypassing maxDecompressionRatio",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-xm6h-2993-3ch9",
+          "severity": "high",
+          "summary": "node-tar PathReservations.getDirs() quadratic memory amplification via unbounded symlink linkpath depth \u2014 uncatchable OOM process kill",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-9hmx-4f52-v64x",
+          "severity": "high",
+          "summary": "node-tar: Decompression within the ratio limit is buffered in memory without backpressure, and zero-size entries queue without bound",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-wpwg-r92p-fjjh",
+          "severity": "high",
+          "summary": "node-tar: Incomplete NUL-byte truncation in ustar, GNU, and PAX names causes name differentials and async crashes",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-rgjp-p5j7-w36x",
+          "severity": "high",
+          "summary": "node-tar parses PAX extended headers by newline-splitting instead of length-delimiting, causing record dropping and forged-field injection",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": ">= 7.5.0, < 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-qv2w-fc3h-pm27",
+          "severity": "high",
+          "summary": "node-tar: Archive framing differential from PAX size still being applied to GNU/PAX meta entries via ReadEntry and related size/precedence inconsistencies",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-p96f-8xj2-g85p",
+          "severity": "medium",
+          "summary": "node-tar: ReadEntry pending PAX size reapplication permits metadata-body file smuggling ",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": ">= 7.0.0, < 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-mpg7-vg3p-wc3m",
+          "severity": "high",
+          "summary": "node-tar: Newline injection in PAX extended-header records enables entry-attribute forgery (path overwrite \u2192 npm postinstall RCE on Windows)",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-ffhw-4r4q-5cwv",
+          "severity": "high",
+          "summary": "node-tar: Global PAX extended header injects attacker-controlled linkpath into tar.Parser entries, bypassing strict-mode validation",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-7c32-79xj-j3jp",
+          "severity": "high",
+          "summary": "node-tar: A small archive exhausts memory or CPU through path-reservation bookkeeping",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.2",
+              "first_patched_version": "8.0.2",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-ph3c-p786-j4rp",
+          "severity": "high",
+          "summary": "node-tar: Non-finite PAX size (Infinity) bypasses validation, causing extraction entry loss and an uncaught exception when re-packing",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": ">= 7.0.0, < 7.5.24",
+              "first_patched_version": "7.5.24",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-mhqm-9wj8-w7r4",
+          "severity": "high",
+          "summary": "node-tar: Symlink containment bypass via nested symlink + '..' (lexical linkpath check)",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-jmj2-9c5q-vw73",
+          "severity": "high",
+          "summary": "node-tar: Symlink linkpath containment bypass via entry paths ending in '/.'",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": ">= 7.5.5, < 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-hqgx-p3r3-2cfg",
+          "severity": "high",
+          "summary": "node-tar: SymbolicLink extraction escapes the extraction directory on non-Windows hosts via a backslash separator differential",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-gvrf-jx37-rjv5",
+          "severity": "high",
+          "summary": "node-tar: Symlink linkpath escape check is lexical: '..' after an in-archive symlink creates symlinks outside the extraction directory",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": "< 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-4pf9-5fpx-xmr6",
+          "severity": "high",
+          "summary": "node-tar: Symlink target escapes the extraction directory through an in-archive symlink chain",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": ">= 7.5.5, < 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-3wwj-8j6r-q339",
+          "severity": "high",
+          "summary": "node-tar: Symlink containment bypass via chained symlinks lets tar.x() create links that resolve outside the extraction directory (regression since 7.5.5)",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "tar"
+              },
+              "vulnerable_version_range": ">= 7.5.5, < 8.0.0",
+              "first_patched_version": "8.0.0",
+              "vulnerable_functions": []
+            }
+          ]
+        }
+      ]
+    },
+    "ws": {
+      "source": "https://api.github.com/advisories?ecosystem=npm&affects=ws%406.2.4&per_page=100",
+      "advisories": [
+        {
+          "ghsa": "GHSA-37g9-w4hg-h9qr",
+          "severity": "high",
+          "summary": "ws: Memory exhaustion DoS via unbounded automatic pong responses",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "ws"
+              },
+              "vulnerable_version_range": "< 5.2.8",
+              "first_patched_version": "5.2.8",
+              "vulnerable_functions": []
+            },
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "ws"
+              },
+              "vulnerable_version_range": ">= 6.0.0, < 6.2.7",
+              "first_patched_version": "6.2.7",
+              "vulnerable_functions": []
+            },
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "ws"
+              },
+              "vulnerable_version_range": ">= 7.0.0, < 7.5.14",
+              "first_patched_version": "7.5.14",
+              "vulnerable_functions": []
+            },
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "ws"
+              },
+              "vulnerable_version_range": ">= 8.0.0, < 8.23.0",
+              "first_patched_version": "8.23.0",
+              "vulnerable_functions": []
+            }
+          ]
+        }
+      ]
+    },
+    "minimatch": {
+      "source": "https://api.github.com/advisories?ecosystem=npm&affects=minimatch%4011.0.1&per_page=100",
+      "advisories": [
+        {
+          "ghsa": "GHSA-c859-jr93-m5j4",
+          "severity": "medium",
+          "summary": "minimatch: minimatch.escape() output matches more or less than the literal input",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "minimatch"
+              },
+              "vulnerable_version_range": ">= 7.4.0, <= 11.0.7",
+              "first_patched_version": "11.0.8",
+              "vulnerable_functions": []
+            }
+          ]
+        },
+        {
+          "ghsa": "GHSA-cf2h-pxjq-68xw",
+          "severity": "high",
+          "summary": "minimatch: Quadratic compile time for long wildcard patterns (regression in 11.0.0 `mergeRows`)",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "minimatch"
+              },
+              "vulnerable_version_range": ">= 11.0.0, <= 11.0.6",
+              "first_patched_version": "11.0.7",
+              "vulnerable_functions": []
+            }
+          ]
+        }
+      ]
+    },
+    "node-forge": {
+      "source": "https://api.github.com/advisories?ecosystem=npm&affects=node-forge%401.4.3&per_page=100",
+      "advisories": [
+        {
+          "ghsa": "GHSA-w73w-hhm4-q25p",
+          "severity": "low",
+          "summary": "Forge: RSA multi-prime private keys are read as two-prime keys, and signatures leak a factor of the modulus",
+          "withdrawn_at": null,
+          "ranges": [
+            {
+              "package": {
+                "ecosystem": "npm",
+                "name": "node-forge"
+              },
+              "vulnerable_version_range": "<= 1.4.3",
+              "first_patched_version": "1.4.4",
+              "vulnerable_functions": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "reviewed_artifacts": {
+    "node-forge@1.4.4": {
+      "registry_metadata": "https://registry.npmjs.org/node-forge/1.4.4",
+      "tarball": "https://registry.npmjs.org/node-forge/-/node-forge-1.4.4.tgz",
+      "integrity": "sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==",
+      "sha1": "4f4c87f12432a21acc61fff9a0a00803e19d46da",
+      "sha256": "937c17038c0a56146b282bbd8e0790579f454718b27251ce34ba0832b6bec273"
+    },
+    "minimatch@11.0.8": {
+      "registry_metadata": "https://registry.npmjs.org/minimatch/11.0.8",
+      "tarball": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.8.tgz",
+      "integrity": "sha512-nFQuYSTVrGvysVBps5Ih+0BdnYFN/Cj3C816r6+p7yK+FHrVLGE4O4N9AFwykrlNlvM2HYt+Rad1Uiro6h88Ig==",
+      "sha1": "715fc3509cd7f76ed9af2f702a98411b1b0288c8",
+      "sha256": "1dc838a033c6105308d3d49c1881f9304b2b6821683dfe4815c37f8e19e7956a"
+    },
+    "ws@8.23.0": {
+      "registry_metadata": "https://registry.npmjs.org/ws/8.23.0",
+      "tarball": "https://registry.npmjs.org/ws/-/ws-8.23.0.tgz",
+      "integrity": "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==",
+      "sha1": "e1af4314ad9d4cfde4684d08a9f09b322830e84e",
+      "sha256": "b8bd105a274ae9ca114f8c6ce4d9dbb0c764fe5118ba633c557e1703e297c587"
+    },
+    "ws@6.2.7": {
+      "registry_metadata": "https://registry.npmjs.org/ws/6.2.7",
+      "tarball": "https://registry.npmjs.org/ws/-/ws-6.2.7.tgz",
+      "integrity": "sha512-Zf1UJBlTF9DUHCi6LG990YXwa3modcX6VsSQbZPzdp45f5aqSVmzMFJL+SliIpb4M719yQGYIw5D3CKYEmmB3g==",
+      "sha1": "15fe8f287ab66a6969a457b9b90561bc34314877",
+      "sha256": "cd2300ead384c82a5d5f3f06df89498fabeae3722ed3ca39fc027096d2973fad"
+    },
+    "ws@7.5.14": {
+      "registry_metadata": "https://registry.npmjs.org/ws/7.5.14",
+      "tarball": "https://registry.npmjs.org/ws/-/ws-7.5.14.tgz",
+      "integrity": "sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==",
+      "sha1": "b98527f7f986756dc9507b293e3be8ac2309c356",
+      "sha256": "64e7e02ddd98d39a90ced6c9301a4b580102ee1849512fa6cf16c8a5506884bf"
+    }
+  },
+  "node_forge_rsa": {
+    "tag_source": "https://raw.githubusercontent.com/digitalbazaar/forge/v1.4.4/lib/rsa.js",
+    "npm_and_tag_equal": true,
+    "sha256": "7de298acd2ecc2124763430c9d139a2c4cdf9958b1402962f7455703e992cb63"
+  },
+  "tar_disposition": "Removed unused direct resolution and orphan lock entry; there were zero package dependency or optional-dependency edges to tar. No tar 8 major override."
+}

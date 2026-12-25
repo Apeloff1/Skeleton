@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from typing import Any
+from zipfile import BadZipFile, ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,28 +67,77 @@ def _venv_python(venv: Path) -> Path:
     return venv / "bin" / "python"
 
 
+def _verify_catalog_payload(root: Path, wheel: Path) -> int:
+    """Fail if installable data differs from the files opened by the catalog readers."""
+    catalogs = "skeleton/ai/game_builder/catalogs"
+    policies = "skeleton/ai/runtime/operational_ai"
+    patterns = (
+        "skeleton/*/*/caps/INDEX.csv",
+        "skeleton/forge/*_v1/scenarios/*.json",
+        "skeleton/forge/*_v1/contracts/*.schema.json",
+        "skeleton/forge/game_mechanics_v2/scenarios/*.json",
+        "skeleton/forge/game_mechanics_v2/contracts/*.schema.json",
+        f"{catalogs}/studio_ecosystem/v1/index.json",
+        f"{catalogs}/studio_ecosystem/v1/*/*.json",
+        f"{catalogs}/dragon_sources_20261010/manifest.json",
+        f"{catalogs}/dragon_sources_20261010/sources-*.jsonl",
+        f"{policies}/offline_cognition/families/*/profile.json",
+        f"{policies}/offline_cognition/families/*/cases/*.json",
+        f"{policies}/reliability_fabric/schemas/*.json",
+        f"{policies}/reliability_fabric/guides/*.md",
+        f"{policies}/reliability_fabric/cases/*/*.json",
+        f"{policies}/trust_gates/schemas/*.json",
+        f"{policies}/trust_gates/fixtures/*/*.json",
+        f"{policies}/laptop_runtime/qualification/scenarios/*/*.json",
+    )
+    checked = 0
+    try:
+        with ZipFile(wheel) as archive:
+            members = Counter(archive.namelist())
+            for pattern in patterns:
+                paths = sorted(root.glob(pattern))
+                if not paths:
+                    raise PackagedWheelError(f"missing catalog inputs: {pattern}")
+                for path in paths:
+                    name = path.relative_to(root).as_posix()
+                    if path.is_symlink() or not path.is_file() or members[name] != 1:
+                        raise PackagedWheelError(f"expected one regular catalog file in wheel: {name}")
+                    if archive.getinfo(name).file_size != path.stat().st_size or archive.read(name) != path.read_bytes():
+                        raise PackagedWheelError(f"wheel catalog content mismatch: {name}")
+                    checked += 1
+    except (BadZipFile, OSError) as exc:
+        raise PackagedWheelError("could not inspect wheel catalog payload") from exc
+    return checked
+
+
+def _verify_masterplan_binding(master: dict[str, Any], layers: dict[str, Any]) -> None:
+    """Match the signed VOL-053 closure retained by the canonical package layer validator."""
+    volumes = [
+        row for row in master.get("volumes", [])
+        if isinstance(row, dict) and row.get("key") == "VOL-053"
+    ]
+    bindings = [
+        row for row in layers.get("masterplan_bindings", [])
+        if isinstance(row, dict) and row.get("volume_ref") == "VOL-053"
+    ]
+    if len(volumes) != 1 or len(bindings) != 1 or layers.get("status") != "active":
+        raise PackagedWheelError("expected one active package layer binding for VOL-053")
+    volume, binding = volumes[0], bindings[0]
+    if (
+        volume.get("title") != "Import Architecture"
+        or binding.get("title") != volume["title"]
+        or volume.get("gaps") != []
+        or binding.get("required_gap_texts") != volume["gaps"]
+        or volume.get("completion_checkbox") is not True
+        or volume.get("completion_checkbox_mark") != "[x]"
+        or volume.get("implementation_status") != "verified"
+    ):
+        raise PackagedWheelError("VOL-053 package layer closure drift")
+
+
 def validate(root: Path = ROOT) -> dict[str, Any]:
     root = root.resolve()
-    layers = _load(root, LAYERS)
-    master = _load(root, MASTER)
-
-    volumes = {v.get("key"): v for v in master.get("volumes", []) if isinstance(v, dict)}
-    volume = volumes.get("VOL-053")
-    if not isinstance(volume, dict):
-        raise PackagedWheelError("VOL-053 missing from masterplan")
-    if "materialize packaged-wheel import test" not in volume.get("gaps", []):
-        raise PackagedWheelError("VOL-053 packaged-wheel gap drift")
-
-    bindings = {
-        b.get("volume_ref"): b
-        for b in layers.get("masterplan_bindings", [])
-        if isinstance(b, dict)
-    }
-    binding = bindings.get("VOL-053")
-    if not isinstance(binding, dict):
-        raise PackagedWheelError("python package layers do not bind VOL-053")
-    if "materialize packaged-wheel import test" not in binding.get("required_gap_texts", []):
-        raise PackagedWheelError("package layer manifest does not preserve wheel-import obligation")
+    _verify_masterplan_binding(_load(root, MASTER), _load(root, LAYERS))
 
     probes = [
         "skeleton",
@@ -136,6 +187,7 @@ def validate(root: Path = ROOT) -> dict[str, Any]:
                 f"expected exactly one skeleton wheel, found {[p.name for p in wheels]}"
             )
         wheel = wheels[0]
+        catalog_files = _verify_catalog_payload(root, wheel)
 
         _run([sys.executable, "-m", "venv", str(venv)], cwd=root)
         python = _venv_python(venv)
@@ -197,6 +249,7 @@ def validate(root: Path = ROOT) -> dict[str, Any]:
     return {
         "status": "valid",
         "probe_count": len(probes),
+        "verified_catalog_files": catalog_files,
         "probes": probes,
         "masterplan_binding": "VOL-053",
     }

@@ -39,13 +39,14 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, Literal, Mapping, Optional
-from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from core.engine_client import EngineProtocolError, normalise_engine_origin
+from core.forge_source_export import project_source
 from routes.gameforge_auth import require_role
 
 log = logging.getLogger("forge_gateway")
@@ -82,7 +83,7 @@ class GatewayConfig:
 
     @classmethod
     def from_env(cls) -> "GatewayConfig":
-        raw = (os.getenv("FORGE_GATEWAY_ENGINE_URL") or os.getenv("SKELETON_INTERNAL_URL") or "").strip()
+        raw = os.getenv("FORGE_GATEWAY_ENGINE_URL") or os.getenv("SKELETON_INTERNAL_URL")
         if not raw:
             raise GatewayConfigError("engine url is not configured")
         try:
@@ -90,9 +91,10 @@ class GatewayConfig:
             timeout_s = float(os.getenv("FORGE_GATEWAY_TIMEOUT_S", "30"))
         except ValueError as exc:
             raise GatewayConfigError("gateway limits are invalid") from exc
-        return cls(engine_url=normalise_engine_url(raw), builds_per_minute=per_minute, timeout_s=timeout_s)
+        return cls(engine_url=raw, builds_per_minute=per_minute, timeout_s=timeout_s)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "engine_url", normalise_engine_url(self.engine_url))
         if not 1 <= self.builds_per_minute <= 600:
             raise GatewayConfigError("FORGE_GATEWAY_BUILDS_PER_MINUTE must be 1..600")
         if not 1.0 <= self.timeout_s <= 300.0:
@@ -100,20 +102,11 @@ class GatewayConfig:
 
 
 def normalise_engine_url(raw: str) -> str:
-    """Accept one plain http(s) origin; refuse userinfo, paths, queries and fragments."""
-    parts = urlsplit(raw)
-    if (
-        parts.scheme not in {"http", "https"}
-        or not parts.hostname
-        or parts.username is not None
-        or parts.password is not None
-        or parts.path not in {"", "/"}
-        or parts.query
-        or parts.fragment
-        or any(ord(ch) <= 32 or ord(ch) > 126 for ch in raw)
-    ):
-        raise GatewayConfigError("engine url must be a plain http(s) origin")
-    return f"{parts.scheme}://{parts.netloc}"
+    """Confine the Forge seal to the same origins as delegated engine credentials."""
+    try:
+        return normalise_engine_origin(raw)
+    except EngineProtocolError as exc:
+        raise GatewayConfigError("engine url must be a plain http(s) origin") from exc
 
 
 # --------------------------------------------------------------------------- identity
@@ -168,6 +161,10 @@ class SlidingWindowLimiter:
 
 # --------------------------------------------------------------------------- bodies
 Playtest = Literal["off", "auto", "require"]
+# Mirrors the engine's MATERIALISE_TARGETS and skeleton.forge.repair.REPAIR_MODES
+# (pinned by tests/test_forge_gateway.py so the two cannot drift silently).
+Target = Literal["json", "yaml", "godot"]
+RepairMode = Literal["apply", "suggest"]
 
 
 class GameBuildIn(BaseModel):
@@ -197,8 +194,9 @@ class GameforgeRunIn(BaseModel):
     vision: str = Field(min_length=1, max_length=MAX_BRIEF_CHARS)
     era: Optional[str] = Field(default=None, max_length=64)
     archetype: Optional[str] = Field(default=None, max_length=64)
+    target: Target = "godot"
     playtest: Playtest = "off"
-    repair_mode: Literal["apply", "suggest"] = "apply"
+    repair_mode: RepairMode = "apply"
     include_files: bool = False
     answers: Optional[Dict[str, Any]] = None
 
@@ -207,7 +205,10 @@ class GameforgeIntakeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     answers: Dict[str, Any] = Field(min_length=1)
+    archetype: Optional[str] = Field(default=None, max_length=64)
+    target: Target = "godot"
     playtest: Playtest = "off"
+    repair_mode: RepairMode = "apply"
     include_files: bool = False
 
 
@@ -278,6 +279,72 @@ def _idempotency(raw: Optional[str]) -> Optional[str]:
     return raw
 
 
+def _project_sources(
+    op: str, payload: Dict[str, Any], caller: Caller, path: str, body: Optional[Dict[str, Any]],
+) -> None:
+    """Bind exports to the current operation and the exact engine response."""
+    if op in ("gameforge.run", "gameforge.intake"):
+        payload.pop("source_export", None)
+        if not body or body.get("include_files") is not True:
+            payload.pop("files", None)
+            return
+        run = payload.get("run")
+        forge = payload.get("forge")
+        ledger = payload.get("ledger")
+        accepted = (
+            payload.get("succeeded") is True
+            and isinstance(ledger, dict) and ledger.get("valid") is True
+            and isinstance(forge, dict) and isinstance(forge.get("verification"), dict)
+            and forge["verification"].get("accepted") is True
+            and isinstance(run, dict) and run.get("succeeded") is True
+            and isinstance(run.get("stages"), list)
+            and [stage.get("status") for stage in run["stages"]
+                 if isinstance(stage, dict) and stage.get("name") == "seal"] == ["SUCCEEDED"]
+        )
+        target = body.get("target")
+        if target == "godot":
+            project_source(payload, admitted=accepted)
+            return
+        files = payload.pop("files", None)
+        receipt = payload.get("structured_export")
+        if not accepted or target not in ("json", "yaml") or not isinstance(receipt, dict):
+            return
+        name = f"blueprint.{target}"
+        if (receipt.get("path") != name or receipt.get("target") != target
+                or payload.get("file_names") != [name] or payload.get("files_omitted")
+                or not isinstance(files, dict) or list(files) != [name]
+                or not isinstance(files[name], str) or not 0 < len(files[name]) <= 262144):
+            return
+        try:
+            document = files[name].encode("utf-8")
+        except UnicodeEncodeError:
+            return
+        if (type(receipt.get("bytes")) is int and receipt["bytes"] == len(document) <= 262144
+                and hashlib.sha256(document).hexdigest() == receipt.get("sha256")):
+            payload["files"] = files
+    elif op == "game.build.status":
+        execution = path.rsplit("/", 1)[-1]
+        if payload.get("execution_id") != execution:
+            raise HTTPException(status_code=502, detail="The game engine returned a different build.")
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            return
+        # Enforce the queue's actor and execution binding again before any
+        # private result (including a possible source tree) leaves this hop.
+        if (result.get("execution_id") != execution or result.get("actor_id") != caller.actor
+                or result.get("tenant_id") != caller.tenant):
+            raise HTTPException(status_code=502, detail="The game engine returned a different build.")
+        result.pop("source_export", None)
+        if "files" in result or result.get("files_omitted"):
+            complete = (
+                payload.get("status") == "succeeded"
+                and payload.get("schema_version") == result.get("schema_version") == "skeleton.game_builder_run.v1"
+                and result.get("ok") is True and isinstance(result.get("pipeline"), dict)
+                and result["pipeline"].get("succeeded") is True
+            )
+            project_source(result, admitted=complete, queued=True)
+
+
 async def _call_engine(
     op: str,
     method: str,
@@ -325,10 +392,12 @@ async def _call_engine(
         payload = json.loads(raw) if raw else {}
     except ValueError as exc:
         raise HTTPException(status_code=502, detail="The game engine returned an invalid response.") from exc
-    if status < 400:
+    if 200 <= status < 300:
         if isinstance(payload, dict):
-            payload.setdefault("gateway", {"schema": SCHEMA, "request_id": request_id})
-        return JSONResponse(status_code=status, content=payload, headers={"x-request-id": request_id})
+            _project_sources(op, payload, caller, path, body)
+            payload["gateway"] = {"schema": SCHEMA, "request_id": request_id}
+        return JSONResponse(status_code=status, content=payload,
+                            headers={"x-request-id": request_id, "cache-control": "private, no-store"})
     if status in {401, 403} and not (isinstance(payload, dict) and isinstance(payload.get("detail"), dict) and payload["detail"].get("error") == "charter_denied"):
         log.error("forge_gateway.engine_rejected_credentials op=%s status=%s", op, status)
         raise HTTPException(status_code=502, detail="The game engine rejected this server's credentials.")

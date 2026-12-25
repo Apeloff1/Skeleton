@@ -167,3 +167,27 @@ test('older history uses a bounded advancing cursor and rejects repeats or mixed
   h.setHandler(async () => ({ ok: true, status: 200, data: { builds: Array(25).fill(older), next_cursor: null } }));
   await assert.rejects(h.client.listForgeBuilds('p_one', 'j_one'), /page is invalid/);
 });
+
+test('submission and uncertain history recovery require the original revision, project and request ID', async () => {
+  const h = harness();
+  const admission = { key: 'request-one', projectId: 'p_one', version: 2 };
+  assert.equal(h.client.matchesForgeSubmission(job(), admission), true);
+  for (const change of [{ project_version: 3 }, { request_id: 'other' }, { project_id: 'p_other' }]) {
+    assert.equal(h.client.matchesForgeSubmission({ ...job(), ...change }, admission), false);
+  }
+  h.setHandler(async () => ({ ok: true, status: 202, data: { job: { ...job(), project_version: 3 } } }));
+  const run = h.client.sourceOnlyForgeRequest(request(), true);
+  await assert.rejects(h.client.submitForgeBuild(project(), run, admission.key), /project revision/);
+  assert.equal(h.calls.length, 1);
+});
+
+test('observing, resuming and downloading reject a receipt with a changed identity', () => {
+  const { client } = harness();
+  const prior = { ...job(), status: 'running', result: null };
+  const next = job();
+  assert.equal(client.verifyForgeContinuation(prior, next), next);
+  for (const change of [{ job_id: 'j_other' }, { project_id: 'p_other' }, { request_id: 'different' },
+    { request_digest: 'f'.repeat(64) }, { project_version: 3 }]) {
+    assert.throws(() => client.verifyForgeContinuation(prior, { ...next, ...change }), /receipt changed/);
+  }
+});

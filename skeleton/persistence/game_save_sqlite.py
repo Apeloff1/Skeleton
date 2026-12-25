@@ -19,11 +19,12 @@ import json
 import sqlite3
 import threading
 from collections import deque
+from contextlib import contextmanager
 from typing import Any, Callable, Mapping, Optional
 
 from skeleton.kernel.checkpoint import Checkpoint, CheckpointCorruptError, CheckpointStore
 from skeleton.kernel.game_save_plane import (
-    ReplayJournal, content_digest,
+    GameSavePlane, ReplayConflictError, ReplayJournal, SavePlaneError, content_digest,
 )
 
 _SCHEMA = """
@@ -45,44 +46,89 @@ CREATE TABLE IF NOT EXISTS gf_replay_frames (
 
 def open_game_save_db(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-    if path != ":memory:":
-        conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.executescript(_SCHEMA)
-    return conn
+    try:
+        if path != ":memory:":
+            conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.executescript(_SCHEMA)
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
+@contextmanager
+def game_save_transaction(conn: sqlite3.Connection, project_prefix: str, *, write: bool):
+    """Hold one snapshot for the whole operation, including batch admission.
+
+    The caller serializes use of this connection. BEGIN IMMEDIATE additionally
+    serializes writers in other processes before they load retained state.
+    """
+    if not project_prefix.endswith("/"):
+        raise ValueError("expected a delimited project prefix")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield
+        if write:
+            # '/' is immediately followed by '0' under SQLite BINARY order.
+            # Use exact index ranges, never LIKE on user or tenant names.
+            upper = project_prefix[:-1] + "0"
+            tag = GameSavePlane.COMPONENT_PREFIX
+            slots, saved = conn.execute(
+                "SELECT count(DISTINCT component), coalesce(sum(length(CAST(body AS BLOB))),0) "
+                "FROM gf_save_checkpoints WHERE component >= ? AND component < ?",
+                (tag + project_prefix, tag + upper),
+            ).fetchone()
+            streams, recorded = conn.execute(
+                "SELECT count(DISTINCT stream), coalesce(sum(length(CAST(event AS BLOB))),0) "
+                "FROM gf_replay_frames WHERE stream >= ? AND stream < ?",
+                (project_prefix, upper),
+            ).fetchone()
+            if max(slots, streams) > 64 or saved + recorded > 64 * 1024 * 1024:
+                raise SavePlaneError("project save capacity exceeded")
 
 
 class SqliteCheckpointStore(CheckpointStore):
     def __init__(self, conn: sqlite3.Connection, *, retain: int = 8,
-                 clock: Optional[Callable[[], float]] = None) -> None:
+                 clock: Optional[Callable[[], float]] = None,
+                 component: Optional[str] = None) -> None:
         super().__init__(retain=retain, clock=clock)
         self._conn = conn
         self._lock = threading.Lock()
-        self._load()
+        self._load(component)
 
-    def _load(self) -> None:
-        rows = self._conn.execute(
-            "SELECT component, sequence, body FROM gf_save_checkpoints "
-            "ORDER BY component, sequence").fetchall()
+    def _load(self, selected: Optional[str] = None) -> None:
+        # Loading a game slot must not materialize other projects' private rows.
+        if selected is None:
+            rows = self._conn.execute(
+                "SELECT component, sequence, body FROM gf_save_checkpoints ORDER BY component, sequence")
+        else:
+            rows = self._conn.execute(
+                "SELECT component, sequence, body FROM gf_save_checkpoints "
+                "WHERE component=? ORDER BY sequence", (selected,))
+            self._stores.pop(selected, None)
+            self._high_seq.pop(selected, None)
         for component, sequence, body in rows:
             data = json.loads(body)
-            ckpt = Checkpoint(component=data["component"],
-                              sequence=int(data["sequence"]),
+            if data["component"] != component or data["sequence"] != sequence:
+                raise CheckpointCorruptError("checkpoint does not match its stored identity")
+            ckpt = Checkpoint(component=component, sequence=sequence,
                               state=dict(data["state"]),
                               taken_at=float(data["taken_at"]),
                               seal=data["seal"])
             store = self._stores.setdefault(component, deque(maxlen=self.retain))
-            store.append(ckpt)  # corrupt rows kept; restore() walks past them
-            self._high_seq[component] = max(self._high_seq.get(component, -1),
-                                            int(sequence))
+            store.append(ckpt)  # restore() walks past invalid seals
+            self._high_seq[component] = sequence
 
     def save(self, component: str, sequence: int,
              state: Mapping[str, Any]) -> Checkpoint:
         with self._lock:
-            ckpt = super().save(component, sequence, dict(state))
-            body = json.dumps(ckpt.to_dict(), sort_keys=True, default=str)
-            self._conn.execute("BEGIN IMMEDIATE")
+            # Use a savepoint so a request may roll back its quota check too.
+            self._conn.execute("SAVEPOINT gf_checkpoint")
             try:
+                self._load(component)
+                ckpt = super().save(component, sequence, dict(state))
+                body = json.dumps(ckpt.to_dict(), sort_keys=True, default=str, allow_nan=False)
                 self._conn.execute(
                     "INSERT INTO gf_save_checkpoints VALUES (?,?,?)",
                     (component, sequence, body))
@@ -91,12 +137,23 @@ class SqliteCheckpointStore(CheckpointStore):
                     "DELETE FROM gf_save_checkpoints WHERE component=? AND "
                     f"sequence NOT IN ({','.join('?' * len(kept))})",
                     (component, *kept))
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                self._stores[component].pop()
+                self._conn.execute("RELEASE gf_checkpoint")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK TO gf_checkpoint")
+                    self._conn.execute("RELEASE gf_checkpoint")
+                self._load(component)
                 raise
             return ckpt
+
+
+def check_replay_capacity(conn: sqlite3.Connection, stream: str) -> None:
+    count, size = conn.execute(
+        "SELECT count(*), coalesce(sum(length(CAST(event AS BLOB))),0) "
+        "FROM gf_replay_frames WHERE stream=?", (stream,)
+    ).fetchone()
+    if count > 65536 or size > 16 * 1024 * 1024:
+        raise SavePlaneError("replay stream capacity exceeded")
 
 
 class SqliteReplayJournal(ReplayJournal):
@@ -119,11 +176,24 @@ class SqliteReplayJournal(ReplayJournal):
         known = frame in self._frames
         digest = super().append(frame, event)
         if not known:
-            self._conn.execute(
-                "INSERT OR IGNORE INTO gf_replay_frames VALUES (?,?,?,?)",
-                (self.stream, frame, digest,
-                 json.dumps(dict(event), sort_keys=True, default=str)))
+            try:
+                inserted = self._conn.execute(
+                    "INSERT INTO gf_replay_frames VALUES (?,?,?,?) "
+                    "ON CONFLICT(stream,frame) DO NOTHING",
+                    (self.stream, frame, digest,
+                     json.dumps(dict(event), sort_keys=True, default=str, allow_nan=False)))
+                if not inserted.rowcount:
+                    prior = self._conn.execute(
+                        "SELECT digest FROM gf_replay_frames WHERE stream=? AND frame=?",
+                        (self.stream, frame),
+                    ).fetchone()
+                    if prior != (digest,):
+                        raise ReplayConflictError("frame already recorded with different event")
+            except BaseException:
+                self._frames.pop(frame)
+                raise
         return digest
 
 
-__all__ = ["open_game_save_db", "SqliteCheckpointStore", "SqliteReplayJournal"]
+__all__ = ["open_game_save_db", "SqliteCheckpointStore", "SqliteReplayJournal",
+           "game_save_transaction", "check_replay_capacity"]

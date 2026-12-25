@@ -430,11 +430,14 @@ async def ai_generate_test_cases(request: AITestCaseRequest):
                 "model": "gpt-4o"
             }
         else:
-            fallback_request = TestCaseRequest(feature=request.feature)
+            requested = request.test_type.strip().lower()
+            test_types = [t for t in TestType if t.value == requested] or [TestType.UNIT, TestType.INTEGRATION]
             return {
                 "success": True,
-                "test_cases": TestingQAGenerator.generate_test_case(fallback_request),
-                "ai_generated": False
+                "test_cases": TestingQAGenerator.generate_test_suite(TestSuiteRequest(
+                    suite_name=request.feature[:200] or "feature", test_types=test_types)),
+                "ai_generated": False,
+                "fallback_reason": result.get("error", "LLM unavailable"),
             }
     
     except Exception as e:

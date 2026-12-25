@@ -174,15 +174,6 @@ class ReplayEngine:
 class JournaledBus:
     """EventBus wrapper that journals and observes the canonical runtime stream."""
 
-    _CORRELATION_KEYS = (
-        "correlation_id",
-        "request_id",
-        "run_id",
-        "task_id",
-        "call_id",
-        "rid",
-    )
-
     def __init__(
         self,
         bus: Any,
@@ -208,26 +199,15 @@ class JournaledBus:
         payload: Dict[str, Any],
         *,
         correlation_id: str = "",
-    ) -> None:
-        """Emit one journaled event while preserving the shared correlation contract."""
-        from skeleton.kernel.events import DomainEvent
+    ) -> Any:
+        """Journal the same resolved event delivered to subscribers."""
+        from skeleton.kernel.events import EventBus
 
-        resolved = correlation_id
-        if not resolved:
-            for key in self._CORRELATION_KEYS:
-                candidate = payload.get(key)
-                if isinstance(candidate, str) and candidate:
-                    resolved = candidate
-                    break
-        self.publish(
-            DomainEvent(
-                topic=topic,
-                payload=payload,
-                correlation_id=resolved,
-            )
-        )
+        return self.publish(EventBus.new_event(topic, payload, correlation_id=correlation_id))
 
-    def subscribe(self, topic: str, handler: Any, *, name: str | None = None):
+    def subscribe(self, topic: str, handler: Any, *, name: str | None = None, replay: bool = False):
+        if replay:
+            return self._bus.subscribe(topic, handler, name=name, replay=True)
         return self._bus.subscribe(topic, handler, name=name)
 
     def unsubscribe(self, topic: str, handler: Any) -> bool:

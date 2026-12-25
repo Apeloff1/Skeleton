@@ -66,7 +66,11 @@ def test_lease_crash_releases_kernel_lock_to_new_process(tmp_path: Path):
         "from skeleton.app.jeeves_local_lease import LocalInferenceLease",
         "db, ready = map(Path, sys.argv[1:3])",
         "with LocalInferenceLease(db).hold():",
-        "    ready.write_text('locked', encoding='ascii')",
+        # Publishing the marker before close can expose an empty file to
+        # the parent. Rename only the complete marker, never the lock inode.
+        "    pending = ready.with_suffix('.pending')",
+        "    pending.write_text('locked', encoding='ascii')",
+        "    pending.replace(ready)",
         "    time.sleep(30)",
     ])
     env = dict(os.environ)
@@ -79,7 +83,7 @@ def test_lease_crash_releases_kernel_lock_to_new_process(tmp_path: Path):
         deadline = time.monotonic() + 8
         while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert ready.read_text(encoding="ascii") == "locked", (
+        assert process.poll() is None and ready.exists() and ready.read_text(encoding="ascii") == "locked", (
             "child did not prove local OS lock custody"
         )
         lease = LocalInferenceLease(database)

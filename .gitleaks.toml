@@ -123,3 +123,27 @@ description = "Inherited generic API key rule with Skeleton documentation false-
   regexes = ['''^\s*demand\(\['native_tokenizer', 'utf8_byte_tokens', 'reference_tokens', 'conservative_utf8_bytes', 'backend_token_counter'\]\.includes\(basis\) && \(accounting\.exact === null \|\| typeof accounting\.exact === 'boolean'\) && typeof accounting\.prepared_input === 'boolean'\);\s*$''']
   paths = ['''^frontend/src/features/Jeeves/RuntimeFoundationDetails\.tsx$''']
   commits = ["411d0f1ded21fc7b5629e0073df2dbd85b6b2db9"]
+
+  [[rules.allowlists]]
+  description = "Historical Ed25519 dataclass field declaration with repr disabled"
+  condition = "AND"
+  regexTarget = "line"
+  commits = ["9d1b4f677286165737845c11051d0eea179819fd"]
+  paths = ['^backend/services/guarded_bootstrap\.py$']
+  regexes = ['^\n?    private_key: Ed25519PrivateKey = field\(repr=False\)$']
+
+  [[rules.allowlists]]
+  description = "Public MiniLM tokenizer.json SHA-256 in the original memory implementation"
+  condition = "AND"
+  regexTarget = "line"
+  commits = ["1bec8073f430a03176de7e012ecb3203d2705588"]
+  paths = ['^skeleton/memory/local_embeddings\.py$']
+  regexes = ['^\n?TOKENIZER_SHA256 = "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"$']
+
+  [[rules.allowlists]]
+  description = "Public MiniLM tokenizer.json SHA-256 in the matching AI tree mirror"
+  condition = "AND"
+  regexTarget = "line"
+  commits = ["961dcd0fc9ea58eb5b55c16b2a8432760e227e6f"]
+  paths = ['^skeleton/ai/runtime/memory/local_embeddings\.py$']
+  regexes = ['^\n?TOKENIZER_SHA256 = "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"$']

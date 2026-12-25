@@ -16,7 +16,7 @@ from skeleton.game.gameplay.flgb_gameplay_runtime import dig
 from skeleton.game.gameplay.scene_travel import (
     SceneTravelError, _id, _json, _limit, _object,
 )
-from skeleton.game.gameplay.scene_weather import (
+from skeleton.game.gameplay.scene_travel_weather import (
     _action as weather_action, _advance as advance_weather, _export,
     new_session as new_weather, normalize_weather,
     original_weather_demo,

@@ -109,8 +109,10 @@ def test_incompatible_observation_cannot_rebind_one_git_blob():
     base = read_catalog("https://example.com/reference")
     forged = deepcopy(base)
     forged["manifest"]["observed_at"] = "2026-10-13T00:00:00Z"
-    with pytest.raises(ValueError, match="conflicting catalog identity"):
+    with pytest.raises(ValueError, match="extraction receipt"):
         merge_catalogs([base, forged])
+    with pytest.raises(ValueError, match="conflicting catalog identity"):
+        merge_catalogs([base, reseal_extraction(forged)])
 
 
 def test_catalog_extraction_receipt_detects_mutated_sources_and_custody():

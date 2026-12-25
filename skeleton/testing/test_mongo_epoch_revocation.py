@@ -2,57 +2,42 @@
 from __future__ import annotations
 
 import unittest
-from contextvars import ContextVar
 
 from skeleton.persistence.mongo_source_epoch import (
     MongoCanonicalSourceEpoch, MongoSourceEpochError,
 )
+from skeleton.testing.test_mongo_source_epoch import Collection, Database
 
 
-def _matches(document, query):
-    for key, expected in query.items():
-        actual = document.get(key)
-        if type(expected) is dict:
-            if set(expected) != {"$gte", "$lt"} or type(actual) is not int:
-                return False
-            if not expected["$gte"] <= actual < expected["$lt"]:
-                return False
-        elif actual != expected:
-            return False
-    return True
+class FakeMajorityCollection(Collection):
+    """Use the standard atomic actor-row fake and count physical mutations."""
 
-
-class FakeMajorityCollection:
     def __init__(self):
+        super().__init__()
         self.doc = {
             "_id": MongoCanonicalSourceEpoch._key("tenant", "owner"),
             "tenant_id": "tenant", "actor_id": "owner",
             "phase": "stable", "writer_token": None, "epoch": 2,
         }
+        self.records[self.doc["_id"]] = self.doc
         self.calls = 0
         self.error = None
 
-    async def find_one(self, filter, *, max_time_ms):
-        if not _matches(self.doc, filter):
-            return None
-        return dict(self.doc)
-
-    async def find_one_and_update(self, filter, update, *, return_document):
+    async def find_one_and_update(self, query, update, *, return_document):
         self.calls += 1
         if self.error is not None:
             raise self.error
-        if not _matches(self.doc, filter):
-            return None
-        self.doc = dict(self.doc)
-        for key, value in update.get("$inc", {}).items():
-            self.doc[key] += value
-        self.doc.update(update.get("$set", {}))
-        return dict(self.doc)
+        return await super().find_one_and_update(query, update, return_document=return_document)
+
+
+def majority_database():
+    database = Database()
+    database.collection = FakeMajorityCollection()
+    return database
 
 
 class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.collection = FakeMajorityCollection()
         self.calls = 0
         self.authorized = True
 
@@ -64,9 +49,13 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
             })
             return self.authorized
 
-        self.epoch = object.__new__(MongoCanonicalSourceEpoch)
-        self.epoch._collection = self.collection
-        self.epoch._revocation_authorizer = authorize
+        self.authorize = authorize
+        self._new_witness()
+
+    def _new_witness(self):
+        self.database = majority_database()
+        self.collection = self.database.collection
+        self.epoch = MongoCanonicalSourceEpoch(self.database, revocation_authorizer=self.authorize)
 
     async def revoke(self, **overrides):
         options = dict(
@@ -77,7 +66,6 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
         return await self.epoch.revoke_actor(**options)
 
     async def test_nested_writer_failure_caught_by_caller_still_quarantines(self):
-        self.epoch._active = ContextVar("nested-test-epoch", default=None)
         with self.assertRaisesRegex(MongoSourceEpochError, "quarantined"):
             async with self.epoch.writer(tenant_id="tenant", actor_id="owner"):
                 try:
@@ -100,7 +88,6 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
                 self.fail("uncertain nested mutation silently recovered")
 
     async def test_successful_nested_writer_closes_exactly_once(self):
-        self.epoch._active = ContextVar("nested-test-epoch", default=None)
         async with self.epoch.writer(tenant_id="tenant", actor_id="owner"):
             async with self.epoch.writer(tenant_id="tenant", actor_id="owner"):
                 self.epoch.require_actor_writer(tenant_id="tenant", actor_id="owner")
@@ -110,7 +97,6 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_nested_writer_cancellation_quarantines_even_if_caught(self):
         import asyncio
-        self.epoch._active = ContextVar("nested-cancel-test-epoch", default=None)
         with self.assertRaisesRegex(MongoSourceEpochError, "quarantined"):
             async with self.epoch.writer(tenant_id="tenant", actor_id="owner"):
                 try:
@@ -121,11 +107,12 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.collection.doc["phase"], "writing")
 
     async def test_control_character_writer_identity_denied_before_mongo(self):
-        for invalid in ("tenant\\nother", "tenant\\r", "tenant\\x7f",
-                        "tenant\\x00", "\\ud800"):
+        for invalid in ("tenant\nother", "tenant\r", "tenant\x7f",
+                        "tenant\x00", "\ud800"):
             with self.subTest(value=repr(invalid)):
                 with self.assertRaises(MongoSourceEpochError):
                     await self.revoke(tenant_id=invalid)
+        self.assertEqual(self.calls, 0)
         self.assertEqual(self.collection.calls, 0)
 
     async def test_terminal_revocation_cas(self):
@@ -153,7 +140,7 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.collection.doc["epoch"], 4)
 
     async def test_missing_operator_authorizer_denies_before_mongo(self):
-        self.epoch._revocation_authorizer = None
+        self.epoch = MongoCanonicalSourceEpoch(self.database)
         with self.assertRaises(MongoSourceEpochError):
             await self.revoke()
         self.assertEqual(self.collection.calls, 0)
@@ -203,14 +190,12 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
             await self.revoke()
 
     async def test_revocation_rejects_forged_returned_scope(self):
-        original = self.collection.find_one_and_update
         for field, value in (
             ("_id", "wrong-id"), ("tenant_id", "other-tenant"),
             ("actor_id", "other-actor"),
         ):
             with self.subTest(field=field):
-                self.collection = FakeMajorityCollection()
-                self.epoch._collection = self.collection
+                self._new_witness()
                 original = self.collection.find_one_and_update
 
                 async def forged(*args, **kwargs):
@@ -229,7 +214,8 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
             ("actor_id", "other-actor"),
         ):
             with self.subTest(field=field):
-                collection = FakeMajorityCollection()
+                database = majority_database()
+                collection = database.collection
                 original = collection.find_one
 
                 async def forged(*args, **kwargs):
@@ -238,8 +224,7 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
                     return result
 
                 collection.find_one = forged
-                reader = object.__new__(MongoCanonicalSourceEpoch)
-                reader._reader = collection
+                reader = MongoCanonicalSourceEpoch(database)
                 with self.assertRaisesRegex(MongoSourceEpochError, "quarantined"):
                     await reader.read_epoch(
                         tenant_id="tenant", actor_id="owner", context_id="context",
@@ -258,7 +243,7 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mongo_failure_is_ambiguous_and_not_retried(self):
         self.collection.error = RuntimeError("secret connection details")
-        with self.assertRaises(MongoSourceEpochError) as caught:
+        with self.assertRaisesRegex(MongoSourceEpochError, "outcome uncertain") as caught:
             await self.revoke()
         self.assertNotIn("secret", str(caught.exception))
         self.assertEqual(self.collection.calls, 1)
@@ -266,7 +251,7 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
     async def test_authorizer_exception_is_redacted(self):
         async def failing(**kwargs):
             raise RuntimeError("secret operator credential")
-        self.epoch._revocation_authorizer = failing
+        self.epoch = MongoCanonicalSourceEpoch(self.database, revocation_authorizer=failing)
         with self.assertRaises(MongoSourceEpochError) as caught:
             await self.revoke()
         self.assertNotIn("secret", str(caught.exception))
@@ -274,9 +259,8 @@ class EpochRevocationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_restart_reader_rejects_persisted_revocation(self):
         await self.revoke()
-        restarted = object.__new__(MongoCanonicalSourceEpoch)
-        restarted._reader = self.collection
-        with self.assertRaises(MongoSourceEpochError):
+        restarted = MongoCanonicalSourceEpoch(self.database)
+        with self.assertRaisesRegex(MongoSourceEpochError, "quarantined"):
             await restarted.read_epoch(
                 tenant_id="tenant", actor_id="owner", context_id="context",
             )

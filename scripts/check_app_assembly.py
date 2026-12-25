@@ -620,6 +620,14 @@ def audit_production_ingress() -> None:
             )
         routed.append((prefix, location))
 
+    # Keep shared-origin auth clients aligned with the routes owned by the backend.
+    for location in ("= /api/v1/conversations", "^~ /api/v1/conversations/", "^~ /api/v1/core/"):
+        block = re.search(r"location\s+" + re.escape(location) + r"\s*\{([^{}]*)\}", nginx)
+        check(
+            bool(block and re.search(r"proxy_pass\s+http://application_backend\s*;", block.group(1))),
+            f"application backend must own the shared ingress path {location}",
+        )
+
     if len(routed) >= 2:
         by_specificity = sorted(routed, key=lambda item: len(item[0]), reverse=True)
         positions = [nginx.find(location) for _, location in by_specificity]

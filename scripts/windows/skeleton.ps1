@@ -32,7 +32,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 Import-Module (Join-Path $PSScriptRoot 'SkeletonFirstInstall.psm1') -Force
 $layout = Get-SkeletonLayout -DataRoot $DataRoot
 if ($DataRoot) { $env:SKELETON_HOME = $layout.Root }
@@ -95,6 +95,11 @@ try {
         'status' {
             $proc = Get-SkeletonApiProcess -Layout $layout
             if ($proc) { Write-SkeletonStep "Running (pid $($proc.Id)) on http://127.0.0.1:$(Get-Port)" -Kind ok }
+            elseif (Test-Path -LiteralPath $layout.PidFile) {
+                $reason = Get-SkeletonApiIdentityFailure -Layout $layout
+                Write-SkeletonStep "API identity could not be verified. $reason The prior receipt was retained. Check the API logs before restarting." -Kind fail
+                exit 4
+            }
             else { Write-SkeletonStep 'Not running. Start it with: skeleton.ps1 start' -Kind info; exit 3 }
         }
         'doctor' { exit (Invoke-SkeletonPython -RepoRoot $RepoRoot -Layout $layout -Arguments ($common + @('doctor'))) }
@@ -116,7 +121,7 @@ try {
             exit (Invoke-SkeletonPython -RepoRoot $RepoRoot -Layout $layout -Arguments $playArgs)
         }
         'games' {
-            if (Test-SkeletonIsWindows) { Start-Process explorer.exe -ArgumentList $layout.Games }
+            if (Test-SkeletonIsWindows) { Start-Process explorer.exe -ArgumentList ('"' + $layout.Games + '"') }
             else { Write-Host $layout.Games }
         }
         'logs' {

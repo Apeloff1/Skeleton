@@ -321,6 +321,11 @@ FAMILIES: tuple[CapabilityFamily, ...] = (
                 notes="Monolith reciprocal-rank fusion beside the Jeeves cosine ranker.",
             ),
             SurfaceMember(
+                path="skeleton/memory/vector.py",
+                classification="overlapping",
+                notes="VectorStore._cosine_similarity/_python_top_k independently ranks dense retrieval hits.",
+            ),
+            SurfaceMember(
                 path="backend/routes/canon_rag.py",
                 classification="legacy_adapter",
                 notes="Lexical _score token-overlap ranker for canon chunks.",

@@ -41,6 +41,8 @@ _watchdog_task: asyncio.Task | None = None
 _stopped = False
 _tick_count: int = 0
 _restart_history: list[float] = []  # epoch seconds of recent restarts
+_watchdog_scheduled_at: float = 0.0
+_first_tick_started_at: float = 0.0
 _last_tick_at: float = 0.0
 _last_counts: dict[str, int] = {}
 
@@ -140,7 +142,11 @@ def _age_seconds(value: Any) -> float | None:
 
 async def _scan_once() -> dict:
     """One bounded sweep. Timed-out work increments stopped, never completed."""
-    global _tick_count, _restart_history
+    global _tick_count, _restart_history, _first_tick_started_at
+    # Load shedding must observe a bounded first-sweep heartbeat even while
+    # the first Mongo read is outstanding. Later sweeps use completed ticks.
+    if not _first_tick_started_at:
+        _first_tick_started_at = time.time()
     _tick_count += 1
     counts = {
         "restarted": 0,
@@ -289,17 +295,32 @@ async def _loop():
             break
 
 
-def start_watchdog() -> None:
-    global _watchdog_task, _stopped
+def start_watchdog() -> asyncio.Task | None:
+    """Return a newly owned task, or None if a live worker already owns the loop."""
+    global _watchdog_task, _stopped, _watchdog_scheduled_at
+    global _tick_count, _first_tick_started_at, _last_tick_at, _last_counts
+    loop = asyncio.get_running_loop()
     if _watchdog_task is not None and not _watchdog_task.done():
-        return
+        if _stopped or _watchdog_task.cancelling() or _watchdog_task.get_loop() is not loop:
+            raise RuntimeError("previous build watchdog has not drained")
+        return None
+
+    # Initialize the heartbeat before scheduling, including eager task factories.
+    # The rolling orphan-recovery budget belongs to the process across restarts.
+    _watchdog_scheduled_at = time.time()
+    _tick_count = 0
+    _first_tick_started_at = 0.0
+    _last_tick_at = 0.0
+    _last_counts = {}
     _stopped = False
+    worker = _loop()
     try:
-        loop = asyncio.get_event_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-    _watchdog_task = loop.create_task(_loop())
+        _watchdog_task = loop.create_task(worker, name="galaxy-build-watchdog")
+    except BaseException:
+        worker.close()
+        _stopped = True
+        raise
+    return _watchdog_task
 
 
 def stop_watchdog() -> None:
@@ -316,6 +337,8 @@ async def health_snapshot() -> dict:
         "ok": running,
         "running": running,
         "counts": dict(_last_counts),
+        "scheduled_at": _watchdog_scheduled_at or None,
+        "first_tick_started_at": _first_tick_started_at or None,
         "last_tick_at": _last_tick_at or None,
         "interval_sec": CHECK_INTERVAL_SEC,
         "snapshot_every_sec": SNAPSHOT_EVERY_SEC,

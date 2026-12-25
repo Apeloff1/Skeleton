@@ -231,15 +231,24 @@ class ResidentBatchPolicy:
     slot_spill_bytes: int = 0
     tuning: NativeResidentTuning = field(default_factory=NativeResidentTuning)
     prefix_affinity: bool = False
+    cpu_only: bool = False
 
     def __post_init__(self):
         if type(self.tuning) is not NativeResidentTuning:
             raise TypeError("immutable typed tuning required")
         if type(self.prefix_affinity) is not bool or (self.prefix_affinity and not self.slot_spill_bytes):
             raise ValueError("prefix affinity requires explicit private slot spill mode")
+        if type(self.cpu_only) is not bool:
+            raise ValueError("resident CPU mode must be explicit")
+        if self.cpu_only and (self.slots != 1 or self.gpu_layers != 0
+                or self.slot_spill_bytes != 0 or self.prefix_affinity is not False
+                or self.tuning != NativeResidentTuning()):
+            raise ValueError("CPU residency requires one slot without spill, affinity or tuning")
         bounds = (
-            (self.slots, 2, 32), (self.context_per_slot, 128, 131072),
-            (self.gpu_layers, 1, 4096), (self.max_memory_bytes, 1, 1024**4),
+            (self.slots, 1 if self.cpu_only else 2, 1 if self.cpu_only else 32),
+            (self.context_per_slot, 128, 131072),
+            (self.gpu_layers, 0 if self.cpu_only else 1, 0 if self.cpu_only else 4096),
+            (self.max_memory_bytes, 1, 1024**4),
             (self.batch_tokens, 32, 8192), (self.microbatch_tokens, 16, 8192),
             (self.timeout_seconds, 1, 1800), (self.max_session_seconds, 1, 14400),
             (self.max_batches, 1, 1024),
@@ -275,7 +284,10 @@ class ResidentGGUFBatch:
             raise ValueError("adjacent server libraries require exact pins")
         if model.config.extra_args:
             raise ValueError("resident native batching requires raw pinned deployment")
-        if model.config.gpu_layers is None or not 1 <= policy.gpu_layers <= model.config.gpu_layers:
+        if policy.cpu_only:
+            if model.config.gpu_layers != 0:
+                raise ValueError("CPU residency requires an explicit CPU model profile")
+        elif model.config.gpu_layers is None or not 1 <= policy.gpu_layers <= model.config.gpu_layers:
             raise ValueError("resident GPU request exceeds explicit model profile")
         if policy.context_per_slot > model.generation_limits()["context_window"]:
             raise ValueError("resident per-slot context exceeds model profile")
@@ -448,6 +460,11 @@ class ResidentGGUFBatch:
                     except (FileNotFoundError, ConnectionRefusedError, TimeoutError):
                         response = None
                     if isinstance(response, dict) and response.get("status") == "ok":
+                        if p.cpu_only:
+                            self._ready.set()
+                            self._logs.clear()
+                            self._assert_source()
+                            return self
                         matches = _OFFLOAD.findall(bytes(self._logs))
                         if matches:
                             actual, total = map(int, matches[-1])
@@ -458,7 +475,8 @@ class ResidentGGUFBatch:
                                 self._assert_source()
                                 return self
                     time.sleep(0.05)
-                raise LlamaCppRuntimeError("native startup requires GPU offload evidence")
+                raise LlamaCppRuntimeError("native CPU startup unavailable" if p.cpu_only
+                                           else "native startup requires GPU offload evidence")
             except BaseException:
                 self.close()
                 raise

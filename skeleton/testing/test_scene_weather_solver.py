@@ -82,7 +82,7 @@ def test_corrupted_resume_is_rejected_before_search():
     source, actions = original_weather_demo()
     checkpoint = simulate(source, actions[:1])
     bad = copy.deepcopy(checkpoint)
-    bad["state"]["weather"] = "clear"
+    bad["state"]["weather"] = "storm"
     with pytest.raises(SceneTravelError):
         plan_weather(session=bad)
 

@@ -40,7 +40,7 @@ from skeleton.contracts.conversation import (
     ConversationThread,
     ConversationThreadState,
 )
-from skeleton.persistence.mongo_source_epoch import fence_conversation_write
+from skeleton.persistence.mongo_source_epoch import RequiredSourceEpochOwner, durable_source_database, fence_conversation_write
 from skeleton.persistence.conversation_repository import (
     ConversationConflict,
     ConversationNotFound,
@@ -52,6 +52,10 @@ from skeleton.persistence.conversation_repository import (
 
 class ConversationStorageUnavailable(ConversationRepositoryError):
     """Authoritative Mongo state cannot currently be used safely."""
+
+
+class ConversationDeletionPending(ConversationStorageUnavailable):
+    """An owned deletion is fenced but has not established completion."""
 
 
 _EXECUTION_REF_PREFIXES = ("chat-request-sha256:", "ephemeral-context-sha256:", "chat-selection:")
@@ -202,7 +206,7 @@ def _message_from_doc(doc: dict[str, Any]) -> ConversationMessage:
     )
 
 
-class MongoConversationAuthority:
+class MongoConversationAuthority(RequiredSourceEpochOwner):
     """Server-authoritative conversation repository for product runtime."""
 
     def __init__(
@@ -218,7 +222,9 @@ class MongoConversationAuthority:
         governance_retention_planner: Callable[..., Awaitable[Mapping[str, Any]]] | None = None,
         memento_witness: Any | None = None,
         canonical_source_epoch: Any | None = None,
+        retirement_engine_client: EngineClient | None = None,
     ) -> None:
+        database = durable_source_database(database, canonical_source_epoch, source="conversation")
         self.database = database
         if callable(getattr(database, "with_options", None)):
             database = database.with_options(codec_options=CodecOptions(tz_aware=True, tzinfo=timezone.utc))
@@ -231,12 +237,33 @@ class MongoConversationAuthority:
         self.governance_inventory_reader = governance_inventory_reader
         self.governance_engine_target_executor = governance_engine_target_executor
         self.governance_retention_planner = governance_retention_planner
+        if retirement_engine_client is not None and type(retirement_engine_client) is not EngineClient:
+            raise TypeError("canonical retirement EngineClient required")
+        self.retirement_engine_client = retirement_engine_client
         # Optional separately administered rollback/tombstone witness for encrypted archives.
         self.memento_witness = memento_witness
         self.canonical_source_epoch = canonical_source_epoch
+        if getattr(canonical_source_epoch, "source_binding", None) is not None:
+            self.require_source_epoch(canonical_source_epoch)
         # Installed only through the trusted application lifespan.
         self.dragon_projection = None
         self.dragon_projection_outcomes = {"written": 0, "skipped": 0, "degraded": 0}
+
+    @staticmethod
+    def require_readable_thread(thread: ConversationThread) -> None:
+        if thread.state not in {ConversationThreadState.ACTIVE, ConversationThreadState.ARCHIVED}:
+            raise ConversationNotFound(thread.thread_id)
+
+    async def _source_write_preflight(self, method_name, args, kwargs):
+        first = args[0] if args else kwargs.get("thread_id")
+        thread_id = first if type(first) is str else getattr(first, "thread_id", None)
+        if type(thread_id) is not str:
+            return
+        thread = await self.get_thread(thread_id, tenant_id=kwargs["tenant_id"], owner_id=kwargs["owner_id"])
+        self.require_readable_thread(thread)
+        expected = kwargs.get("expected_thread_version", kwargs.get("expected_version"))
+        if expected is not None and (type(expected) is not int or thread.version != expected):
+            raise ConversationConflict("thread version conflict")
 
     def _dragon_outcomes(self) -> dict[str, int]:
         outcomes = getattr(self, "dragon_projection_outcomes", None)
@@ -569,12 +596,12 @@ class MongoConversationAuthority:
     ) -> Mapping[str, Any]:
         """Delete one conversation plus its explicitly linked governed records."""
 
+        if type(expected_thread_version) is not int or expected_thread_version < 1:
+            raise ValueError("exact positive thread version required")
+
         if getattr(self, "canonical_source_epoch", None) is not None:
-            # This operation may cascade to OTHER actors and storage owners.
-            # An actor-scoped epoch does not prove their deletion custody.
-            raise ConversationStorageUnavailable(
-                "protected governed deletion requires a cross-owner retirement fence"
-            )
+            return await self._delete_owned_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id,
+                expected_thread_version=expected_thread_version, reason=reason)
         initial = await self.get_thread(
             thread_id,
             tenant_id=tenant_id,
@@ -671,13 +698,285 @@ class MongoConversationAuthority:
             reason=str(reason),
         )
         return {
-            "thread": deleting.as_dict(),
+            "thread": replace(deleting, state=ConversationThreadState.DELETED, title="Deleted conversation",
+                              message_sequence=0, version=deleting.version + 1).as_dict(),
             "record_ids": list(record_ids),
             "plan_id": conversation_result["plan_id"],
             "linked_execution": (None if engine_result is None else dict(engine_result)),
             "conversation": dict(conversation_result),
             "complete": True,
         }
+
+    def verify_retirement_inventory(self) -> None:
+        from skeleton.persistence.mongo_source_epoch import _require_unshadowed_writer
+        client = getattr(self, "retirement_engine_client", None)
+        if type(client) is not EngineClient:
+            raise ConversationStorageUnavailable("owned retirement engine boundary unavailable")
+        for name in ("cancel_and_observe_drain", "request_governance_deletion", "acknowledge_governance_deletion"):
+            _require_unshadowed_writer(client, getattr(EngineClient, name), name)
+        for name in ("_owned_retirement_inventory", "_delete_owned_thread", "_delete_owned_thread_task",
+                     "_begin_owned_retirement", "_retire_owned_thread", "verify_retirement_inventory"):
+            _require_unshadowed_writer(self, getattr(MongoConversationAuthority, name), name)
+
+    async def _owned_retirement_inventory(self, thread):
+        """Bound all physical rows, including non-active branches, before mutation."""
+        from skeleton.api.engine_service import EngineExecutionCommand
+        from core.chat_sessions import checked_command
+        try:
+            groups = await self.messages.aggregate([
+                {"$match": {"thread_id": thread.thread_id}}, {"$sort": {"sequence": 1}}, {"$limit": 257},
+                {"$group": {"_id": None, "count": {"$sum": 1}, "bytes": {"$sum": {"$bsonSize": "$$ROOT"}},
+                            "rows": {"$push": "$$ROOT"}}},
+                {"$match": {"count": {"$lte": 256}, "bytes": {"$lte": 4 * 1024 * 1024}}},
+            ], allowDiskUse=False, maxTimeMS=2000).to_list(length=1)
+            if not groups:
+                if thread.message_sequence != 0 or await self.messages.find_one({"thread_id": thread.thread_id}, {"_id": 1}):
+                    raise ConversationStorageUnavailable("owned deletion exceeds its bounded inventory")
+                rows = []
+            else:
+                rows = groups[0]["rows"]
+        except PyMongoError as exc:
+            raise ConversationStorageUnavailable("owned deletion inventory unavailable or oversized") from exc
+        if (len(rows) != thread.message_sequence
+                or [row.get("sequence") for row in rows] != list(range(1, thread.message_sequence + 1))
+                or any(row.get("_commit_state", "committed") != "committed" for row in rows)):
+            raise ConversationStorageUnavailable("owned deletion canonical row inventory incomplete")
+        commands = {}
+        material = []
+        def remember(command, dispatch):
+            if (type(dispatch) is not dict or dispatch.get("state") not in {"ready", "submitting", "admitted", "withdrawn"}
+                    or type(dispatch.get("cancel_requested")) is not bool
+                    or command.operation.tenant_id != thread.tenant_id or command.operation.actor_id != thread.owner_id
+                    or "conversation:" + thread.thread_id not in command.context_seed_refs):
+                raise ConversationStorageUnavailable("owned deletion command scope or dispatch incomplete")
+            item = {"execution_id": command.execution_request.execution_id, "operation_id": command.operation.operation_id,
+                    "command_sha256": command.command_digest, "requires_drain": dispatch["state"] in {"submitting", "admitted"}}
+            previous = commands.get(item["execution_id"])
+            if previous is not None and previous != item:
+                raise ConversationStorageUnavailable("owned deletion execution identity ambiguous")
+            commands[item["execution_id"]] = item
+        for row in rows:
+            message = _message_from_doc(row)
+            if message.author_type is ConversationAuthorType.USER:
+                metadata, legacy = row.get("_chat_execution"), None
+                if metadata is not None:
+                    bound = replace(message, attachment_refs=self._bound_user_request_refs(message, row))
+                    command = checked_command(metadata, thread=thread, user_message=bound,
+                        tenant_id=thread.tenant_id, owner_id=thread.owner_id)
+                    remember(command, row.get("_chat_dispatch"))
+                    legacy = command.as_dict()
+                if row.get("_chat_engine_command") is not None:
+                    raw = self._user_engine_command(message, row, tenant_id=thread.tenant_id,
+                        owner_id=thread.owner_id, thread_data_class=thread.data_class)
+                    if legacy is not None and legacy != raw:
+                        raise ConversationStorageUnavailable("owned deletion command bindings differ")
+                    remember(EngineExecutionCommand.from_dict(raw), row.get("_chat_dispatch"))
+                elif metadata is None and ("chat-prepared-execution:v1" in message.attachment_refs
+                        or row.get("_chat_dispatch") is not None):
+                    raise ConversationStorageUnavailable("owned deletion accepted command missing")
+            requests = row.get("_regeneration_requests", {})
+            dispatches = row.get("_regeneration_dispatch", {})
+            if (type(requests) is not dict or len(requests) > 16 or type(dispatches) is not dict
+                    or set(requests) != set(dispatches)):
+                raise ConversationStorageUnavailable("owned deletion regeneration inventory incomplete")
+            for key, raw in requests.items():
+                record = self._regeneration_record(raw, thread_id=thread.thread_id, message_id=message.message_id,
+                    idempotency_key=raw.get("idempotency_key") if type(raw) is dict else "")
+                if key != hashlib.sha256(record["idempotency_key"].encode()).hexdigest():
+                    raise ConversationStorageUnavailable("owned deletion regeneration key differs")
+                command = EngineExecutionCommand.from_dict(record["command"])
+                if (command.as_dict() != record["command"] or command.compiled_context.turn_id != record["causal_user_message_id"]
+                        or type(dispatches[key]) is not dict
+                        or dispatches[key].get("record_digest") != record["record_digest"]):
+                    raise ConversationStorageUnavailable("owned deletion regeneration command differs")
+                remember(command, dispatches[key])
+            material.append({key: value for key, value in row.items()
+                             if key not in {"_chat_dispatch", "_regeneration_dispatch"}})
+        if len(commands) > 64:
+            raise ConversationStorageUnavailable("owned deletion exceeds execution bound")
+        encoded = json.dumps(material, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            allow_nan=False, default=lambda value: _bson_datetime(value).isoformat()).encode()
+        if len(encoded) > 4 * 1024 * 1024:
+            raise ConversationStorageUnavailable("owned deletion inventory exceeds byte bound")
+        return rows, tuple(commands[key] for key in sorted(commands)), hashlib.sha256(encoded).hexdigest()
+
+    async def _delete_owned_thread(self, thread_id, **kwargs):
+        cancelled = asyncio.Event()
+        task = asyncio.create_task(self._delete_owned_thread_task(thread_id, cancelled=cancelled, **kwargs),
+            name="owned-conversation-retirement")
+        interrupted = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                interrupted = True
+                cancelled.set()
+            except Exception:
+                break
+        if interrupted:
+            task.exception()
+            raise asyncio.CancelledError
+        try:
+            return task.result()
+        except (ConversationNotFound, ConversationConflict, ConversationStorageUnavailable):
+            raise
+        except Exception as exc:
+            raise ConversationStorageUnavailable("owned deletion state or acknowledgement unavailable") from exc
+
+    async def _delete_owned_thread_task(self, thread_id, *, tenant_id, owner_id, expected_thread_version, reason, cancelled):
+        self.verify_retirement_inventory()
+        epoch = self.canonical_source_epoch
+        observed = await epoch.read_epoch(tenant_id=tenant_id, actor_id=owner_id, context_id=thread_id)
+        thread = await self.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+        document = await self.threads.find_one(self._authorized_filter(thread_id, tenant_id=tenant_id, owner_id=owner_id))
+        retained = document.get("_owned_retirement") if type(document) is dict else None
+        if thread.state is ConversationThreadState.DELETED:
+            if (type(retained) is not dict or retained.get("complete") is not True
+                    or expected_thread_version not in {retained.get("expected_thread_version"), thread.version}):
+                raise ConversationConflict("owned deletion replay identity differs")
+            return {"thread": thread.as_dict(), "record_ids": retained["record_ids"], "plan_id": retained["plan_id"],
+                    "linked_execution": None, "conversation": {"acknowledgements": retained["acknowledgements"]}, "complete": True}
+        rows, commands, inventory = await self._owned_retirement_inventory(thread)
+        if thread.state is ConversationThreadState.DELETING:
+            if (type(retained) is not dict or retained.get("schema") != "skeleton.owned-thread-retirement.v1"
+                    or retained.get("expected_thread_version") != expected_thread_version
+                    or retained.get("inventory_sha256") != inventory or retained.get("complete") is not False):
+                raise ConversationConflict("owned deletion recovery identity differs")
+            # Dispatches were withdrawn atomically when DELETING was fenced.
+            if retained.get("commands") != list(commands):
+                raise ConversationConflict("owned deletion accepted execution inventory changed")
+        else:
+            if thread.version != expected_thread_version:
+                raise ConversationConflict("thread version conflict")
+            if cancelled.is_set():
+                raise ConversationDeletionPending("owned deletion cancelled before source withdrawal")
+            async with epoch.writer(tenant_id=tenant_id, actor_id=owner_id, expected_epoch=observed):
+                thread = await self._begin_owned_retirement(thread_id, tenant_id=tenant_id, owner_id=owner_id,
+                    expected_thread_version=expected_thread_version, inventory_sha256=inventory,
+                    commands=commands, rows=rows, cancelled=cancelled)
+        semaphore = asyncio.Semaphore(8)
+        async def drain(command):
+            if not command["requires_drain"]:
+                return
+            async with semaphore:
+                receipt = await self.retirement_engine_client.cancel_and_observe_drain(command["execution_id"],
+                    actor_id=owner_id, tenant_id=tenant_id, reason="owned-conversation-deletion", timeout_s=3.0)
+                if receipt.get("operation_id") != command["operation_id"] or receipt.get("drained") is not True:
+                    raise ConversationDeletionPending("owned execution drainage differs")
+        results = await asyncio.gather(*(drain(command) for command in commands), return_exceptions=True)
+        if any(isinstance(result, BaseException) for result in results) or cancelled.is_set():
+            raise ConversationDeletionPending("owned deletion awaits exact execution drainage")
+        ids = [thread_id, *[row["_id"] for row in rows]]
+        plan = await self.retirement_engine_client.request_governance_deletion(
+            tenant_id=tenant_id, record_ids=ids, reason="owned-conversation-deletion")
+        expected = {thread_id: "conversation-thread://" + thread_id}
+        expected.update({row["_id"]: "conversation-message://" + thread_id + "/" + row["_id"] for row in rows})
+        actions = plan.get("actions") if type(plan) is dict else None
+        if (type(plan) is not dict or plan.get("tenant_id") != tenant_id
+                or type(plan.get("plan_id")) is not str or not plan["plan_id"]
+                or type(actions) is not list or len(actions) != len(expected)
+                or {action.get("record_id") for action in actions if type(action) is dict} != set(expected)
+                or any(type(action) is not dict or action.get("tenant_id") != tenant_id
+                       or action.get("target") != "conversation"
+                       or action.get("source_ref") != expected.get(action.get("record_id")) for action in actions)):
+            raise ConversationDeletionPending("owned deletion governance plan differs")
+        if cancelled.is_set():
+            raise ConversationDeletionPending("owned deletion cancelled before content retirement")
+        observed = await epoch.read_epoch(tenant_id=tenant_id, actor_id=owner_id, context_id=thread_id)
+        async with epoch.writer(tenant_id=tenant_id, actor_id=owner_id, expected_epoch=observed):
+            return await self._retire_owned_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id,
+                expected_thread_version=expected_thread_version, inventory_sha256=inventory, plan=plan,
+                cancelled=cancelled)
+
+    @fence_conversation_write
+    async def _begin_owned_retirement(self, thread_id, *, tenant_id, owner_id, expected_thread_version,
+                                      inventory_sha256, commands, rows, cancelled):
+        thread = await self.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+        _, _, current = await self._owned_retirement_inventory(thread)
+        if thread.version != expected_thread_version or current != inventory_sha256 or cancelled.is_set():
+            raise ConversationConflict("owned deletion inventory changed before source withdrawal")
+        retirement = {"schema": "skeleton.owned-thread-retirement.v1", "expected_thread_version": expected_thread_version,
+                      "inventory_sha256": inventory_sha256, "commands": list(commands), "complete": False}
+        changed = await self.threads.find_one_and_update({**self._authorized_filter(thread_id, tenant_id=tenant_id, owner_id=owner_id),
+            "version": expected_thread_version, "state": {"$in": ["active", "archived"]}},
+            {"$set": {"state": "deleting", "updated_at": _utcnow(), "_owned_retirement": retirement},
+             "$inc": {"version": 1}}, return_document=ReturnDocument.AFTER)
+        if changed is None:
+            raise ConversationConflict("owned deletion source withdrawal CAS lost")
+        for row in rows:
+            changes = {}
+            if type(row.get("_chat_dispatch")) is dict:
+                state = row["_chat_dispatch"]
+                changes["_chat_dispatch"] = {**state, "cancel_requested": True,
+                    "state": "withdrawn" if state["state"] == "ready" else state["state"]}
+            for key, state in row.get("_regeneration_dispatch", {}).items():
+                changes["_regeneration_dispatch." + key] = {**state, "cancel_requested": True,
+                    "state": "withdrawn" if state["state"] == "ready" else state["state"]}
+            if changes:
+                acknowledged = await self.messages.update_one({"_id": row["_id"], "thread_id": thread_id}, {"$set": changes})
+                if acknowledged.matched_count != 1:
+                    raise ConversationStorageUnavailable("owned deletion dispatch withdrawal uncertain")
+        if cancelled.is_set():
+            raise ConversationDeletionPending("owned source withdrawal acknowledgement uncertain")
+        return _thread_from_doc(changed)
+
+    @fence_conversation_write
+    async def _retire_owned_thread(self, thread_id, *, tenant_id, owner_id, expected_thread_version,
+                                   inventory_sha256, plan, cancelled):
+        thread = await self.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+        rows, _, current = await self._owned_retirement_inventory(thread)
+        document = await self.threads.find_one(self._authorized_filter(thread_id, tenant_id=tenant_id, owner_id=owner_id))
+        retirement = document.get("_owned_retirement") if type(document) is dict else None
+        if (thread.state is not ConversationThreadState.DELETING or current != inventory_sha256
+                or type(retirement) is not dict or retirement.get("expected_thread_version") != expected_thread_version
+                or retirement.get("inventory_sha256") != inventory_sha256 or cancelled.is_set()):
+            raise ConversationConflict("owned deletion inventory changed before content retirement")
+        await self._delete_dragon_projection(tenant_id=tenant_id, owner_id=owner_id, thread_id=thread_id)
+        if "_sealed_memento_head" in document:
+            from skeleton.persistence.mongo_memento_repository import MongoMementoAuthority, memento_retirement_requires_witness
+            memento = MongoMementoAuthority(self)
+            if memento_retirement_requires_witness(document, witness_present=self.memento_witness is not None):
+                from skeleton.persistence.sealed_memento_witness import WitnessedMongoMementoAuthority
+                await WitnessedMongoMementoAuthority(memento, witness=self.memento_witness).retire_bound_thread(
+                    tenant_id=tenant_id, owner_id=owner_id, thread_id=thread_id,
+                    binding_digest=document.get("_sealed_memento_binding"))
+            else:
+                await memento.retire_thread(tenant_id=tenant_id, owner_id=owner_id, thread_id=thread_id)
+        acknowledgements = []
+        for row in rows:
+            changed = await self.messages.delete_one({"_id": row["_id"], "thread_id": thread_id, "sequence": row["sequence"]})
+            if changed.deleted_count != 1:
+                raise ConversationStorageUnavailable("owned message retirement uncertain")
+        deleted = replace(thread, state=ConversationThreadState.DELETED, title="Deleted conversation",
+                          message_sequence=0, updated_at=_utcnow(), version=thread.version + 1)
+        record_ids = [thread_id, *[row["_id"] for row in rows]]
+        header = _thread_doc(deleted)
+        header["_owned_retirement"] = {**retirement, "plan_id": plan["plan_id"], "record_ids": record_ids,
+                                       "commands": [], "complete": False}
+        changed = await self.threads.replace_one({**self._authorized_filter(thread_id, tenant_id=tenant_id, owner_id=owner_id),
+            "state": "deleting", "version": thread.version}, header)
+        if changed.modified_count != 1:
+            raise ConversationStorageUnavailable("owned deleted header publication uncertain")
+        for record_id in record_ids:
+            receipt = await self.retirement_engine_client.acknowledge_governance_deletion(tenant_id=tenant_id,
+                plan_id=plan["plan_id"], record_id=record_id, target="conversation")
+            if (type(receipt) is not dict or receipt.get("plan_id") != plan["plan_id"]
+                    or receipt.get("record_id") != record_id or receipt.get("target") != "conversation"
+                    or receipt.get("state") != "deleted"):
+                raise ConversationStorageUnavailable("owned deletion governance acknowledgement differs")
+            acknowledgements.append(receipt)
+        if cancelled.is_set():
+            raise ConversationDeletionPending("owned deletion acknowledgement uncertain")
+        changed = await self.threads.update_one({**self._authorized_filter(thread_id, tenant_id=tenant_id, owner_id=owner_id),
+            "state": "deleted", "version": deleted.version}, {"$set": {
+                "_owned_retirement.complete": True, "_owned_retirement.acknowledgements": acknowledgements}})
+        if changed.modified_count != 1:
+            raise ConversationStorageUnavailable("owned deletion final receipt uncertain")
+        stored = await self.threads.find_one(self._authorized_filter(thread_id, tenant_id=tenant_id, owner_id=owner_id))
+        if type(stored) is not dict or stored.get("version") != deleted.version or cancelled.is_set():
+            raise ConversationStorageUnavailable("owned deletion final header acknowledgement uncertain")
+        return {"thread": _thread_from_doc(stored).as_dict(), "record_ids": record_ids, "plan_id": plan["plan_id"],
+                "linked_execution": None, "conversation": {"acknowledgements": acknowledgements}, "complete": True}
 
     async def execute_due_retention(
         self,
@@ -1774,8 +2073,36 @@ class MongoConversationAuthority:
             for record in rows
         ]
 
-    @fence_conversation_write
+    async def chat_dispatch_state(
+        self, thread_id, message_id, *, tenant_id, owner_id, record_digest,
+    ):
+        """Read dispatch metadata without acquiring or advancing a writer epoch."""
+        thread = await self.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+        try:
+            doc = await self.messages.find_one({"_id": message_id, "thread_id": thread_id,
+                "sequence": {"$lte": thread.message_sequence}, "_chat_execution.record_digest": record_digest})
+        except PyMongoError as exc:
+            raise ConversationStorageUnavailable("chat admission state is unavailable") from exc
+        return None if doc is None else doc.get("_chat_dispatch")
+
     async def chat_dispatch(
+        self, thread_id, message_id, *, tenant_id, owner_id, record_digest, action="read",
+    ):
+        current = await self.chat_dispatch_state(thread_id, message_id,
+            tenant_id=tenant_id, owner_id=owner_id, record_digest=record_digest)
+        if action == "read":
+            return current
+        if current is not None and (
+                action in {"claim", "admitted"} and current.get("state") == "admitted"
+                or action == "cancel" and current.get("cancel_requested") is True):
+            # Exact resume/poll/cancel acknowledgement is read-only. All actual
+            # transitions below remain in the inventoried durable writer.
+            return current
+        return await self._mutate_chat_dispatch(thread_id, message_id,
+            tenant_id=tenant_id, owner_id=owner_id, record_digest=record_digest, action=action)
+
+    @fence_conversation_write
+    async def _mutate_chat_dispatch(
         self, thread_id, message_id, *, tenant_id, owner_id, record_digest, action="read"
     ):
         """Serialize original command admission and owner cancellation on its row."""
@@ -1815,8 +2142,6 @@ class MongoConversationAuthority:
                     {"$set": {"_chat_dispatch.state": "admitted"}},
                     return_document=ReturnDocument.AFTER,
                 )
-            elif action == "read":
-                doc = await self.messages.find_one(query)
             else:
                 raise ValueError("unsupported chat dispatch transition")
         except PyMongoError as exc:
@@ -2047,11 +2372,12 @@ class MongoConversationAuthority:
             if not thread_id:
                 continue
             try:
-                await self.get_thread(
+                thread = await self.get_thread(
                     thread_id,
                     tenant_id=tenant,
                     owner_id=owner,
                 )
+                self.require_readable_thread(thread)
             except ConversationNotFound:
                 continue
             return _message_from_doc(doc)
@@ -2074,6 +2400,7 @@ class MongoConversationAuthority:
             thread = await self._recover_prepared(
                 thread_id, tenant_id=tenant_id, owner_id=owner_id,
             )
+        self.require_readable_thread(thread)
         if isinstance(after_sequence, bool) or not isinstance(after_sequence, int) or after_sequence < 0:
             raise ValueError("after_sequence must be a non-negative integer")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
@@ -2101,6 +2428,10 @@ class MongoConversationAuthority:
             )
         except PyMongoError as exc:
             raise ConversationStorageUnavailable("conversation storage is unavailable") from exc
+        current = await self.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+        self.require_readable_thread(current)
+        if current.version != thread.version:
+            raise ConversationConflict("conversation changed during message read")
         return tuple(_message_from_doc(doc) for doc in docs)
 
     async def active_transcript(
@@ -2116,6 +2447,7 @@ class MongoConversationAuthority:
             thread = await self._recover_prepared(
                 thread_id, tenant_id=tenant_id, owner_id=owner_id,
             )
+        self.require_readable_thread(thread)
         if thread.message_sequence == 0:
             return ()
         query = {"thread_id": thread_id, "sequence": {"$lte": thread.message_sequence}}
@@ -2176,6 +2508,10 @@ class MongoConversationAuthority:
                 raise ConversationStorageUnavailable("conversation lineage parent ordering differs")
             current = parent
         lineage.reverse()
+        latest = await self.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+        self.require_readable_thread(latest)
+        if latest.version != thread.version:
+            raise ConversationConflict("conversation changed during transcript read")
         return tuple(lineage)
 
     @fence_conversation_write
@@ -2909,6 +3245,7 @@ class MongoConversationAuthority:
                 thread = await self._recover_prepared(
                     thread_id, tenant_id=tenant_id, owner_id=owner_id,
                 )
+            self.require_readable_thread(thread)
             if expected_thread_version is not None and thread.version != expected_thread_version:
                 raise ConversationConflict("thread version conflict; reconstruct the current conversation")
             messages, cursor, tip = await self._active_lineage_page(
@@ -3274,11 +3611,13 @@ conversation_authority = MongoConversationAuthority(
     governance_retention_planner=(
         None if _conversation_engine_client is None else _conversation_engine_client.plan_governance_retention
     ),
+    retirement_engine_client=_conversation_engine_client,
 )
 
 
 __all__ = [
     "ConversationStorageUnavailable",
+    "ConversationDeletionPending",
     "MongoConversationAuthority",
     "conversation_authority",
 ]

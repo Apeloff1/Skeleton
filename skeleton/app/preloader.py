@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from skeleton.app.assembly import checks_ok, find_repo_root, preflight
+from skeleton.app.assembly import checks_ok, find_repo_root, preflight, runtime_directory
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -248,7 +248,7 @@ def inspect_host(
         )
     )
 
-    env_exists = (root / ".env").is_file()
+    env_exists = (runtime_directory(root) / ".env").is_file()
     checks.append(
         PreloadCheck(
             code="host:env",

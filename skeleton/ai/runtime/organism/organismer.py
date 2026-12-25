@@ -98,6 +98,7 @@ class Organismer:
         url: str = "",
         live_cdx: bool = False,
     ) -> Dict[str, Any]:
+        stimulus = stimulus.strip() or "plan"
         self.steps += 1
         eta = cosine_lr(min(self.steps, 64), 64, base=0.28, floor=0.08)
         social = ingest(stimulus, live=live_cdx)
@@ -227,6 +228,7 @@ class Organismer:
                 "pressure": (adapt_card or {}).get("pressure"),
                 "coverage": card["coverage"]["score"],
             }
+            topic_key = (hit or stimulus.split()[0])[:80]
             line: Dict[str, Any] = {}
             if self.persist_on:
                 ids = list(gxy.get("atom_ids") or [])
@@ -234,7 +236,7 @@ class Organismer:
                     "kind": "organism-write",
                     "decision": decision,
                     "url": cite,
-                    "topic": (hit or stimulus)[:80],
+                    "topic": topic_key,
                     "G": self.G,
                     "atoms": ",".join(ids)[:160],
                 }, root=self.root)
@@ -243,14 +245,14 @@ class Organismer:
                     "kind": "organism-write",
                     "decision": decision,
                     "url": cite,
-                    "topic": (hit or stimulus)[:80],
+                    "topic": topic_key,
                     "G": self.G,
                     "atoms": ",".join(ids)[:160],
                 }, root=self.root)
                 from skeleton.organism.chronicle import record as chronicle_record
                 card["chronicle"] = chronicle_record(self, {
                     "book": "journal",
-                    "topic": (hit or stimulus)[:80],
+                    "topic": topic_key,
                     "decision": decision,
                     "code": decision,
                     "url": cite,

@@ -3,9 +3,10 @@
  * forgeOperator/runReport helpers over the last EngineRunPayload.
  */
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { Banner, Card, Meter, SectionTitle, StatusPill } from '../../skeletonForge/components/primitives';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Banner, Button, Card, Meter, SectionTitle, StatusPill } from '../../skeletonForge/components/primitives';
 import { C, TONE_COLOR } from '../../skeletonForge/components/theme';
+import type { GodotDownload } from '../../forgeGateway/useGodotDownload';
 import type { Tone } from '../../skeletonForge/run';
 import type { EngineRunPayload, EngineRunRequest } from '../types';
 import {
@@ -24,6 +25,7 @@ export interface RunReportPanelProps {
   request?: Partial<EngineRunRequest> | null;
   /** Whether a seal header was attached to the request (never the secret itself). */
   sealAttached?: boolean;
+  download?: GodotDownload;
   testID?: string;
 }
 
@@ -47,7 +49,7 @@ function playtestTone(state: string): Tone {
   return 'idle';
 }
 
-export default function RunReportPanel({ payload, request, sealAttached = false, testID }: RunReportPanelProps) {
+export default function RunReportPanel({ payload, request, sealAttached = false, download, testID }: RunReportPanelProps) {
   const verdict = React.useMemo(() => operatorVerdict(payload, request ?? undefined), [payload, request]);
   const playtest = React.useMemo(
     () => playtestVerdict(payload, request?.playtest),
@@ -76,6 +78,10 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
   }
 
   const runId = payload.run?.run_id;
+  const blueprint = request?.include_files && payload.succeeded && payload.structured_export?.target === request.target
+    ? payload.structured_export : undefined;
+  const content = blueprint && payload.files?.[blueprint.path];
+  const dataOnly = request?.target === 'json' || request?.target === 'yaml';
   const sealStage = stages.find((s) => s.name === 'seal');
   const sealOk = sealStage?.state === 'ok' || sealStage?.state === 'retried';
 
@@ -109,7 +115,7 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
           />
         </View>
         <Text style={st.detail}>
-          Request seal header: {sealAttached ? 'attached (caller-supplied)' : 'not attached'}
+          Request authorization · {sealAttached ? 'Direct operator seal' : 'Signed-in Forge gateway'}
           {payload.ledger
             ? ` · ledger ${payload.ledger.valid ? 'valid' : 'INVALID'} @ height ${payload.ledger.height}`
             : ''}
@@ -117,22 +123,73 @@ export default function RunReportPanel({ payload, request, sealAttached = false,
         {sealStage?.error ? <Banner tone="bad">{sealStage.error}</Banner> : null}
       </Card>
 
-      <Card label="Playtest" testID="operator-report-playtest">
-        <View style={st.head}>
-          <Text style={st.cardTitle}>Playtest</Text>
-          <StatusPill tone={playtestTone(playtest.state)} label={playtest.label} testID="operator-playtest-status" />
-        </View>
-        <Text style={st.detail}>{playtest.detail}</Text>
-        <View style={st.facts}>
-          <Fact k="Mode" v={String(playtest.mode)} />
-          <Fact k="Gating" v={playtest.gating ? 'yes' : 'no'} />
-          <Fact k="Frames" v={playtest.frames == null ? '—' : String(playtest.frames)} />
-          <Fact k="Binary" v={playtest.binarySource ?? '—'} />
-        </View>
-        {playtest.errors.length ? (
-          <Banner tone="bad">{playtest.errors.slice(0, 3).join('\n')}</Banner>
-        ) : null}
-      </Card>
+      {request?.target === 'godot' && payload.succeeded ? (
+        <Card label="Godot project" testID="operator-report-godot">
+          {download?.onExport && !sealAttached && payload.source_export?.status === 'ready' ? (
+            <>
+              <Text style={st.cardTitle}>Godot source ZIP · {payload.source_export.file_count} files</Text>
+              <Text selectable style={st.muted}>Source manifest SHA-256 {payload.source_export.manifest_sha256}</Text>
+              <Text style={st.detail}>Extract the ZIP, import project.godot into Godot 4.4 or later and press F5 to play locally.</Text>
+              <Button label="Save or share Godot ZIP" onPress={download.onExport}
+                busy={download.exportBusy} disabled={download.exportBusy} testID="operator-godot-download" />
+              {download.exportError ? <Banner tone="bad">{download.exportError}</Banner> : null}
+            </>
+          ) : (
+            <Banner tone="warn">{sealAttached ? 'Direct engine runs are report-only. Use the signed-in gateway for source exports.'
+              : 'This result has no verified source ZIP. The report remains available.'}</Banner>
+          )}
+        </Card>
+      ) : null}
+
+      {blueprint && content ? (
+        <Card label="Verified blueprint" testID="operator-report-blueprint">
+          <Text style={st.cardTitle}>{blueprint.path} · {blueprint.bytes} bytes</Text>
+          <Text style={st.detail}>Data only. The checksum matches the emitted blueprint.</Text>
+          <Text selectable style={st.muted}>SHA-256 {blueprint.sha256}</Text>
+          {Platform.OS === 'web' ? (
+            <Button label="Download blueprint" tone="secondary" onPress={() => {
+              const blob = new Blob([content], { type: blueprint.target === 'json' ? 'application/json' : 'application/yaml' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              try {
+                link.href = url;
+                link.download = blueprint.path;
+                document.body.appendChild(link);
+                link.click();
+              } finally {
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
+              }
+            }} testID="operator-blueprint-download" />
+          ) : (
+            <Text selectable style={st.detail} accessibilityLabel="Select blueprint text to copy">{content}</Text>
+          )}
+        </Card>
+      ) : null}
+
+      {dataOnly ? (
+        <Card label="Blueprint format" testID="operator-report-data">
+          <Text style={st.cardTitle}>{request.target?.toUpperCase()} blueprint</Text>
+          <Text style={st.detail}>This format stores design data. Choose Godot in Compose / Run to build and play a project.</Text>
+        </Card>
+      ) : (
+        <Card label="Playtest" testID="operator-report-playtest">
+          <View style={st.head}>
+            <Text style={st.cardTitle}>Playtest</Text>
+            <StatusPill tone={playtestTone(playtest.state)} label={playtest.label} testID="operator-playtest-status" />
+          </View>
+          <Text style={st.detail}>{playtest.detail}</Text>
+          <View style={st.facts}>
+            <Fact k="Mode" v={String(playtest.mode)} />
+            <Fact k="Gating" v={playtest.gating ? 'yes' : 'no'} />
+            <Fact k="Frames" v={playtest.frames == null ? '—' : String(playtest.frames)} />
+            <Fact k="Binary" v={playtest.binarySource ?? '—'} />
+          </View>
+          {playtest.errors.length ? (
+            <Banner tone="bad">{playtest.errors.slice(0, 3).join('\n')}</Banner>
+          ) : null}
+        </Card>
+      )}
 
       <Card label="Repair" testID="operator-report-repair">
         <View style={st.head}>

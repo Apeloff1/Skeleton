@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
-from pydantic import Field, model_validator
+from pydantic import Field, StrictInt, model_validator
 
 from core.game_studio_tools import execute_studio_command
 from routes.game_learning import Request, _call, _scope
@@ -31,6 +31,44 @@ class StudioToolRequest(Request):
 async def catalog(user=Depends(get_current_user)):
     _scope(user)
     return studio_command_catalog()
+
+
+@router.get("/playtest")
+async def playtest(user=Depends(get_current_user)):
+    """Manual review criteria only. Never receive game content or observations."""
+    _scope(user)
+    from skeleton.jeeves.playtest_evidence import playtest_catalog
+
+    return playtest_catalog()
+
+
+class MechanicPreviewRequest(Request):
+    family: str = Field(pattern="^[a-z][a-z0-9_]{0,29}$", max_length=30, strict=True)
+    variant: int = Field(ge=1, le=150, strict=True)
+    controls: dict[str, StrictInt] = Field(max_length=3)
+
+
+@router.get("/mechanics")
+def mechanics(user=Depends(get_current_user)):
+    """Read-only design options. Import the registry on demand on a worker."""
+    _scope(user)
+    from skeleton.jeeves.ecosystem.mechanics import mechanic_catalog
+
+    return mechanic_catalog()
+
+
+@router.post("/mechanics/preview")
+def preview_mechanic(body: MechanicPreviewRequest, user=Depends(get_current_user)):
+    """Run one local rule with bounded numeric inputs and no project access."""
+    _scope(user)
+    from skeleton.jeeves.ecosystem.mechanics import InvalidMechanic, mechanic_preview
+
+    try:
+        return mechanic_preview(body.family, body.variant, body.controls)
+    except InvalidMechanic as exc:
+        raise HTTPException(422, detail=str(exc)) from None
+    except (ImportError, AttributeError, RuntimeError) as exc:
+        raise HTTPException(503, detail="This mechanic is unavailable in this installation.") from exc
 
 
 @router.post("/execute")

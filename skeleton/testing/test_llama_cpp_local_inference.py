@@ -718,7 +718,7 @@ def test_effective_role_format_enters_cache_identity_only_for_recognized_profile
     captured = []
 
     def capture(value):
-        if isinstance(value, dict) and value.get("schema") == "skeleton.llama-cpp.execution-profile.v1":
+        if isinstance(value, dict) and value.get("schema") == "skeleton.llama-cpp.execution-profile.v2":
             captured.append(dict(value))
         return original_digest(value)
 
@@ -727,6 +727,10 @@ def test_effective_role_format_enters_cache_identity_only_for_recognized_profile
     backend = LlamaCppModel(config)
     actual = backend.execution_profile_digest
     corrected_profile = captured[-1]
+    assert corrected_profile["sampling_policy"] == "deployment-default-explicit-request-v1"
+    assert corrected_profile["model"] == backend.model_digest
+    assert corrected_profile["runtime"] == backend.runtime_digest
+    assert corrected_profile["temperature"] == float(config.temperature)
     assert corrected_profile.pop("prompt_format") == "skeleton.chatml.coding.v1"
     assert actual != original_digest(corrected_profile)  # Historical single-user-blob cache cannot match.
     raw = LlamaCppModel(replace(config, extra_args=()))

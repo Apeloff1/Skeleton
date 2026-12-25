@@ -84,11 +84,14 @@ if (-not $SourceManifest.required_paths) {
 $RuntimePaths = @(
     ".dockerignore",
     "Dockerfile.dockerignore",
+    "Dockerfile.guarded",
+    "Dockerfile.guarded.dockerignore",
     ".env.example",
     "Dockerfile",
     "README.md",
     "docker-compose.yml",
     "docker-compose.hot.yml",
+    "docker-compose.guarded.yml",
     "pyproject.toml",
     "requirements.txt",
     "backend",
@@ -113,6 +116,8 @@ $RuntimePaths = @(
     "docs/AI_APP_CONSTRUCTION_MANUAL.md",
     # Lifecycle refusals must point to recovery guidance in the installed payload.
     "docs/APP_ASSEMBLY.md",
+    # Installed guarded-role commands must retain their exact public guide.
+    "docs/install",
     "docs/ai/FIRST_INSTALL_AI_AND_CRAWLER.md",
     "docs/ai/LOCAL_CODING_PROFILE.md",
     "machine/manifest.json",
@@ -264,7 +269,8 @@ if ($PathBudgetViolations.Count -gt 0) {
 }
 
 Write-Host "==> Building standalone Skeleton.exe"
-& python -m pip install --disable-pip-version-check --no-input "pyinstaller==6.22.3" "pydantic>=2.14.0,<3" "pydantic-settings>=2.15.0,<3"
+$NativeDependencies = Join-Path $PayloadDir "packaging\windows\native-constraints.txt"
+& python -m pip install --disable-pip-version-check --no-input --requirement $NativeDependencies "pyinstaller==6.22.3" "pydantic[email]>=2.14.4,<3"
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller/runtime dependency installation failed"
 }
@@ -280,7 +286,14 @@ $PyInstallerArgs = @(
     "--workpath", $LauncherWork,
     "--specpath", $LauncherSpec,
     "--paths", $PayloadDir,
+    "--additional-hooks-dir", (Join-Path $PayloadDir "packaging\windows\hooks"),
     "--collect-data", "skeleton.app",
+    "--collect-data", "skeleton.forge",
+    "--hidden-import", "skeleton.forge.expedition_profiles",
+    "--collect-data", "skeleton.audio.eras.caps",
+    "--collect-submodules", "skeleton.audio.eras.caps",
+    "--collect-data", "skeleton.cue.gb46.caps",
+    "--collect-submodules", "skeleton.cue.gb46.caps",
     "--hidden-import", "skeleton.app.health",
     "--hidden-import", "skeleton.app.installer",
     "--hidden-import", "skeleton.app.preloader",

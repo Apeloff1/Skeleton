@@ -45,6 +45,7 @@ def dispatch(org=None, stimulus: str = "", *, neo=None) -> Dict[str, Any]:
         if prev.get("hash") == stim_hash:
             out = dict(prev)
             out["reused"] = 1
+            out["ok"] = 1
             out["n"] = 0
             out["skip"] = list(EDGES)
             return out
@@ -67,13 +68,24 @@ def dispatch(org=None, stimulus: str = "", *, neo=None) -> Dict[str, Any]:
         skip.update({"prefill", "decode", "place"})
     trace: List[Dict[str, Any]] = []
     ctx: Dict[str, Any] = {}
+    details: Dict[str, Any] = {}
+    failed = None
     for stage in EDGES:
+        if failed:
+            skip.add(stage)
         if stage in skip:
             trace.append({"stage": stage, "skipped": 1})
             continue
-        card = _stage(stage, org, stim, neo=neo, ctx=ctx)
+        card = _stage(stage, org, stim, neo=neo, ctx=ctx, profile=profile)
         if stage == "prefill":
             ctx = card
+        elif stage == "decode":
+            details.update(think=card.get("think", 0), loop_run=card.get("loop", ""),
+                           loop_family=card.get("loop_family", ""))
+        elif stage == "stock" and card.get("kind") == "follow":
+            details["follow"] = {"kind": "follow", "seen": card["seen"], "stored_prose": 0}
+        if not card.get("ok", 1):
+            failed = stage
         item = {"stage": stage, "kind": card.get("kind"), "ok": card.get("ok", 1)}
         if card.get("n") is not None:
             item["n"] = card.get("n")
@@ -84,6 +96,9 @@ def dispatch(org=None, stimulus: str = "", *, neo=None) -> Dict[str, Any]:
         "n": len([t for t in trace if not t.get("skipped")]),
         "skip": sorted(skip),
         "trace": trace,
+        "ctx_reused": int(bool(ctx.get("reused"))),
+        "ok": int(failed is None),
+        **details,
         "ctx_n": ctx.get("n") or 0,
         "mix": ctx.get("mix") or 0,
         "kernel_n": next((t.get("n") or t.get("ok") for t in trace if t.get("stage") == "kernel"), 0),
@@ -91,6 +106,9 @@ def dispatch(org=None, stimulus: str = "", *, neo=None) -> Dict[str, Any]:
         "reused": 0,
         "stored_prose": 0,
     }
+    if failed:
+        out["error"] = f"{failed}-failed"
+        return out
     try:
         persist(out, root=getattr(org, "root", None))
     except Exception:
@@ -143,7 +161,7 @@ def last(root=None) -> Dict[str, Any]:
         return {"kind": "runtime", "n": 0, "stored_prose": 0}
 
 
-def _stage(name: str, org, stim: str, *, neo=None, ctx: Dict[str, Any]) -> Dict[str, Any]:
+def _stage(name: str, org, stim: str, *, neo=None, ctx: Dict[str, Any], profile: str = "mobile") -> Dict[str, Any]:
     if name == "admit":
         from skeleton.organism.laws import laws_card
         card = laws_card(org.galaxy.mesh)
@@ -185,12 +203,13 @@ def _stage(name: str, org, stim: str, *, neo=None, ctx: Dict[str, Any]) -> Dict[
         out = polish(org, stim)
         try:
             from skeleton.kernel.ops.thinkmix import thinkmix
-            tm = thinkmix(stim, profile="mobile")
+            tm = thinkmix(stim, profile=profile)
             if tm.get("open"):
                 lp = {"kind": tm.get("run") or tm.get("family"), "r": tm.get("r") or 2}
                 if isinstance(out, dict):
                     out = dict(out)
                     out["loop"] = lp.get("kind")
+                    out["loop_family"] = tm.get("family") or ""
                     out["loop_r"] = lp.get("r")
                     out["think"] = 1
                 try:
@@ -220,7 +239,7 @@ def _stage(name: str, org, stim: str, *, neo=None, ctx: Dict[str, Any]) -> Dict[
             from skeleton.organism.follow import grow
             return grow(stim, root=getattr(org, "root", None))
         except Exception:
-            return {"kind": "stock", "ok": 1}
+            return {"kind": "stock", "ok": 0}
     if name == "reclaim":
         try:
             from skeleton.organism.chronicle.dump import due, dump

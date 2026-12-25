@@ -1,7 +1,9 @@
 """Tests for the RAG/CAG/MAG memory trinity."""
 
 from skeleton.kernel.ids import UserId
-from skeleton.memory import CAGStore, MAGStore, MemoryTrinity
+from skeleton.memory.cag import CAGStore
+from skeleton.memory.mag import MAGStore
+from skeleton.memory.trinity import MemoryTrinity
 from skeleton.memory.types import MemoryChunk
 from skeleton.memory.rag import InMemoryTFIDFStore
 
@@ -29,7 +31,10 @@ class TestCagStore:
         cag.create_persona("tutor", "Jeeves", "You are a patient tutor.")
         cag.add(_chunk("Recursion is a function calling itself."))
         hits = cag.query("alpha")
-        assert hits and "tutor" in hits[0].chunk.text.lower() or hits[0].chunk.text
+        assert len(hits) == 1
+        assert hits[0].chunk.id == "cag_tutor"
+        assert "You are a patient tutor." in hits[0].chunk.text
+        assert "Recursion is a function calling itself." in hits[0].chunk.text
 
 
 class TestTrinity:

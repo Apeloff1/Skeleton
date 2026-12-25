@@ -14,10 +14,12 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import inspect
 from typing import Any, Mapping, Protocol, runtime_checkable
 
 from skeleton.observability.correlation import correlation_scope, get_correlation_id
+from skeleton.contracts.memory_record import MemoryState
 from skeleton.persistence.memory_repository import (
     MemoryNotFound,
     MongoMemoryRepository,
@@ -42,6 +44,14 @@ class LifecycleAdapterMissing(LifecycleAdapterError):
 
 class LifecycleExecutionError(LifecycleAdapterError):
     """A physical adapter failed while executing a lifecycle action."""
+
+
+def _memory_deletion_mutation(current, action: DeletionAction) -> str:
+    if action.reason != "retention-expired":
+        return "tombstone"
+    if current.expires_at is None or current.expires_at > datetime.now(timezone.utc):
+        raise LifecycleAdapterError("canonical memory retention deadline has not passed")
+    return "expire"
 
 
 def _required_name(value: object, field: str) -> str:
@@ -215,7 +225,7 @@ class SQLiteMemoryLifecycleAdapter:
             )
         except MemoryNotFound:
             return
-        if not current.active:
+        if current.state is MemoryState.TOMBSTONED:
             return
         self.repository.tombstone(
             memory_id,
@@ -277,13 +287,14 @@ class MongoMemoryLifecycleAdapter:
             )
         except MemoryNotFound:
             return
-        if not current.active:
+        if current.state is MemoryState.TOMBSTONED:
             return
         await self.repository.tombstone(
             memory_id,
             tenant_id=action.tenant_id,
             namespace=namespace,
             expected_version=current.version,
+            _mutation=_memory_deletion_mutation(current, action),
         )
 
     async def export(

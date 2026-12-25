@@ -8,7 +8,10 @@ runtime boundary for the assembled application services.
 from __future__ import annotations
 
 import argparse
+import base64
 from dataclasses import replace
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import secrets
@@ -18,10 +21,14 @@ import threading
 from urllib.parse import urlsplit
 import webbrowser
 
-from skeleton.app.assembly import checks_ok, compose_command, load_manifest, preflight, public_service_urls
+from skeleton.app.assembly import (
+    COMPOSE_STOP_SECONDS, _runtime_env, _windows_folder, checks_ok, compose_command, load_manifest,
+    preflight, public_service_urls, runtime_directory,
+)
 from skeleton.app.health import probe_application, probe_local_setup, probes_ok
 from skeleton.app.installer import InstallReceipt, install_application
 from skeleton.app.preloader import PreloadReport, inspect_host
+from skeleton.app.setup_runtime import local_model_directory
 
 
 APP_URL = "http://localhost:3000"
@@ -29,11 +36,87 @@ DOCKER_DESKTOP_URL = "https://www.docker.com/products/docker-desktop/"
 
 
 def installation_root() -> Path:
-    """Resolve the writable application payload root."""
+    """Resolve the public application payload, including read-only installs."""
 
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[2]
+
+
+_PRIVATE_PROFILE = r"""
+$ErrorActionPreference = 'Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run as a standard user' }
+$sid = $identity.User
+$path = $env:SKELETON_DESKTOP_PROFILE
+if (-not [IO.Directory]::Exists($path)) {
+  $acl = New-Object Security.AccessControl.DirectorySecurity
+  $acl.SetOwner($sid)
+  $acl.SetAccessRuleProtection($true, $false)
+  $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+  $acl.AddAccessRule($rule)
+  [void][IO.Directory]::CreateDirectory($path, $acl)
+}
+foreach ($file in @('', '.env', '.skeleton-setup.lock')) {
+  $item = [IO.Path]::Combine($path, $file)
+  if ($file -and -not [IO.File]::Exists($item)) { continue }
+  if ([IO.File]::GetAttributes($item) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked profile' }
+  $acl = if ($file) { [IO.File]::GetAccessControl($item) } else { [IO.Directory]::GetAccessControl($item) }
+  if (-not $file -and -not $acl.AreAccessRulesProtected) { throw 'Inherited directory permissions' }
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { throw 'Unexpected owner' }
+  $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+  if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or
+      $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl') { throw 'Profile ACL mismatch' }
+  if (-not $file -and [int]$rules[0].InheritanceFlags -ne 3) { throw 'Missing private inheritance' }
+}
+[Console]::Out.Write('private-current-user')
+"""
+
+
+def _prepare_machine_profile(root: Path) -> None:
+    """Create state with a protected DACL at creation, never widen an existing ACL."""
+    state = runtime_directory(root)
+    if state == root:
+        return
+    if state.resolve() != state or (root / ".env").exists():
+        raise OSError("Untrusted shared configuration or linked user profile")
+    # Windows PowerShell 5.1 ships with the supported desktop versions. Do
+    # not search PATH or execute a file from the writable user directory.
+    executable = _windows_folder(0x25) / "WindowsPowerShell/v1.0/powershell.exe"
+    encoded = base64.b64encode(_PRIVATE_PROFILE.encode("utf-16-le")).decode("ascii")
+    result = _hidden_runner(
+        [str(executable), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        cwd=root, capture_output=True, timeout=30,
+        env={**os.environ, "SKELETON_DESKTOP_PROFILE": str(state)},
+    )
+    if result.returncode or result.stdout != b"private-current-user" or not state.is_dir() or state.resolve() != state:
+        raise OSError("Per-user Windows profile could not be verified")
+
+
+def _machine_compose(command, root: Path, state: Path, env):
+    """Scope the installed Compose model without writing overrides in Program Files."""
+    if not (state / ".env").is_file() or state.resolve() != state:
+        raise OSError("Private user configuration unavailable")
+    # Compose project names separate named volumes, but this application's
+    # explicit container names must also be isolated between Windows users.
+    identity = sha256(os.path.normcase(str(state)).encode()).hexdigest()[:24]
+    project = "skeleton-desktop-" + identity
+    overlay = {"services": {
+        service: {"container_name": project + "-" + service}
+        for service in load_manifest().service_names
+    }}
+    child = {key: value for key, value in (os.environ if env is None else env).items()
+             if not key.upper().startswith("COMPOSE_")}
+    try:
+        model = local_model_directory(root, _runtime_env(root, child))
+    except (ValueError, RuntimeError) as error:
+        raise OSError("Private model configuration unavailable") from error
+    child["SKELETON_LOCAL_MODEL_DIR"] = str(model)
+    child["COMPOSE_REMOVE_ORPHANS"] = "0"
+    scoped = [*command[:2], "--project-name", project, "--env-file", str(state / ".env"),
+              *command[2:4], "-f", "-", *command[4:]]
+    return scoped, child, json.dumps(overlay)
 
 
 def _hidden_runner(
@@ -51,6 +134,12 @@ def _hidden_runner(
     """Run an argument-vector child process without a Windows console flash."""
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    overlay = None
+    if cwd is not None and list(command[:3]) == ["docker", "compose", "-f"]:
+        root = Path(cwd)
+        state = runtime_directory(root)
+        if state != root:
+            command, env, overlay = _machine_compose(command, root, state, env)
     return subprocess.run(
         command,
         cwd=cwd,
@@ -59,6 +148,7 @@ def _hidden_runner(
         text=text,
         timeout=timeout,
         env=env,
+        input=overlay if text or overlay is None else overlay.encode(),
         stdout=stdout,
         stderr=stderr,
         shell=False,
@@ -144,13 +234,16 @@ def start_runtime(
 def stop_runtime(root: Path | None = None) -> tuple[bool, str]:
     root = (root or installation_root()).resolve()
     try:
+        manifest = load_manifest()
         completed = _hidden_runner(
-            list(compose_command("down", manifest=load_manifest())),
+            list(compose_command("down", manifest=manifest)),
             cwd=root,
             check=False,
             capture_output=True,
             text=True,
-            timeout=90,
+            # Compose stops dependants before dependencies. A single global
+            # timeout shorter than one service's grace could orphan the CLI.
+            timeout=COMPOSE_STOP_SECONDS * len(manifest.services) + 30,
             env={**os.environ, "COMPOSE_REMOVE_ORPHANS": "0"},
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -209,13 +302,31 @@ def open_running_application(root: Path | None = None) -> tuple[bool, str]:
             or parsed.fragment
         ):
             return False, "Setup UI address must be a local HTTP endpoint"
+        if runtime_directory(root) != root:
+            # Another logged-in Windows user can own the configured port.
+            current = _hidden_runner(
+                [*compose_command("ps", manifest=manifest), "--status", "running",
+                 "--format", "json", "frontend"],
+                cwd=root, capture_output=True, text=True, timeout=20,
+            )
+            if current.returncode or not current.stdout.strip():
+                return False, "Start Skeleton for this Windows account before opening the app."
+            record = json.loads(current.stdout)
+            if isinstance(record, list) and len(record) == 1:
+                record = record[0]
+            if (not isinstance(record, dict) or record.get("Service") != "frontend"
+                    or record.get("State") != "running"
+                    or not any(isinstance(item, dict) and item.get("URL") == "127.0.0.1"
+                               and item.get("PublishedPort") == parsed.port and item.get("Protocol") == "tcp"
+                               for item in (record.get("Publishers") or []))):
+                return False, "This Windows account is not serving the configured frontend port."
         # Probe the actual exported setup route, not just a generic SPA root
         # that could return 200 while the first-run page is unavailable.
         frontend_probe = probe_local_setup(
             replace(frontend, public_url=app_url, health_path="/setup"),
             timeout=2.0,
         )
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         # Never echo operator environment values or failing URL to the GUI.
         return False, f"Setup UI probe failed: {type(exc).__name__}"
 
@@ -812,6 +923,20 @@ def _headless(args: argparse.Namespace, root: Path) -> int:
         # Docker-free verification of the real installed, frozen payload.
         # Check the same architecture manifest paths that runtime setup uses.
         checks = preflight(root, runtime=False, manifest=load_manifest())
+        # Exercise the frozen import table and bundled data without launching
+        # Compose, opening user state or invoking tools from the source tree.
+        try:
+            from skeleton.app.capability_index import load_capability
+            from skeleton.forge.expedition_profiles import expedition
+            load_capability("skeleton.audio.eras.caps", 5120)
+            load_capability("skeleton.cue.gb46.caps", 2560)
+            plan = expedition({"spec_id": "installed-check", "genre": "platformer"}, {"difficulty": "normal"})
+            if len(plan["profiles"]) != 10:
+                raise ValueError("Incomplete policy families")
+        except Exception as exc:
+            if not args.quiet:
+                print("Game library verification failed " + type(exc).__name__)
+            return 1
         if not args.quiet:
             for check in checks:
                 state = "PASS" if check.ok else ("WARN" if not check.required else "FAIL")
@@ -893,6 +1018,19 @@ def main(argv: list[str] | None = None) -> int:
     from multiprocessing import freeze_support
     freeze_support()  # required for the two spawned optimizers in frozen Windows.
     arguments = list(sys.argv[1:] if argv is None else argv)
+    root = installation_root()
+    try:
+        # Read-only package verification creates no elevated profile.
+        if arguments not in (["--verify-payload"], ["--verify-payload", "--quiet"], ["--help"], ["-h"]):
+            _prepare_machine_profile(root)
+    except (OSError, subprocess.SubprocessError):
+        if "--quiet" not in arguments:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                None, "Open Skeleton as your normal Windows user. Check permissions on the "
+                "Skeleton Desktop folder in Local AppData if the problem continues.", "Skeleton", 0x10,
+            )
+        return 2
     if arguments and arguments[0] == "--training-modules":
         from skeleton.ai.training.jeeves_parallel_mirrors import main as training_main
         return training_main(arguments[1:])
@@ -918,7 +1056,6 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_app_cli(arguments[1:])
     args = parser().parse_args(arguments)
-    root = installation_root()
     if args.local_http:
         if (bool(args.local_native_checkpoint) ==
                 bool(args.local_gguf_deployment) or args.local_token_file is None):

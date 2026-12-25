@@ -7,16 +7,19 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from hashlib import sha256
 import json
 import os
 from pathlib import Path, PurePosixPath
+import subprocess
 import sys
 import tempfile
 
-from skeleton.repo_intelligence.git_index import GitIndex
+from skeleton.repo_intelligence.git_index import GitIndex, GitIndexError
 from .atlas import placement_for_path
-from .config import MachineConfig, load_machine_config
+from .config import MAX_CONFIG_BYTES, MachineConfig, parse_machine_config
+from .runtime_trace import RuntimeTrace, trace_runtime
 
 
 SCHEMA = "skeleton.repo-machine.tracked-atlas.v1"
@@ -26,6 +29,62 @@ MAX_TREE_BYTES = 64 * 1024 * 1024
 
 class TrackedAtlasError(RuntimeError):
     """An incomplete or ambiguous inventory must fail rather than truncate."""
+
+
+class _PinnedIndex(GitIndex):
+    @staticmethod
+    def _safe_git_environment() -> dict[str, str]:
+        return {
+            **GitIndex._safe_git_environment(), "GIT_NO_REPLACE_OBJECTS": "1",
+            "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+        }
+
+    def tree_objects(self, commit: str) -> dict[str, str]:
+        """Resolve directory pins from this commit, including excluded children."""
+        raw = self._git(("ls-tree", "-r", "-d", "-z", "--full-tree", commit))
+        if len(raw) > MAX_TREE_BYTES or (raw and not raw.endswith(b"\0")):
+            raise TrackedAtlasError("incomplete or oversized directory listing")
+        trees = {}
+        for record in raw.split(b"\0")[:-1]:
+            meta, _, name = record.partition(b"\t")
+            path = self._canonical_path(name)
+            oid = meta.removeprefix(b"040000 tree ")
+            if (path in trees or len(oid) != len(commit) or
+                    any(c not in b"0123456789abcdef" for c in oid)):
+                raise TrackedAtlasError("ambiguous or invalid directory object")
+            trees[path] = oid.decode("ascii")
+        return trees
+
+    def read_blobs(self, records: dict[str, dict[str, object]], paths: Iterable[str]) -> dict[str, bytes]:
+        """Read bounded, preselected Git blobs without filters, checkout or network."""
+        names = list(paths)
+        if not names:
+            return {}
+        request = b"".join(str(records[p]["oid"]).encode("ascii") + b"\n" for p in names)
+        try:
+            batch = subprocess.run(
+                ["git", "-c", "core.fsmonitor=false", "cat-file", "--batch"],
+                cwd=self.root, env=self._safe_git_environment(), input=request,
+                capture_output=True, timeout=self.timeout_seconds, check=True,
+            ).stdout
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise TrackedAtlasError("failed to read pinned Git blobs") from exc
+        offset = 0
+        result = {}
+        for path in names:
+            row = records[path]
+            header = f"{row['oid']} blob {row['size']}\n".encode("ascii")
+            if not batch.startswith(header, offset):
+                raise TrackedAtlasError("missing or mismatched Git blob")
+            start = offset + len(header)
+            end = start + int(row["size"])
+            if batch[end:end + 1] != b"\n":
+                raise TrackedAtlasError("truncated Git blob response")
+            result[path] = batch[start:end]
+            offset = end + 1
+        if offset != len(batch):
+            raise TrackedAtlasError("unexpected trailing Git blob response")
+        return result
 
 
 def _json_bytes(value: object) -> bytes:
@@ -97,6 +156,7 @@ def build_artifacts(
     commit: str,
     tree: str,
     object_format: str,
+    trace: RuntimeTrace | None = None,
 ) -> dict[str, bytes]:
     if object_format not in {"sha1", "sha256"}:
         raise TrackedAtlasError("unsupported Git object format")
@@ -119,6 +179,8 @@ def build_artifacts(
             "lifecycle": placement.lifecycle,
             "feature_family": family,
         }
+        if trace is not None:
+            item["runtime"] = trace.describe(path, str(source["mode"]), placement.zone)
         inventory.append(_json_bytes(item))
         zone = groups.setdefault(placement.zone, {
             "owner": placement.owner, "lifecycle": placement.lifecycle,
@@ -136,18 +198,24 @@ def build_artifacts(
     for zone in groups.values():
         zone["families"] = dict(sorted(zone["families"].items()))
     repeated = []
+    classifications: Counter[str] = Counter()
     for oid, members in duplicates.items():
         if len(members) < 2:
             continue
         modes = sorted({mode for _, mode in members})
+        paths = sorted(path for path, _ in members)
         repeated.append({
             "oid": oid,
             "mode": modes[0] if len(modes) == 1 else "mixed",
             "modes": modes,
-            "paths": sorted(path for path, _ in members),
+            "paths": paths,
             "count": len(members),
             "review_required": True,
         })
+        if trace is not None:
+            evidence = trace.duplicate_evidence(paths, modes)
+            repeated[-1]["mirror"] = evidence
+            classifications[evidence["classification"]] += 1
     repeated.sort(key=lambda row: (-row["count"], row["oid"]))
     manifest = {
         "schema": SCHEMA,
@@ -173,6 +241,9 @@ def build_artifacts(
         }),
         "exact-duplicates.json": _json_bytes({"schema": SCHEMA, "groups": repeated}),
     }
+    if trace is not None:
+        manifest["runtime_trace"] = trace.report()
+        manifest["duplicate_group_classifications"] = dict(classifications)
     manifest["artifacts"] = {
         name: {"sha256": sha256(content).hexdigest(), "size": len(content)}
         for name, content in sorted(outputs.items())
@@ -181,15 +252,44 @@ def build_artifacts(
     return outputs
 
 
-def build_from_git(root: str | Path, *, max_files: int = 250_000) -> dict[str, bytes]:
+def build_from_git(
+    root: str | Path, *, max_files: int = 250_000, trace: bool = False,
+    require_trace: tuple[str, ...] = (),
+    require_package_data: tuple[str, ...] = (),
+) -> dict[str, bytes]:
     """Pin HEAD before scanning and fail if it changes before publication."""
-    git = GitIndex(root, max_files=max_files, timeout_seconds=90)
+    git = _PinnedIndex(root, max_files=max_files, timeout_seconds=90)
     commit = git._git(("rev-parse", "--verify", "HEAD")).decode("ascii").strip()
     tree = git._git(("rev-parse", "--verify", commit + "^{tree}")).decode("ascii").strip()
     fmt = git._git(("rev-parse", "--show-object-format")).decode("ascii").strip()
     raw = git._git(("ls-tree", "-r", "-z", "--long", "--full-tree", commit))
     records = parse_tree(raw, max_files=max_files)
-    result = build_artifacts(records, load_machine_config(root), commit=commit, tree=tree, object_format=fmt)
+    by_path = {str(row["path"]): row for row in records}
+
+    def read(paths: Iterable[str]) -> dict[str, bytes]:
+        return git.read_blobs(by_path, paths)
+
+    policy = ".machine/repository.toml"
+    rule = by_path.get(policy)
+    if not rule or rule["mode"] not in ("100644", "100755") or int(rule["size"]) > MAX_CONFIG_BYTES:
+        raise TrackedAtlasError("expected a bounded, regular machine config at HEAD")
+    config = parse_machine_config(read([policy])[policy])
+    runtime = None
+    if trace or require_trace or require_package_data:
+        runtime = trace_runtime(records, read, min(config.max_file_bytes, 2_000_000),
+                                trees=git.tree_objects(commit))
+        for path in require_package_data:
+            if path not in runtime.package_data:
+                raise TrackedAtlasError(f"no explicit package-data match for {path!r}")
+        for path in require_trace:
+            if path not in runtime.parents:
+                raise TrackedAtlasError(f"no static application path to {path!r}")
+            cursor = path
+            while cursor:
+                if any(cursor in issues for issues in runtime.issues.values()):
+                    raise TrackedAtlasError(f"incomplete static path for {path!r}")
+                cursor = runtime.parents[cursor][0]
+    result = build_artifacts(records, config, commit=commit, tree=tree, object_format=fmt, trace=runtime)
     if git._git(("rev-parse", "--verify", "HEAD")).decode("ascii").strip() != commit:
         raise TrackedAtlasError("HEAD changed during inventory")
     return result
@@ -221,9 +321,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", default=".machine/tracked-inventory")
     parser.add_argument("--max-files", type=int, default=250_000)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--trace-runtime", action="store_true", help="trace app declarations and imports at HEAD")
+    parser.add_argument("--require-trace", action="append", default=[], metavar="PATH",
+                        help="require static evidence for this tracked path (repeatable, implies --trace-runtime)")
+    parser.add_argument("--require-package-data", action="append", default=[], metavar="PATH",
+                        help="require a tracked regular file matching an explicit setuptools package-data "
+                             "pattern (repeatable, implies --trace-runtime). Does not check wheel contents.")
     args = parser.parse_args(argv)
     try:
-        artifacts = build_from_git(args.root, max_files=args.max_files)
+        artifacts = build_from_git(args.root, max_files=args.max_files, trace=args.trace_runtime,
+                                   require_trace=tuple(args.require_trace),
+                                   require_package_data=tuple(args.require_package_data))
         publish(artifacts, args.output, check=args.check)
         summary = json.loads(artifacts["manifest.json"])
         print(json.dumps({
@@ -232,8 +340,14 @@ def main(argv: list[str] | None = None) -> int:
             "exact_duplicate_groups": summary["exact_duplicate_groups"],
             "groups": summary["groups"],
             "checked": args.check,
+            **({
+                "trace": summary["runtime_trace"]["states"],
+                "duplicate_groups": summary["duplicate_group_classifications"],
+                "package_data_files": summary["runtime_trace"]["package_data"]["files"],
+                "unmatched_package_data": summary["runtime_trace"]["package_data"]["unmatched"],
+            } if "runtime_trace" in summary else {}),
         }, sort_keys=True))
-    except (TrackedAtlasError, OSError, ValueError) as exc:
+    except (TrackedAtlasError, GitIndexError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"tracked atlas: {exc}", file=sys.stderr)
         return 1
     return 0

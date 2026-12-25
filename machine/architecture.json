@@ -1518,5 +1518,53 @@
     "runtime_dependency": "Implementation dependency that participates in the zone DAG and topological construction order.",
     "acceptance_target": "Evidence/contract target observed by a validator or release plane without an implementation dependency.",
     "composition": "Assembly-time wiring between already-owned capabilities; never transfers ownership."
+  },
+  "guarded_local_stack_v2_2026_11_27": {
+    "contract": "machine/ai_app_construction.json#guarded_local_stack_v2_2026_11_27",
+    "status": "construction-in-progress",
+    "activation_authorized_by_declaration": false,
+    "local_only": true,
+    "existing_planes": [
+      "model-provider",
+      "prompt-context",
+      "memory",
+      "retrieval",
+      "data-persistence",
+      "security-safety",
+      "application-api",
+      "engine-api",
+      "operator-control",
+      "deployment-release"
+    ],
+    "process_roles": {
+      "backend": "Authenticated application/source owner; epoch-fenced conversation and canonical memory writers; no reviewer signing key.",
+      "engine": "Existing provider runtime/cognitive owner, exact guarded native child, no reviewer signing key; validated delegated caller scope.",
+      "local-reviewer": "Separate local service/process and OS/container identity under existing security-safety and model-provider planes. Independently pinned signing/policy/model identity; no source writer, generator administrative or external inference credentials.",
+      "mongo": "Existing canonical physical Mongo authority with authenticated three-member replica-set deployment, persistent member state, majority+journal source/epoch writes and primary-linearizable epoch reads.",
+      "chroma": "Existing optional derived vector service, real remote client and /data persistence; becomes required when full local profile is selected.",
+      "frontend": "Existing product shell/ingress; local same-origin APIs; readiness derives from actual participating services."
+    },
+    "new_logical_service": "local-reviewer",
+    "source_custody_transport": "authenticated Mongo challenge/response under the existing canonical physical store",
+    "runtime_liveness_and_capability_activation": {
+      "trusted_entry": "Closed local deployment/secret manifests parsed by known canonical composition code and passed to create_app trusted callback. No HTTP/env-selected Python bootstrap, guard opt-out or request-controlled trust anchor.",
+      "order": [
+        "validate contracts and local role/secret/artifact manifests",
+        "authenticate replica set and maintenance/onboarding custody",
+        "install required epochs and source owners before writes",
+        "start bounded local reviewer and native runtime",
+        "start engine diagnostic/storage state with protected calls withheld",
+        "start application fenced source custodian",
+        "verify live cross-process writer custody, actual reviewer and native tokenizer session",
+        "activate guarded registry and run recovery under the same identities",
+        "publish capability-scoped ready only after actual acceptance"
+      ],
+      "cycle_rule": "Base service liveness may be diagnostic while protected activation waits for application writer custody through Mongo; no hidden engine-to-application import or cyclic full-readiness dependency.",
+      "profiles": [
+        "guarded-local",
+        "full-guarded-local"
+      ],
+      "execution": "Existing Compose owner declares reviewer/replica members and role isolation. A separately declared local-process qualification profile may use the same canonical owners; it cannot certify unexecuted production images."
+    }
   }
 }

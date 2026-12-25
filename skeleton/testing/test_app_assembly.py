@@ -157,7 +157,7 @@ def test_full_up_is_blocked_until_chroma_persistence_is_qualified():
 def test_app_down_stops_all_declared_profiles_without_removing_data():
     command = compose_command("down")
     assert command[:4] == ("docker", "compose", "-f", "docker-compose.yml")
-    assert command[4:] == ("--profile", "full", "stop")
+    assert command[4:] == ("--profile", "full", "stop", "--timeout", "120")
     assert "down" not in command and "--remove-orphans" not in command
     assert "--volumes" not in command and "-v" not in command
 

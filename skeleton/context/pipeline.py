@@ -109,6 +109,8 @@ class GameForgeRun:
         from skeleton.forge.playtest import normalise_mode
         from skeleton.forge.repair import REPAIR_MODES
         playtest_mode = normalise_mode(playtest)
+        if target in {"json", "yaml"} and (project_root is not None or galaxy_profile is not None):
+            raise ValueError("Godot project publication and galaxy files require the Godot target")
         if playtest_mode != "off" and target != "godot":
             raise ValueError("headless Godot playtest requires the Godot target")
         if type(playable_content) is not bool:
@@ -240,7 +242,11 @@ class GameForgeRun:
         generated = run.context.get("files") or {}
         # A failed pipeline may have partial output. Never present its digest
         # as a sealed, verified source manifest.
-        emitted_manifest = source_manifest(generated) if run.succeeded and generated else None
+        # A verified blueprint is data, never a Godot project or ZIP grant.
+        structured = target in {"json", "yaml"}
+        if structured and not run.succeeded:
+            generated = {}
+        emitted_manifest = source_manifest(generated) if run.succeeded and generated and not structured else None
         payload = {
             "run": run.to_dict(),
             "succeeded": run.succeeded,
@@ -271,13 +277,17 @@ class GameForgeRun:
                 "repair": run.context.get("repair"),
                 "composition": run.context.get("composition"),
                 "playable_archetype": run.context.get("playable_archetype"),
+                **({key: run.context.get(key) for key in (
+                    "playable_scene", "playable_launch_scene", "playable_launcher",
+                )} if playable_content else {}),
             },
             "jeeves": run.context.get("jeeves_advice"),
             "cortex": run.context.get("cortex"),
             "G": ((run.context.get("cortex") or {}) or {}).get("G"),
             "law": ((run.context.get("cortex") or {}) or {}).get("law"),
-            "files": run.context.get("files") or {},
+            "files": generated,
             "source_manifest": emitted_manifest,
+            **({"structured_export": run.context["structured_export"]} if structured and run.succeeded else {}),
             "sim": run.context.get("sim"),
             "project": run.context.get("project"),
             "build_report": run.context.get("build_report"),
@@ -295,6 +305,8 @@ class GameForgeRun:
             }
             if run.context.get("galaxy_mechanics") is not None:
                 payload["galaxy_mechanics"] = run.context["galaxy_mechanics"]
+        if playable_content and run.succeeded and emitted_manifest is not None:
+            payload["playable_prototype"] = run.context["playable_receipt"]
         if playable_content and run.context.get("playable_mechanics_receipt") is not None:
             payload["playable_mechanics"] = run.context["playable_mechanics_receipt"]
         if playable_content and run.context.get("playable_tuning_receipt") is not None:
@@ -552,14 +564,54 @@ def _stage_jeeves(ctx: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _emit_blueprint(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Revalidate the exact in-memory Forge document before sealing its digest."""
+    from hashlib import sha256
+
+    from skeleton.forge.structured_verify import encode_structured_files, verify_structured
+
+    target = ctx["target"]
+    if (ctx.get("project_root") is not None or ctx.get("playtest_mode", "off") != "off"
+            or ctx.get("playable_content") or ctx.get("quest_content") or ctx.get("galaxy_profile") is not None):
+        raise ValueError("structured blueprints cannot publish or boot Godot projects")
+    art = ctx["artefact"]
+    # Reconstruct the materialiser input, excluding later verification reports.
+    # Reject a substituted document even if it independently parses as valid.
+    document = {key: art[key] for key in (
+        "blueprint_id", "name", "era", "primary_dps", "pack", "topology",
+        "execution_order", "plan", "build_plan",
+    )}
+    expected = encode_structured_files(document, target=target, name=art["name"])
+    if (art["blueprint_id"] != ctx["blueprint_id"] or ctx.get("files") != expected
+            or len(expected) != 1 or (ctx.get("verification") or {}).get("accepted") is not True):
+        raise ValueError("structured blueprint differs from the verified Forge output")
+    # Vision-derived logical names contain colons. Never expose those names as
+    # filesystem paths, or use a user-provided path as a download destination.
+    path = f"blueprint.{target}"
+    text = next(iter(expected.values()))
+    files = {path: text}
+    verification = verify_structured(files, target=target, request=art["name"])
+    if verification.get("accepted") is not True:
+        raise ValueError("final structured blueprint verification failed")
+    encoded = text.encode("utf-8")
+    receipt = {"target": target, "path": path, "bytes": len(encoded), "sha256": sha256(encoded).hexdigest()}
+    _commit(ctx, "emit", ctx["era"], path, receipt)
+    return {
+        "emitted": True, "files": files, "file_count": 1, "verification": verification,
+        "check_ok": True, "project": None, "playtest": None, "structured_export": receipt,
+    }
+
+
 def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
     from skeleton.forge.gdscript_check import check_ok
     from skeleton.forge.source_manifest import source_manifest
 
+    if ctx.get("target") in {"json", "yaml"}:
+        return _emit_blueprint(ctx)
     files = ctx.get("files") or {}
     if ctx.get("playable_content"):
         from skeleton.forge.archetype_content import (
-            content_archetypes, attach_archetype_content, verify_archetype_content,
+            content_archetypes, attach_archetype_content,
         )
         requested = ctx.get("playable_archetype_selection") or ctx.get("archetype") or "extraction"
         axes = ctx.get("operator_axes") or {}
@@ -579,30 +631,6 @@ def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
         ctx["file_count"] = len(files)
         ctx["playable_archetype"] = archetype_name
         ctx["playable_portal_receipt"] = portal_receipt
-        # New modes expose their actual sparse native effects; existing modes
-        # retain the established source-verified mechanics receipt.
-        from skeleton.forge.playable_tuning import SOURCE_PATH
-        import json
-        expanded_tuning = json.loads(files[SOURCE_PATH]) if SOURCE_PATH in files else None
-        if expanded_tuning is not None:
-            ctx["playable_tuning_receipt"] = expanded_tuning
-        ctx["playable_mechanics_receipt"] = {
-            "schema": "skeleton.forge.playable_mechanics.v1",
-            "archetype": archetype_name,
-            "applied_axes": {
-                name: value for name, value in axes.items()
-                if name in (set(expanded_tuning["mapped_axes"]) if expanded_tuning is not None else {
-                    "tempo",
-                    *({"agency"} if archetype_name in {"extraction", "combat_loop", "pipeline"} else set()),
-                    *({"risk", "scarcity"} if archetype_name == "extraction" else set()),
-                    *({"lethality", "grind"} if archetype_name == "combat_loop" else set()),
-                    *({"risk", "grind"} if archetype_name == "pipeline" else set()),
-                })
-            },
-            "source_verified": verify_archetype_content(
-                files, archetype_name, operator_axes=axes,
-            ),
-        }
     if ctx.get("quest_content"):
         from skeleton.ai.game_builder.godot_quest_bridge import attach_native_quest
         files, receipt = attach_native_quest(
@@ -618,13 +646,31 @@ def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
     # Verify *after both* feature writers run. Source-attested add-ons
     # cannot receive a pass based only on their pre-composition versions.
     if ctx.get("playable_content"):
-        from skeleton.forge.playable_portal import verify_playable_portal
-        from skeleton.forge.archetype_content import verify_archetype_content
-        active = str(ctx.get("playable_archetype") or "extraction")
-        if not verify_playable_portal(files, active, start_in_prototype=ctx.get("playable_main_scene") is True):
-            raise RuntimeError("final in-game playable portal verification failed")
-        if not verify_archetype_content(files, active, operator_axes=ctx.get("operator_axes")):
-            raise RuntimeError("final native playable mechanics verification failed")
+        from skeleton.forge.playable_provenance import playable_source_receipt
+
+        active = ctx["playable_archetype"]
+        try:
+            prototype = playable_source_receipt(
+                files, active, operator_axes=ctx.get("operator_axes"),
+                start_in_prototype=ctx.get("playable_main_scene") is True,
+            )
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        ctx["playable_receipt"] = prototype
+        ctx["playable_scene"] = prototype["scene"]
+        ctx["playable_launch_scene"] = prototype["launch_scene"]
+        ctx["playable_launcher"] = prototype["launcher"]
+        tuning = prototype.get("tuning")
+        if tuning is not None:
+            ctx["playable_tuning"] = ctx["playable_tuning_receipt"] = tuning
+        ctx["playable_mechanics_receipt"] = {
+            "schema": "skeleton.forge.playable_mechanics.v1",
+            "archetype": active,
+            "applied_axes": {
+                axis: tuning["axes"][axis] for axis in tuning["mapped_axes"]
+            } if tuning is not None else {},
+            "source_verified": True,
+        }
     if ctx.get("quest_content"):
         from skeleton.ai.game_builder.godot_quest_bridge import verify_native_quest
         if not verify_native_quest(files):
@@ -686,6 +732,7 @@ def _stage_emit(ctx: Dict[str, Any]) -> Dict[str, Any]:
     }
     if ctx.get("playable_portal_receipt"):
         details["playable_portal_sha256"] = ctx["playable_portal_receipt"]["source_sha256"]
+        details["playable_source_sha256"] = ctx["playable_receipt"]["source_sha256"]
     if scene_played is not None:
         details["playable_scene_playtest"] = scene_played.get("status")
     if ctx.get("galaxy_receipt") is not None:

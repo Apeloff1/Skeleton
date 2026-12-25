@@ -13,6 +13,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from skeleton.game.gameplay.flgb_gameplay_runtime import dig
+from skeleton.game.gameplay.combat_campaign_player_author import (
+    cli as player_author_cli,
+    demo_author as demo_author,
+    verify_author_report as verify_author_report,
+)
 from skeleton.game.gameplay.combat_campaign import (
     MAX_CURRENCY, MAX_ENCOUNTER_TURNS, finish_campaign,
     normalize_campaign, original_campaign,
@@ -159,8 +164,11 @@ def original_authoring_demo() -> dict[str, Any]:
 
 
 def cli(argv: Sequence[str]) -> int:
+    if argv and argv[0] == "player":
+        return player_author_cli(argv[1:])
     parser = argparse.ArgumentParser(prog="python -m skeleton combat-campaign-author")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("player", help="Edit a playable campaign and export a production author report")
     sub.add_parser("demo", help="Edit and replay an original offline campaign")
     edit = sub.add_parser("edit", help="Apply source-fenced edits with real gameplay preview")
     edit.add_argument("--source-json", required=True)

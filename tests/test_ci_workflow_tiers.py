@@ -46,7 +46,9 @@ class WorkflowTierTests(unittest.TestCase):
         runner = (ROOT / "scripts/run_domain_suite_shard.py").read_text(encoding="utf-8")
         self.assertIn('options.get("testpaths") != ["skeleton/testing"]', runner)
         self.assertIn('"--tb=short"', runner)
-        self.assertIn('"--maxfail=1"', runner)
+        # The runner now collects up to twenty failures while preserving pytest's exit status.
+        self.assertIn('"--maxfail=20", *selected', runner)
+        self.assertIn("return subprocess.call(", runner)
         self.assertNotIn("--ignore=skeleton/testing/test_local_ai_boilerplate.py", readiness)
 
     def test_backlog_housekeeping_is_manual_without_weakening_recovery(self):

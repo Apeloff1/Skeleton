@@ -167,6 +167,44 @@ class TestNativeLaptopDoctor(unittest.TestCase):
         self.assertIn("insufficient_observed_memory",report.holds)
         self.assertTrue(report.disk_floor_met)
 
+    def test_cgroup_headroom_limits_ram_even_with_ample_host_memory(self):
+        for version in (1, 2):
+            with self.subTest(version=version):
+                report = self.call(device={
+                    **self.device,
+                    "cgroup_version_observed": version,
+                    "cgroup_memory_limit_bytes": 4 << 30,
+                    "cgroup_memory_used_bytes": 3 << 30,
+                    "effective_memory_available_bytes": 1 << 30,
+                })
+                self.assertEqual(report.observed_available_ram_bytes, 1 << 30)
+                self.assertFalse(report.memory_floor_met)
+                self.assertTrue(report.disk_floor_met)
+                self.assertIn("insufficient_observed_memory", report.holds)
+
+    def test_invalid_cgroup_reading_does_not_fall_back_to_host_ram(self):
+        for sample in (
+            {"cgroup_memory_limit_bytes": 1 << 30},
+            {"cgroup_version_observed": 2, "cgroup_memory_limit_bytes": 2 << 30,
+             "cgroup_memory_used_bytes": 1 << 30, "effective_memory_available_bytes": 4 << 30},
+            {"cgroup_version_observed": None, "cgroup_memory_limit_bytes": None,
+             "cgroup_memory_used_bytes": None, "effective_memory_available_bytes": False},
+        ):
+            with self.subTest(sample=sample):
+                report = self.call(device={**self.device, **sample})
+                self.assertFalse(report.memory_floor_met)
+                self.assertIsNone(report.observed_available_ram_bytes)
+                self.assertIn("device_memory_or_disk_unknown", report.holds)
+
+    def test_unlimited_controller_preserves_host_availability(self):
+        report = self.call(device={
+            **self.device, "cgroup_version_observed": 2, "cgroup_memory_limit_bytes": None,
+            "cgroup_memory_used_bytes": 1 << 30,
+            "effective_memory_available_bytes": self.device["memory_available_bytes"],
+        })
+        self.assertTrue(report.memory_floor_met)
+        self.assertEqual(report.observed_available_ram_bytes, self.device["memory_available_bytes"])
+
     def test_lower_observed_disk_causes_separate_hold(self):
         bad={**self.device,"state_storage_available_bytes":1048576}
         report=self.call(device=bad)

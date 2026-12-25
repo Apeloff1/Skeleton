@@ -3,14 +3,14 @@
   "id": "constraints_20",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 20",
+  "objective": "Select numeric characters while retaining leading zeros.",
   "steps": [
     {
-      "prompt": "Count the ASCII letters in \"beech\". Reply with the decimal integer only.",
+      "prompt": "Extract all digits from \"R0-A09Z\", preserving order and leading zeros. Reply with only the digits.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "5"
+          "expected": "009"
         }
       ],
       "intermediate": false

@@ -6,7 +6,7 @@ import {
   reconstructConversation, renameConversation,
   requestConversationDeletion, updateConversationState, getConversationExport, type ConversationExport,
   type ConversationMessage, type ConversationRequestOptions,
-  type ConversationThread, type ConversationTurn, type ConversationTurnMemoryPolicy, type ConversationRecovery,
+  type ConversationThread, type ConversationTurn, type ConversationTurnMemoryPolicy, type ConversationMemoryReference, type ConversationRecovery,
 } from './governedConversationClient';
 import {
   followChatTurn, getChatModels, submitChatTurn, validateChatTurn,
@@ -63,6 +63,7 @@ export type SendChatOptions = {
   context?: string;
   attachmentRefs?: string[];
   memoryPolicy?: ConversationTurnMemoryPolicy;
+  memoryReferences?: ConversationMemoryReference[];
   maxOutputTokens?: number;
   temperature?: number;
   cooperation?: ChatCooperationPolicy;
@@ -129,6 +130,7 @@ export class ChatController {
   private regenerationSubmission: { thread: ConversationThread; messageId: string; key: string; model: ChatModel | null } | null = null;
   private requestedThreadId: string | null = null;
   private reconnecting = false;
+  private removingThreadId: string | null = null;
 
   constructor(private options: ChatControllerOptions = {}) {}
 
@@ -310,6 +312,7 @@ export class ChatController {
   }
 
   openConversation = async (threadId: string): Promise<void> => {
+    if (this.removingThreadId === threadId) throw new ChatClientError('Deletion is still being confirmed. Keep this conversation for recovery and retry Delete.', { kind: 'conflict', code: 'conversation_delete_pending' });
     this.requestedThreadId = threadId;
     const epoch = ++this.selectionEpoch;
     this.activeRead?.abort(); this.observing?.abort();
@@ -472,6 +475,11 @@ export class ChatController {
   };
 
   send = async (message: string, options: SendChatOptions = {}): Promise<void> => {
+    // Freeze consent before authentication or thread creation yields. A caller
+    // changing composer settings must never rewrite an admitted or retried turn.
+    options = { ...options, attachmentRefs: [...(options.attachmentRefs ?? [])],
+      memoryReferences: (options.memoryReferences ?? []).map(value => ({ ...value })),
+      ...(options.memoryPolicy ? { memoryPolicy: { ...options.memoryPolicy } } : {}) };
     if (this.sending || this.snapshot.pending || ['submitting', 'cancelling', 'loading'].includes(this.snapshot.status)) {
       throw new ChatClientError('Wait for this reply or stop it before sending another message.', { kind: 'conflict' });
     }
@@ -896,41 +904,88 @@ export class ChatController {
 
   rename = async (title: string): Promise<void> => {
     const thread = this.snapshot.activeThread;
-    if (!thread || this.snapshot.pending) return;
-    try { await this.identity(); this.upsertThread(await renameConversation(thread, title, this.request())); this.emit({ error: null }); }
-    catch (error) { const failure = asChatError(error); this.emit({ error: failure }); throw failure; }
+    if (!thread || this.snapshot.pending || this.removingThreadId) return;
+    const epoch = this.selectionEpoch;
+    try {
+      await this.identity();
+      if (epoch !== this.selectionEpoch) return;
+      const updated = await renameConversation(thread, title, this.request());
+      if (epoch !== this.selectionEpoch) return;
+      this.upsertThread(updated); this.emit({ error: null });
+    } catch (error) { const failure = asChatError(error); if (epoch === this.selectionEpoch) this.emit({ error: failure }); throw failure; }
   };
 
   archive = async (archived = true): Promise<void> => {
     const thread = this.snapshot.activeThread;
-    if (!thread || this.snapshot.pending) return;
-    try { await this.identity(); this.upsertThread(await updateConversationState(thread, archived ? 'archived' : 'active', this.request())); this.emit({ error: null }); }
-    catch (error) { const failure = asChatError(error); this.emit({ error: failure }); throw failure; }
+    if (!thread || this.snapshot.pending || this.removingThreadId) return;
+    const epoch = this.selectionEpoch;
+    try {
+      await this.identity();
+      if (epoch !== this.selectionEpoch) return;
+      const updated = await updateConversationState(thread, archived ? 'archived' : 'active', this.request());
+      if (epoch !== this.selectionEpoch) return;
+      this.upsertThread(updated); this.emit({ error: null });
+    } catch (error) { const failure = asChatError(error); if (epoch === this.selectionEpoch) this.emit({ error: failure }); throw failure; }
   };
 
   remove = async (): Promise<void> => {
     const thread = this.snapshot.activeThread;
-    if (!thread || this.snapshot.pending) return;
+    if (!thread) throw new ChatClientError('Open the conversation before deleting it.', { kind: 'validation' });
+    if (this.removingThreadId) throw new ChatClientError('Conversation deletion is still being confirmed.', { kind: 'conflict', code: 'conversation_delete_pending' });
+    this.removingThreadId = thread.thread_id;
+    let epoch = this.selectionEpoch;
     try {
-      await this.identity(); await requestConversationDeletion(thread, this.request());
+      await this.identity();
+      this.assertSession();
+      if (epoch !== this.selectionEpoch || this.snapshot.activeThread?.thread_id !== thread.thread_id
+        || this.snapshot.activeThread.version !== thread.version) {
+        throw new ChatClientError('The selected conversation changed before deletion was submitted. Open it again before retrying Delete.', { kind: 'cancelled' });
+      }
+      // A source retirement can outlive browser reads. Retain their recovery
+      // identities while preventing old read/stream responses from publishing.
+      epoch = ++this.selectionEpoch; this.listEpoch += 1;
+      this.activeRead?.abort(); this.observing?.abort(); this.listRead?.abort();
+      this.emit({ status: 'loading', error: null });
+      await requestConversationDeletion(thread, this.request());
+      this.assertSession();
+      this.listEpoch += 1; this.listRead?.abort();
+      const active = this.snapshot.activeThread?.thread_id === thread.thread_id;
+      if (active) {
+        this.selectionEpoch += 1; this.activeRead?.abort(); this.observing?.abort();
+      }
+      const pending = this.pendingReferences.get(thread.thread_id);
+      if (pending) this.cancellationRequests.delete(pending.idempotencyKey);
       this.pendingReferences.delete(thread.thread_id);
       this.submissions.delete(thread.thread_id);
-      this.emit({ threads: this.snapshot.threads.filter(item => item.thread_id !== thread.thread_id), ...(this.snapshot.activeThread?.thread_id === thread.thread_id ? { activeThread: null, messages: [], error: null } : {}) });
+      if (this.submission?.thread.thread_id === thread.thread_id) this.submission = null;
+      if (this.regenerationSubmission?.thread.thread_id === thread.thread_id) this.regenerationSubmission = null;
+      if (this.requestedThreadId === thread.thread_id) this.requestedThreadId = null;
+      if (active) this.mutationRetry = null;
+      this.emit({ threads: this.snapshot.threads.filter(item => item.thread_id !== thread.thread_id),
+        ...(active ? { activeThread: null, messages: [], pending: null, reviewedAnswer: null, status: 'idle', error: null } : {}) });
       this.saveSelection();
-    } catch (error) { const failure = asChatError(error); this.emit({ error: failure }); throw failure; }
+    } catch (error) {
+      const failure = asChatError(error);
+      if (epoch === this.selectionEpoch && this.snapshot.activeThread?.thread_id === thread.thread_id) this.emit({ status: 'error', error: failure });
+      throw failure;
+    } finally { this.removingThreadId = null; }
   };
 
   exportConversation = async (format: 'json' | 'markdown'): Promise<ConversationExport> => {
     const thread = this.snapshot.activeThread;
     if (!thread) throw new ChatClientError('Open a conversation before exporting.', { kind: 'validation' });
+    const epoch = this.selectionEpoch;
     try {
       await this.identity();
       // Export admission, source rights and rendering are all server-owned.
       const result = await getConversationExport(thread, format, this.request());
       this.assertSession();
+      if (epoch !== this.selectionEpoch || this.snapshot.activeThread?.thread_id !== thread.thread_id) {
+        throw new ChatClientError('The conversation changed before the export completed. Request a fresh export from its current view.', { kind: 'cancelled' });
+      }
       return result;
     } catch (error) {
-      const failure = asChatError(error); this.emit({ error: failure }); throw failure;
+      const failure = asChatError(error); if (epoch === this.selectionEpoch) this.emit({ error: failure }); throw failure;
     }
   };
 

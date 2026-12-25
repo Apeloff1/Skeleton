@@ -138,7 +138,7 @@ def test_compose_stop_profiles_are_derived_from_manifest_services():
     profile_index = command.index("--profile")
     assert command[profile_index + 1] == "vector"
     assert "full" not in command[: profile_index + 2]
-    assert command[-1] == "stop"
+    assert command[-3:] == ("stop", "--timeout", "120")
 
 
 def test_chroma_cannot_be_started_via_a_custom_default_plan():

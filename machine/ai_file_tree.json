@@ -66,7 +66,7 @@
       "source": "skeleton/provider_runtime.py",
       "destination": "skeleton/ai/providers/runtime.py",
       "kind": "file",
-      "source_git_object_sha": "4ddf9ea536b0592e47463984837c15166dc8d927",
+      "source_git_object_sha": "54143146632156e06be1ee878905aa90617df352",
       "role": "credential-bearing provider runtime",
       "work_package_refs": [
         "WP-W05",
@@ -98,7 +98,7 @@
       "source": "skeleton/provider_runtime.py",
       "destination": "skeleton/ai/runtime/provider_runtime.py",
       "kind": "file",
-      "source_git_object_sha": "4ddf9ea536b0592e47463984837c15166dc8d927",
+      "source_git_object_sha": "54143146632156e06be1ee878905aa90617df352",
       "role": "Existing legacy runtime import alias for the canonical credential-bearing provider runtime; a non-owning compatibility facade.",
       "work_package_refs": [
         "WP-W05",
@@ -241,7 +241,7 @@
       "source": "skeleton/persistence",
       "destination": "skeleton/ai/runtime/persistence",
       "kind": "tree",
-      "source_git_object_sha": "c9a5bf0c9d9441df5cac525141224bcd383acdaa",
+      "source_git_object_sha": "ecc9542d08378e24faacce669beb3986a3012238",
       "role": "durable AI state and recovery",
       "work_package_refs": [
         "WP-W03",
@@ -309,7 +309,7 @@
       "source": "skeleton/context",
       "destination": "skeleton/ai/runtime/context",
       "kind": "tree",
-      "source_git_object_sha": "04ed4b12b451d9b605a221f766d2ed87897d1d07",
+      "source_git_object_sha": "1aa94bb4af8b0a052f03bf1ef688958b556d484b",
       "role": "context compilation",
       "work_package_refs": [
         "WP-W10"
@@ -342,7 +342,7 @@
       "source": "skeleton/retrieval",
       "destination": "skeleton/ai/runtime/retrieval",
       "kind": "tree",
-      "source_git_object_sha": "83621e090e8105bb91006f2cf7c2ed6e48e523f9",
+      "source_git_object_sha": "dfb67f84bc0c0828ba120d8df7cb9072cade82c4",
       "role": "retrieval and grounding",
       "work_package_refs": [
         "WP-W08",
@@ -390,7 +390,7 @@
       "source": "skeleton/memory",
       "destination": "skeleton/ai/runtime/memory",
       "kind": "tree",
-      "source_git_object_sha": "724cf1b68a897adddcb90a2045059c93a469b751",
+      "source_git_object_sha": "7045cea3fa12c934bdc7ad67b97f3aadf3477b7a",
       "role": "memory authority and recall",
       "work_package_refs": [
         "WP-W07"
@@ -422,7 +422,7 @@
       "source": "skeleton/intelligence",
       "destination": "skeleton/ai/runtime/intelligence",
       "kind": "tree",
-      "source_git_object_sha": "ce7104b6eedb972c8df30ef1887bb097c8d4ad2a",
+      "source_git_object_sha": "39355cf0e7e0914a5afa7d71039a8cefad7afae5",
       "role": "admission verification and execution",
       "work_package_refs": [
         "WP-W06",
@@ -508,7 +508,7 @@
       "source": "skeleton/skills",
       "destination": "skeleton/ai/runtime/skills",
       "kind": "tree",
-      "source_git_object_sha": "7af90642faa16e3bc068c458d6974fcf99ba1485",
+      "source_git_object_sha": "f3a498e65d243056b5d96cc1de672f5ca30601e6",
       "role": "tool and skill runtime",
       "work_package_refs": [
         "WP-W13",
@@ -539,7 +539,7 @@
       "source": "skeleton/jeeves",
       "destination": "skeleton/ai/agents/jeeves",
       "kind": "tree",
-      "source_git_object_sha": "db2a6ed5502f5e155203787ea6b0e17f0906c4ed",
+      "source_git_object_sha": "09b5675397282a3497e918b008e934a0bbcd04a5",
       "role": "Jeeves reasoning planning semantics verification and agent runtime",
       "work_package_refs": [
         "WP-W11",
@@ -614,7 +614,7 @@
       "source": "skeleton/api",
       "destination": "skeleton/ai/runtime/api",
       "kind": "tree",
-      "source_git_object_sha": "b1445bf73a13ef054c98aa4d176df528e238e1d8",
+      "source_git_object_sha": "e76a0d2237c433c88aeb27ca0370d2233d6be358",
       "role": "engine API/auth/gateway runtime",
       "work_package_refs": [
         "WP-W00",
@@ -660,7 +660,7 @@
       "source": "skeleton/vault",
       "destination": "skeleton/ai/runtime/vault",
       "kind": "tree",
-      "source_git_object_sha": "f24799e0af9ba0ea2b9c0711965f7d9e86e2a6c3",
+      "source_git_object_sha": "669c24cba9ec2788dee478af93d1a329ba015e55",
       "role": "data governance lifecycle and audit authority",
       "work_package_refs": [
         "WP-W00",
@@ -707,7 +707,7 @@
       "source": "skeleton/automation/agents",
       "destination": "skeleton/ai/agents/core",
       "kind": "tree",
-      "source_git_object_sha": "1d0cb0396d28dc471f32439a93be4c7eef1c047e",
+      "source_git_object_sha": "bc0dfc6b2bcd02622b277ec14aac7468ca0ac7a4",
       "role": "canonical agent/swarm execution runtime under automation ownership",
       "work_package_refs": [
         "WP-W00",
@@ -766,7 +766,7 @@
       "source": "skeleton/automation",
       "destination": "skeleton/ai/build/automation",
       "kind": "tree",
-      "source_git_object_sha": "27c7adc74080ad3166f1658cbb86ab7ddd3a216a",
+      "source_git_object_sha": "19452c6caab9b2b46358da1c2ba154e99a3fa1f5",
       "role": "repository automation AI support plane",
       "work_package_refs": [
         "WP-W00",
@@ -1018,7 +1018,7 @@
       "source": "skeleton/security",
       "destination": "skeleton/ai/runtime/security",
       "kind": "tree",
-      "source_git_object_sha": "31473585c0c8f46241e84f5ef995f4ff47181940",
+      "source_git_object_sha": "77a4f374c42bb8444463f1a5a1d98f5b5cc30648",
       "role": "AI runtime security and activation controls",
       "work_package_refs": [
         "WP-W00",
@@ -1108,7 +1108,7 @@
       "source": "skeleton/eval",
       "destination": "skeleton/ai/evaluation",
       "kind": "tree",
-      "source_git_object_sha": "ddfe76fc6ff811705d1e404bc120d2dc4bbb79b0",
+      "source_git_object_sha": "409c6e7ac5ac5b0a0ee2aa143578fb9319d73b0a",
       "role": "evaluation and evidence support",
       "work_package_refs": [
         "WP-W00",
@@ -1204,7 +1204,7 @@
       "source": "skeleton/kernel",
       "destination": "skeleton/ai/runtime/kernel",
       "kind": "tree",
-      "source_git_object_sha": "80b412b8585fee834ec1f96b45f56e87f6f8c674",
+      "source_git_object_sha": "b6604f23c37d82aaed396fac63bcb5c13bcc346f",
       "role": "engine kernel and governance primitives",
       "work_package_refs": [
         "WP-W00",
@@ -1523,7 +1523,7 @@
       "source": "skeleton/forge",
       "destination": "skeleton/ai/forge",
       "kind": "tree",
-      "source_git_object_sha": "efc0e5ec56d7bf685a2a96e49c3ec5fdf370b507",
+      "source_git_object_sha": "04e35239eaf3c3bf81b943b6485a6f76037b8f35",
       "role": "bounded candidate generation and champion/challenger forge plane",
       "work_package_refs": [
         "WP-W27"
@@ -1602,7 +1602,7 @@
       "source": "skeleton/cortex",
       "destination": "skeleton/ai/runtime/cortex",
       "kind": "tree",
-      "source_git_object_sha": "66bcf46d50d1a1ee60ff9a57774c3b932f9a7416",
+      "source_git_object_sha": "e3676c0174edc131f6803cd273176806b41eae93",
       "role": "owned-model cognition, model interchange, routing, multimodal and learning runtime",
       "work_package_refs": [
         "WP-W05",
@@ -1644,7 +1644,7 @@
       "source": "skeleton/organism",
       "destination": "skeleton/ai/runtime/organism",
       "kind": "tree",
-      "source_git_object_sha": "a4a64f84a9bc8b8ce92882e9ddc10629628c2a28",
+      "source_git_object_sha": "0c32794f9468dafd0e5ae7ea8bce878882c9dd86",
       "role": "engine organism runtime DAG, health, policy, quality, recovery and operator control support",
       "work_package_refs": [
         "WP-W02",
@@ -1712,7 +1712,7 @@
       "source": "skeleton/build",
       "destination": "skeleton/ai/build/core",
       "kind": "tree",
-      "source_git_object_sha": "6a5b9f465d8ee295492a734232d63fba923f66e9",
+      "source_git_object_sha": "7a4c6ee98b5f9f16997042afa8b1e931f6c7928a",
       "role": "Incremental build graph, resource-bounded parallel scheduling, deterministic asset invalidation, build observability, release/remote build controls, and network audit support autonomous AI work.",
       "work_package_refs": [
         "WP-W27",
@@ -1894,7 +1894,7 @@
       "source": "skeleton/foundation",
       "destination": "skeleton/ai/runtime/foundation",
       "kind": "tree",
-      "source_git_object_sha": "c5b0c68e9c7fb7137d92d14458c67a734f24a269",
+      "source_git_object_sha": "615ac29081fa244d9094cf327562d253aaeab003",
       "role": "Merkle lineage, event journal/replay, capability security, and temporal invariants are cross-cutting AI runtime primitives.",
       "work_package_refs": [
         "WP-W01",
@@ -1943,7 +1943,7 @@
       "source": "skeleton/distributed/galaxy",
       "destination": "skeleton/ai/runtime/distributed/galaxy",
       "kind": "tree",
-      "source_git_object_sha": "856181c8606aead7995556b849fc96df41ce31e6",
+      "source_git_object_sha": "2a5e1ff6679ab1acbe3034dddd5b5ade6c358bc3",
       "role": "Federation, transport, election, consensus, synchronization, and fleet coordination are distributed/multi-agent runtime capabilities.",
       "work_package_refs": [
         "WP-W16",
@@ -1976,7 +1976,7 @@
       "source": "skeleton/gate_plane",
       "destination": "skeleton/ai/runtime/policy/gate_plane",
       "kind": "tree",
-      "source_git_object_sha": "d2af77fe98edff1550a2c37301549ed40a92ce11",
+      "source_git_object_sha": "2420410d637ea48f4357dba6bdf8fa59dba26eef",
       "role": "Admission, proxy, chaos, and gate evidence are deterministic policy/reliability controls around AI execution.",
       "work_package_refs": [
         "WP-W14",
@@ -2230,7 +2230,7 @@
       "source": "skeleton/pr_automation",
       "destination": "skeleton/ai/build/pr_automation",
       "kind": "tree",
-      "source_git_object_sha": "5ebd1c49e3adf6b9260debec0fd62f17f1150b90",
+      "source_git_object_sha": "192186536770e61287df43cdf9a4c198fcee5e8d",
       "role": "Automerge, runner, queue, policy, evidence, and hygiene logic is autonomous repository-engineering/build-control code.",
       "work_package_refs": [
         "WP-W15",
@@ -2267,7 +2267,7 @@
       "source": "skeleton/quality",
       "destination": "skeleton/ai/evaluation/quality",
       "kind": "tree",
-      "source_git_object_sha": "c5c43e3142e17fb37baec29e88d02b17cbbcf409",
+      "source_git_object_sha": "c8fc3951e247535bb54ac505909c13cd0d34e9d0",
       "role": "Replay evidence and property coverage are evaluation/qualification evidence, not an independent runtime owner.",
       "work_package_refs": [
         "WP-W18",
@@ -2306,7 +2306,7 @@
       "source": "skeleton/repo_machine",
       "destination": "skeleton/ai/build/repo_machine",
       "kind": "tree",
-      "source_git_object_sha": "af4b5c95d1213f2c7cfa0b001a5f5d7b6b7326f9",
+      "source_git_object_sha": "555d756f57eb12d01e441b86fc0edd30091dd921",
       "role": "Repository model, impact, workgraph, governance, stewardship, ownership-aware maintenance, and bounded cleanup authority for autonomous repository engineering.",
       "work_package_refs": [
         "WP-W11",
@@ -2536,7 +2536,7 @@
       "source": "skeleton/research/social",
       "destination": "skeleton/ai/research/social",
       "kind": "tree",
-      "source_git_object_sha": "8648d7d27f18e87620b1603d1adc4335a887d690",
+      "source_git_object_sha": "32238b2789c427f4619d0a3ebf23bd55b1260215",
       "role": "Canonical archive/source ingestion, coverage, graph and SOTA discovery code under research evidence ownership, mirrored exactly into AI research without serving authority.",
       "work_package_refs": [
         "WP-W26"
@@ -2744,7 +2744,7 @@
       "source": "skeleton/forge/creator",
       "destination": "skeleton/ai/forge/creator",
       "kind": "tree",
-      "source_git_object_sha": "78bfd4f83ea74946ed8779493e319e253ebd0338",
+      "source_git_object_sha": "7cfc48c5d0ba128aaa99e0804138e5ea70ad8427",
       "role": "Canonical engine-neutral intent compilation, persistent design graph, typed command surface, transactional preview, semantic diff, reversible generated-state history, approval boundaries, and work leases under skeleton/forge/creator; mirrored exactly into AI Forge.",
       "work_package_refs": [
         "WP-W12",
@@ -3172,7 +3172,7 @@
       "destination": "skeleton/ai/research/historical/sheaf",
       "kind": "tree",
       "source_git_object_sha": "b71b9d8ab5740a50a7d9df4db8a3acd6e5a7194e",
-      "role": "Sheaf/Čech/gluing primitives are research-grade knowledge/topology candidates and should remain quarantined until a concrete knowledge-system use is measured.",
+      "role": "Sheaf/\u010cech/gluing primitives are research-grade knowledge/topology candidates and should remain quarantined until a concrete knowledge-system use is measured.",
       "work_package_refs": [
         "WP-W09",
         "WP-W26"
@@ -3411,7 +3411,7 @@
       "source": "skeleton/telemetry",
       "destination": "skeleton/ai/compat/telemetry",
       "kind": "tree",
-      "source_git_object_sha": "a650330c55e79dbe7dc13dc7c831dbca4f0ca09f",
+      "source_git_object_sha": "64b2f20e9df931233131ed5d4542b5fdb97fccd6",
       "role": "legacy telemetry/SSE facade retained for convergence into canonical observability and streaming owners",
       "work_package_refs": [
         "WP-W21",
@@ -4262,7 +4262,7 @@
       "source": "backend/gameforge/reasoning",
       "destination": "skeleton/ai/research/legacy/gameforge/reasoning",
       "kind": "tree",
-      "source_git_object_sha": "bf12d5c9b67fdc4139434c95a1679c4808841778",
+      "source_git_object_sha": "3a8f55208809f96b895c56c395065bc9da14f8bb",
       "role": "Experimental reasoning and latent-loop implementations staged for evaluation against canonical reasoning owners.",
       "work_package_refs": [
         "WP-W11",
@@ -4926,7 +4926,7 @@
       "source": "backend/gameforge/workflow",
       "destination": "skeleton/ai/research/legacy/gameforge/workflow",
       "kind": "tree",
-      "source_git_object_sha": "f316087d57199d0341539537684c71c4d8d3f30d",
+      "source_git_object_sha": "282fb9a43f35168fa4eee5bf53c6a07045565974",
       "role": "Legacy autonomous/project workflow orchestration retained for selective capability mining.",
       "work_package_refs": [
         "WP-W15",
@@ -4970,7 +4970,7 @@
       "source": "backend/gameforge/omega",
       "destination": "skeleton/ai/research/legacy/gameforge/omega",
       "kind": "tree",
-      "source_git_object_sha": "8837635eaee04f3112f319342af58b9426a912ce",
+      "source_git_object_sha": "4a778490193e7f5d1de2ab1f5f5cb8225ad229ab",
       "role": "Legacy conductor/integration/memory orchestration lineage retained for evaluation only.",
       "work_package_refs": [
         "WP-W11",
@@ -5014,7 +5014,7 @@
       "source": "backend/gameforge/personal/logs",
       "destination": "skeleton/ai/research/legacy/gameforge/personal/logs",
       "kind": "tree",
-      "source_git_object_sha": "41e4813e9e053add5c9218aa36661026d08de774",
+      "source_git_object_sha": "a19942787c951792c75783ffd90dadfe9d59821e",
       "role": "Legacy personal logging/insight surfaces retained for characterization.",
       "work_package_refs": [
         "WP-W07",
@@ -5058,7 +5058,7 @@
       "source": "backend/gameforge/knowledge",
       "destination": "skeleton/ai/research/legacy/gameforge/knowledge",
       "kind": "tree",
-      "source_git_object_sha": "e746337edcead75de6741dc9105ad8a28314ceb2",
+      "source_git_object_sha": "768d75f36e5018fdc7877756a6cb79d8ede8a829",
       "role": "Legacy knowledge/free-API ingestion retained as untrusted research evidence.",
       "work_package_refs": [
         "WP-W08",
@@ -5124,7 +5124,7 @@
       "source": "backend/gameforge/bootstrap",
       "destination": "skeleton/ai/research/legacy/gameforge/bootstrap",
       "kind": "tree",
-      "source_git_object_sha": "fdcd00bbbbc2256b316a29ab43accc3b757c7087",
+      "source_git_object_sha": "68facdb820c677c9bb7dd4c7f23ab58f014c3653",
       "role": "Legacy agent/bootstrap activation code retained as research lineage only.",
       "work_package_refs": [
         "WP-W15",
@@ -5473,7 +5473,7 @@
       "source": "skeleton/distributed",
       "destination": "skeleton/ai/runtime/distributed",
       "kind": "tree",
-      "source_git_object_sha": "b73cce521ffc5c473fdd58da58e1c398acf3972c",
+      "source_git_object_sha": "befbd006ec70d34d29aad7f065383a69052fa96c",
       "role": "Distributed coordination packages; subdomains retain their declared owners.",
       "work_package_refs": [
         "WP-W15"
@@ -6047,7 +6047,7 @@
       "source": "skeleton/audio",
       "destination": "skeleton/ai/runtime/extensions/audio",
       "kind": "tree",
-      "source_git_object_sha": "0a0cf7ae82b1078d7fc81c6bf903f733bf66bfdf",
+      "source_git_object_sha": "c5fe5aa5f83f76a633c3dd994068de4f74368fa7",
       "role": "Bounded audio asset, segmentation, timestamp, confidence, and model-provenance contracts.",
       "work_package_refs": [
         "WP-W28",
@@ -6440,6 +6440,11 @@
         "reason": "backend RAG state integration remains product persistence authority rather than canonical AI engine ownership"
       },
       {
+        "path": "skeleton/__main__.py",
+        "owner": "package CLI shell",
+        "reason": "The games command delegates to the original game owners and remains a package entrypoint."
+      },
+      {
         "path": "skeleton/app",
         "owner": "product/application assembly",
         "reason": "application manifest and product runtime assembly remain outside engine implementation ownership"
@@ -6453,6 +6458,16 @@
         "path": "skeleton/config",
         "owner": "configuration-secrets plane",
         "reason": "shared startup/configuration authority intentionally remains a top-level architecture plane"
+      },
+      {
+        "path": "skeleton/cs300",
+        "owner": "CS-300 ladder curriculum surface",
+        "reason": "The inspector probes validator behavior locally. Qualification and independent signatures remain with the CS-300 authority."
+      },
+      {
+        "path": "skeleton/cue",
+        "owner": "package/compatibility boundary",
+        "reason": "GB46 routes bounded source suggestions without acquiring provider, retrieval or source approval authority."
       },
       {
         "path": "skeleton/deploy",
@@ -6667,7 +6682,7 @@
   },
   "next_move_assignments": [],
   "provider_boundary_note": "Credential-marker-bearing destination files are compatibility facades only; exact parity remains mandatory for all undeclared files.",
-  "validation_state": "183_mapping_plus_182_native_owner_staged_mirror_reconciled_pending_exact_head_ci_and_independent_cutover_verification",
+  "validation_state": "183_mapping_plus_185_native_owner_staged_mirror_reconciled_pending_exact_head_ci_and_independent_cutover_verification",
   "validation_blockers": [
     {
       "id": "BASE-FRONTEND-TSC-01",
@@ -7882,7 +7897,7 @@
     "status": "fully_classified_staged_mirror_cutover_not_authorized",
     "governed_mapping_count": 183,
     "pending_assignment_count": 0,
-    "retained_outside_ai_tree_count": 166,
+    "retained_outside_ai_tree_count": 175,
     "batch_counts": {
       "B3-owner-sensitive": 12,
       "B1-core-runtime": 71,
@@ -7895,7 +7910,7 @@
       "BASE-FRONTEND-SSR-RAF-01"
     ],
     "invariant": "Preparation metadata and move tags authorize staging only; the reconciled mapping set requires fresh full parity/object evidence, green affected-domain gates, implementation signoff, and independent verification before source retirement/import inversion.",
-    "native_ai_owner_count": 182
+    "native_ai_owner_count": 185
   },
   "validation_request": {
     "requested_at_utc": "2026-09-22T15:47:00Z",
@@ -8748,7 +8763,7 @@
       "kind": "tree",
       "ownership_mode": "canonical_native",
       "residual_only": true,
-      "role": "Residual canonical AI-native runtime surfaces—including autonomous engineering, effects, local inference, learning foundation, training, functional AI, provider runtime, and system completion—not claimed by more-specific mappings or native owners.",
+      "role": "Residual canonical AI-native runtime surfaces\u2014including autonomous engineering, effects, local inference, learning foundation, training, functional AI, provider runtime, and system completion\u2014not claimed by more-specific mappings or native owners.",
       "volume_refs": [
         "VOL-006",
         "VOL-007",
@@ -10686,6 +10701,39 @@
       "ownership_mode": "canonical_native",
       "residual_only": false,
       "role": "Source-bound candidate-only Jeeves checkpoint optimization from reviewed book shards; no automatic production promotion.",
+      "volume_refs": [
+        "VOL-006"
+      ]
+    },
+    {
+      "id": "AIFT-NATIVE-OVERLAY-TRAINING-NATIVE-ADAPTER-LEARNING-PY",
+      "path": "skeleton/ai/training/native_adapter_learning.py",
+      "kind": "file",
+      "ownership_mode": "canonical_native",
+      "residual_only": false,
+      "role": "Bounded offline native output-adapter fitting under existing governed training contracts; produces isolated candidate weights without production serving, activation, or promotion authority.",
+      "volume_refs": [
+        "VOL-006"
+      ]
+    },
+    {
+      "id": "AIFT-NATIVE-OVERLAY-TRAINING-NATIVE-PRECISION-CALIBRATION-PY",
+      "path": "skeleton/ai/training/native_precision_calibration.py",
+      "kind": "file",
+      "ownership_mode": "canonical_native",
+      "residual_only": false,
+      "role": "Bounded offline native precision calibration and dequantized reference-model sensitivity evidence; no packed execution, production qualification, deployment, or promotion authority.",
+      "volume_refs": [
+        "VOL-006"
+      ]
+    },
+    {
+      "id": "AIFT-NATIVE-OVERLAY-TRAINING-NATIVE-RETENTION-EVALUATION-PY",
+      "path": "skeleton/ai/training/native_retention_evaluation.py",
+      "kind": "file",
+      "ownership_mode": "canonical_native",
+      "residual_only": false,
+      "role": "Bounded held-out native champion/challenger retention evaluation evidence; no held-out training, weight application, candidate approval, or promotion authority.",
       "volume_refs": [
         "VOL-006"
       ]

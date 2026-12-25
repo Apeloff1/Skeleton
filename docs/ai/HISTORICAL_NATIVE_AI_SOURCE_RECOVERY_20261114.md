@@ -20,6 +20,8 @@ Recovered 175 historical docs and 216 test source files, plus the historical
 durable-job profile (its acceptance flags remain false). The lower-case
 `docs/ai/native_candidate/status.md` was restored as `task-status.md` to
 avoid Windows case collisions with `STATUS.md`.
+The subsequently reintroduced uppercase file is now named `SOURCE_INVENTORY.md`;
+the independent lowercase `status.md` and both recovery aliases are preserved.
 
 The existing runtime-root residual ownership and current model owner remain
 unchanged. The six packages are candidate-only or test/adapter surfaces;

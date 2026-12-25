@@ -298,6 +298,10 @@ async def test_actual_conversation_write_decorator_surrounds_awaitable_owner_mut
     class Repo:
         canonical_source_epoch = owner
 
+        async def _source_write_preflight(self, method_name, args, kwargs):
+            assert method_name == "append_message" and not args
+            assert kwargs == {"tenant_id": "tenant", "owner_id": "actor"}
+
         @fence_conversation_write
         async def append_message(self, *, tenant_id, owner_id):
             with pytest.raises(MongoSourceEpochError, match="writing"):
@@ -333,7 +337,7 @@ async def test_rejected_protected_thread_deletion_does_not_quarantine_writer_epo
     conversation = object.__new__(MongoConversationAuthority)
     conversation.canonical_source_epoch = owner
 
-    with pytest.raises(ConversationStorageUnavailable, match="cross-owner retirement"):
+    with pytest.raises(ConversationStorageUnavailable, match="owned retirement engine boundary"):
         await conversation.delete_thread_with_governance(
             "thread", tenant_id="tenant", owner_id="actor",
             expected_thread_version=1,

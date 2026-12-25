@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import json
+import os
 from pathlib import Path
 import threading
 import zipfile
@@ -25,13 +26,19 @@ def test_overwritten_paths_and_pending_paths_count_once():
     result = vault.append_files("build", {"old.txt": "new"})
 
     assert result["file_count"] == vault.get_file_count("build") == 2
-    assert set(vault.get_file_paths("build")) == {"old.txt", "other.txt"}
+    assert vault.get_file_paths("build") == ("old.txt", "other.txt")
     assert vault.get_file_count("build", pending_paths=("old.txt", "new.txt", "new.txt")) == 3
     assert vault.get_file("build", "old.txt") == "new"
     assert vault.list_file_paths("build", limit=1) == [
         {"path": "other.txt", "size": 5, "lines": 1, "type": "txt"}
     ]
     assert dict(vault.iter_files("build")) == {"old.txt": "new", "other.txt": "other"}
+
+
+def test_file_paths_are_empty_until_files_are_durable():
+    assert vault.get_file_paths("build") == ()
+    vault.append_files("build", {"z.txt": "z", "a.txt": "a"})
+    assert vault.get_file_paths("build") == ("a.txt", "z.txt")
 
 
 def test_append_to_swept_manifest_does_not_reuse_stale_metadata(isolated_vault):
@@ -147,10 +154,18 @@ def test_repackaging_keeps_open_previous_inode_complete():
     vault.append_files("build", {"first.txt": "first"})
     published = vault.package_zip("build")
     previous_bytes = published.read_bytes()
+    retry_after_reader_closes = False
     with published.open("rb") as reader:
         vault.append_files("build", {"second.txt": "second"})
-        assert vault.package_zip("build") == published
+        try:
+            assert vault.package_zip("build") == published
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            retry_after_reader_closes = True
         assert reader.read() == previous_bytes
+    if retry_after_reader_closes:
+        assert vault.package_zip("build") == published
     with zipfile.ZipFile(published) as archive:
         assert set(archive.namelist()) == {"first.txt", "second.txt"}
 

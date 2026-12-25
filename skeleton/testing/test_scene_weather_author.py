@@ -78,7 +78,7 @@ def test_invalid_or_noop_edits_fail_closed_without_mutating_source(operations):
 @pytest.mark.parametrize("mutate", [
     lambda x: x.update(receipt="0" * 64),
     lambda x: x.update(after_digest="0" * 64),
-    lambda x: x["preview"].update(status="solved"),
+    lambda x: x["preview"].update(status="unreachable"),
     lambda x: x["preview"]["terminal_session"]["state"].update(weather="fog"),
     lambda x: x["source"]["cycle"].append("fog"),
 ])

@@ -4,7 +4,7 @@ import type { CompanionPhase } from './dragonCompanionState';
 import type { DragonLevelProfile } from './dragonLevelProfile';
 
 const make=(gesture:DragonBeat['gesture'],thought:string):DragonBeat=>({gesture,thought});
-const DEN:ReadonlyArray<readonly DragonBeat[]>=[
+const DEN:readonly (readonly DragonBeat[])[]=[
  [make('peek','A little nose pokes out of the shell.'),make('nestle','Tucking into the eggshell.'),make('yawn','Sleepy squeak.'),make('nuzzle','A tiny hello cuddle.'),make('curl','A miniature cinnamon roll.'),make('purr','Warm little rumble.')],
  [make('tail-wag','My little map fits under the blanket.'),make('peek','A peek from the cozy satchel.'),make('nuzzle','Back home for a cuddle.'),make('stretch','Stretching tiny explorer paws.'),make('wave','A soft returning-home wave.'),make('nestle','Nest and map tucked together.')],
  [make('ponder','A book makes a very cozy pillow.'),make('scribble','Pretending to draw a star chart.'),make('blink','A thoughtful slow blink.'),make('nuzzle','Snuggling against the little codex.'),make('purr','Quiet library purr.'),make('curl','A round scholarly snooze.')],
@@ -12,7 +12,7 @@ const DEN:ReadonlyArray<readonly DragonBeat[]>=[
  [make('ponder','The scroll cushions are arranged just so.'),make('scribble','Pretending to label a little chest.'),make('nuzzle','A codex deserves a cuddle too.'),make('curl','Coiled around the archive pillows.'),make('purr','A warm library hum.'),make('nestle','Cozy among the scrolls.')],
  [make('curl','A golden tail wraps around two little chests.'),make('nuzzle','A sleepy hug for the favorite codex.'),make('blink','A proud, very soft golden-eyed blink.'),make('inspect','Pretending to polish a treasure crystal.'),make('scribble','Playfully sorting the tiny scroll pile.'),make('nestle','The mighty little Hoarder snuggles into gold.')],
 ];
-const FIELD:ReadonlyArray<readonly DragonBeat[]>=[
+const FIELD:readonly (readonly DragonBeat[])[]=[
  [make('peek','Tiny curious eyes.'),make('hop','A baby-sized hop.'),make('ear-wiggle','Both little ears perk up.'),make('tail-wag','A happy tiny swish.'),make('listen','Listening carefully.'),make('nuzzle','A little courage cuddle.')],
  [make('scout','Pretending to trace the map.'),make('hop','A little explorer hop.'),make('inspect','Curious eyes on the scenery.'),make('wave','A cheerful tiny wave.'),make('stargaze','Looking for imaginary constellations.'),make('nuzzle','A cozy explorer break.')],
  [make('ponder','A theatrical thinking pose.'),make('scribble','Little pretend notes.'),make('inspect','Reading pose, paws tucked.'),make('blink','Careful and curious.'),make('listen','A tiny scholarly ear twitch.'),make('nuzzle','Cuddle the book.')],

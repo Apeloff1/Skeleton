@@ -27,7 +27,6 @@ jobs:
       contents: read
       issues: write
       security-events: read
-      vulnerability-alerts: read
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -45,11 +44,11 @@ jobs:
           # Fail closed: API/auth/outage errors must never be converted into an
           # apparently empty security backlog.
           gh api --paginate --slurp "/repos/${REPO}/code-scanning/alerts?state=open&per_page=100" \
-            | jq -e '[.[] | if type == "array" then .[] else empty end]' \
+            | jq -e 'if type == "array" and length > 0 and all(.[]; type == "array") then add else error("invalid alert pages") end' \
             > "$RUNNER_TEMP/security/code.json"
 
           gh api --paginate --slurp "/repos/${REPO}/dependabot/alerts?state=open&per_page=100" \
-            | jq -e '[.[] | if type == "array" then .[] else empty end]' \
+            | jq -e 'if type == "array" and length > 0 and all(.[]; type == "array") then add else error("invalid alert pages") end' \
             > "$RUNNER_TEMP/security/dependabot.json"
 
           jq -n \

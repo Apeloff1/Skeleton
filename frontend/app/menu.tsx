@@ -27,7 +27,7 @@ import * as haptics from '../src/utils/haptics';
 import { toast } from '../src/components/AppToast';
 import { actionSheet } from '../src/components/ActionSheet';
 import { useMenuPrefs, togglePin, toggleHide } from '../src/utils/menuPrefs';
-import { useFeatureFlag } from '../src/utils/featureFlags';
+import { useFeatureFlag, loadFeatureFlags } from '../src/utils/featureFlags';
 
 // ─────────────────────────────────────────────────────────────────────
 // FEATURE CATALOG — single source of truth for what the APK contains.
@@ -46,6 +46,18 @@ interface FeatureCardItem {
 }
 
 const CATEGORIES: { name: string; icon: string; color: string; cards: FeatureCardItem[] }[] = [
+  {
+    name: 'Studio',
+    icon: 'grid',
+    color: '#8B9AFF',
+    cards: [
+      { id: 'product-home', title: 'Product', desc: 'Pillars, search, and the desks this install actually ships', icon: 'apps', color: '#8B9AFF', route: '/product', hot: true },
+      { id: 'installed-surfaces', title: 'Every installed surface', desc: 'Search every public route in this build, including tools without a pillar card', icon: 'map', color: '#7C9CFF', route: '/surfaces', hot: true },
+      { id: 'setup-readiness', title: 'Setup', desc: 'First-install services, model availability, and capture readiness', icon: 'checkmark-circle', color: '#10B981', route: '/setup' },
+      { id: 'ecosystem-studio', title: 'Ecosystem', desc: 'Create a brief, run the integrated studio pipeline, and inspect the sealed result', icon: 'git-network', color: '#A78BFA', route: '/ecosystem' },
+      { id: 'dragon-crawler-pilot', title: 'Dragon research pilot', desc: 'Signed-in research mission. Visiting does not capture URLs', icon: 'search', color: '#F5C451', route: '/dragon-crawler-pilot' },
+    ],
+  },
   {
     name: 'Learn',
     icon: 'school',
@@ -140,8 +152,8 @@ const CATEGORIES: { name: string; icon: string; color: string; cards: FeatureCar
       { id: 'jeevesLevel', title: 'Jeeves Level', desc: 'Persona depth tuner', icon: 'pulse', color: '#A78BFA', route: '/jeeves-level' },
       { id: 'sota', title: 'SOTA Models', desc: 'Switch between latest LLMs', icon: 'flash', color: '#F5C451', route: '/sota' },
       { id: 'sotaExtended', title: 'SOTA Extended', desc: 'Specialist & fine-tuned models', icon: 'flash-outline', color: '#F5C451', route: '/sota-extended' },
-      { id: 'multiAgent', title: 'Multi-Agent', desc: 'Coordinate AI agents on a task', icon: 'people', color: '#A78BFA', route: '/multi-agent' },
-      { id: 'gameFactory', title: 'Game Factory', desc: 'Idea → playable in one prompt', icon: 'planet', color: '#8B5CF6', route: '/game-factory' },
+      { id: 'multiAgentWorkspace', title: 'Multi-Agent Workspace', desc: 'Coordinate AI agents on a task', icon: 'people', color: '#A78BFA', route: '/multi-agent' },
+      { id: 'onePromptGameFactory', title: 'Game Factory', desc: 'Idea → playable in one prompt', icon: 'planet', color: '#8B5CF6', route: '/game-factory' },
     ],
   },
   {
@@ -162,7 +174,7 @@ const CATEGORIES: { name: string; icon: string; color: string; cards: FeatureCar
       { id: 'thermalMonitor', title: 'Thermal Monitor', desc: 'Device health + throttle', icon: 'thermometer', color: '#EF4444', route: '/thermal' },
       { id: 'pipeline', title: 'Pipeline Visualizer', desc: 'See AI pipelines as a graph', icon: 'git-network', color: '#3B82F6', route: '/ai-pipeline' },
       { id: 'safeMode', title: 'Safe Mode', desc: 'Boot trace + crash recovery', icon: 'shield-half', color: '#F5C451', route: '/safe-mode' },
-      { id: 'auditRoutes', title: 'Audit Routes', desc: `${83}+ routes · health check + deep-link map`, icon: 'list-circle', color: '#3B82F6', route: '/audit-routes' },
+      { id: 'auditRoutes', title: 'Audit Routes', desc: 'Registry health check and deep-link map for every installed route', icon: 'list-circle', color: '#3B82F6', route: '/audit-routes' },
       { id: 'perf', title: 'Performance', desc: 'Slow-screen leaderboard · p95 mount latency', icon: 'speedometer', color: '#10B981', route: '/perf' },
     ],
   },
@@ -237,13 +249,14 @@ export default function MenuScreen() {
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   }, []);
 
-  const onRefresh = useCallback(() => {
+  const onRefresh = useCallback(async () => {
     setRefreshing(true);
     haptics.tap();
-    setTimeout(() => {
+    try {
+      await loadFeatureFlags();
+    } finally {
       setRefreshing(false);
-      toast.info('Catalog refreshed');
-    }, 400);
+    }
   }, []);
 
   const visible = useMemo(() => {
@@ -291,7 +304,7 @@ export default function MenuScreen() {
     }
     // Set global modal target then navigate to the editor where the modal renders.
     openModal(card.id as ModalType);
-    router.push('/' as any);
+    router.push('/hub' as any);
   };
 
   /** Long-press a feature card → curate menu (Open / About / Pin / Hide). */

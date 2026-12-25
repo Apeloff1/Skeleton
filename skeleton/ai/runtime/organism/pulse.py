@@ -1,131 +1,88 @@
-"""Obey the next code — seed, dream, contact, or step.
-
-tighten/hold do not write. bind-source seeds. dream runs idle.
-contact + pulse run one organismer step.
-"""
+"""Execute one operator decision. Only contact and pulse enter the runtime."""
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Dict, Optional
 
 
-def pulse(org=None, *, neo=None, stimulus: str = "", persist: Optional[bool] = None) -> Dict[str, Any]:
-    from skeleton.organism.next import hint
-    from skeleton.organism.organismer import live_organismer
-    from skeleton.social.seed import seed_field
+def _stimulus(org, explicit: str, acted: Dict[str, Any]) -> str:
+    """Advance one rotor. On a repeat, try an unclaimed source without losing the hint."""
+    from skeleton.organism.runloop import rotate_stimulus
+    from skeleton.organism.runtime import last
 
-    org = org or live_organismer()
-    if persist is not None:
-        org.persist_on = bool(persist)
-    gov: Dict[str, Any] = {}
-    try:
-        from skeleton.kernel.governor import tick as gov_tick
-        gov = gov_tick()
-    except Exception:
-        gov = {}
+    root = getattr(org, "root", None)
+    stim = rotate_stimulus(int(org.steps or 0), explicit, root=root).strip() or "plan"
+    digest = hashlib.sha256(stim.encode("utf-8")).hexdigest()[:16]
+    if last(root).get("hash") == digest:
+        from skeleton.organism.fieldwalk import claim, unbound
+
+        row = next(iter(unbound(root)), None)
+        if row:
+            claimed = claim(org, row, root=root, track_follow=False)
+            if claimed.get("ok"):
+                acted.update(rotated=1, bound=claimed["topic"], cursor=claimed)
+                stim = " ".join(filter(None, (explicit, row["topic"], row["url"])))
+    acted["stimulus"] = stim.split()[0]
+    return stim
+
+
+def _execute(org, *, neo, stimulus: str) -> Dict[str, Any]:
+    from skeleton.kernel.governor import tick
+    from skeleton.organism.next import hint
+
     nxt = hint(org, neo=neo)
-    code = str(nxt.get("code") or "pulse")
+    code = nxt.get("code")
     acted: Dict[str, Any] = {"code": code}
+    rt: Dict[str, Any] = {}
+    ok = True
+    gov = tick(root=getattr(org, "root", None), persist=code in {"pulse", "contact", "dream", "bind-source"})
     if code == "tighten":
         from skeleton.organism.caps import adapt, trim_mesh
-        from skeleton.organism.laws import clip_fat, persist_clip
+        from skeleton.organism.laws import clip_fat
+
         acted["adapt"] = adapt()
         acted["trim"] = trim_mesh(org.galaxy.mesh)
-        acted["clip"] = clip_fat(org.galaxy.mesh)
-        acted["clip"].update(persist_clip(org))
+        acted["clip"] = {**clip_fat(org.galaxy.mesh), "persisted": 0}
     elif code == "hold":
         acted["held"] = 1
     elif code == "bind-source":
+        from skeleton.social.seed import seed_field
+
         acted["seed"] = seed_field(org.galaxy)
     elif code == "dream":
-        from skeleton.organism.sleep import cycle as sleep_cycle
-        acted["sleep"] = sleep_cycle(org, neo=neo, force=True, cue=stimulus)
-    else:
-        from skeleton.organism.runloop import rotate_stimulus
-        stim = rotate_stimulus(int(org.steps or 0), stimulus, root=getattr(org, "root", None))
+        from skeleton.organism.sleep import cycle
+
+        acted["sleep"] = cycle(org, neo=neo, force=True, cue=stimulus)
+    elif code in {"pulse", "contact"}:
+        from skeleton.organism.runtime import dispatch
+
         try:
-            import hashlib
-            from skeleton.organism.runtime import last as rt_last
-            h = hashlib.sha256(stim.encode("utf-8")).hexdigest()[:16]
-            if rt_last(getattr(org, "root", None)).get("hash") == h:
-                from skeleton.organism.fieldwalk import unbound, claim
-                nxt = (unbound(getattr(org, "root", None)) or [None])[0]
-                if nxt:
-                    claimed = claim(org, nxt, root=getattr(org, "root", None))
-                    stim = f"{nxt['topic']} {nxt['url']}"
-                    acted["rotated"] = 1
-                    acted["bound"] = claimed.get("topic")
-                    acted["cursor"] = claimed
-                else:
-                    stim = rotate_stimulus(int(org.steps or 0) + 1, "", root=getattr(org, "root", None))
-                    acted["rotated"] = 1
-        except Exception:
-            pass
-        acted["stimulus"] = stim.split()[0] if stim else ""
-        cue = " ".join(x for x in (stimulus, stim) if x)
-        try:
-            from skeleton.kernel.ops.thinkmix import thinkmix
-            tm = thinkmix(cue, profile=str(gov.get("profile") or "mobile"))
-            acted["think"] = int(tm.get("open") or 0)
-            acted["loop_family"] = tm.get("family") or ""
-            acted["loop_run"] = tm.get("run") or ""
-            if tm.get("open"):
-                stim = cue
-                try:
-                    from skeleton.organism.loop_log import record
-                    record(
-                        {"open": 1, "fire": 1, "family": tm.get("run") or tm.get("family"), "r": tm.get("r") or 2},
-                        root=getattr(org, "root", None),
-                    )
-                except Exception:
-                    acted["log"] = 0
-        except Exception:
-            acted.setdefault("think", 0)
-        rt_early: Dict[str, Any] = {}
-        try:
-            from skeleton.organism.runtime import dispatch as live_dispatch
-            walked = live_dispatch(org, stim, neo=neo)
-            rt_early = {
-                "n": walked.get("n"),
-                "ctx_n": walked.get("ctx_n"),
-                "profile": walked.get("profile"),
-                "skip": walked.get("skip"),
-                "kernel_n": walked.get("kernel_n"),
-            }
-        except Exception:
-            rt_early = {}
-        hit = 0
-        try:
-            from skeleton.organism.context_step import last as ctx_last
-            hit = int(ctx_last(getattr(org, "root", None)).get("reused") or 0)
-        except Exception:
-            hit = 0
-        if hit:
+            stim = _stimulus(org, stimulus.strip(), acted)
+            walked = dispatch(org, stim, neo=neo)
+        except Exception as exc:
+            # Dispatch can already have written its earlier stages. Never replay it here.
+            walked = {"ok": 0, "error": type(exc).__name__}
+        rt = {key: walked[key] for key in (
+            "ok", "error", "n", "ctx_n", "profile", "skip", "kernel_n", "reused", "ctx_reused"
+        ) if key in walked}
+        acted.update(think=walked.get("think", 0), loop_family=walked.get("loop_family", ""),
+                     loop_run=walked.get("loop_run", ""))
+        if "follow" in walked:
+            acted["follow"] = walked["follow"]
+        if not walked.get("ok", True):
+            acted["step"] = {"skipped": "runtime-failed"}
+            ok = False
+        elif walked.get("reused") or walked.get("ctx_reused"):
             acted["step"] = {"skipped": "ctx-hit"}
         else:
             acted["step"] = org.step(stim, neo=neo)
-            try:
-                from skeleton.organism.follow import grow
-                acted["follow"] = grow(stim, root=getattr(org, "root", None))
-            except Exception:
-                pass
-        rt = rt_early
-    if code in {"tighten", "hold", "bind-source", "dream"}:
-        rt = {}
-    if not rt:
-        try:
-            from skeleton.organism.runtime import dispatch as live_dispatch
-            walked = live_dispatch(org, stimulus or acted.get("stimulus") or "", neo=neo)
-            rt = {
-                "n": walked.get("n"),
-                "ctx_n": walked.get("ctx_n"),
-                "profile": walked.get("profile"),
-                "skip": walked.get("skip"),
-                "kernel_n": walked.get("kernel_n"),
-            }
-        except Exception:
-            rt = {}
+            ok = bool(acted["step"].get("ok", True))
+    else:
+        acted.update(held=1, error="unknown-decision")
+        ok = False
     return {
         "kind": "pulse",
+        "ok": int(ok),
         "next": nxt,
         "acted": acted,
         "gov": gov,
@@ -133,3 +90,17 @@ def pulse(org=None, *, neo=None, stimulus: str = "", persist: Optional[bool] = N
         "G": round(org.G, 6),
         "stored_prose": 0,
     }
+
+
+def pulse(org=None, *, neo=None, stimulus: str = "", persist: Optional[bool] = None) -> Dict[str, Any]:
+    from skeleton.organism.organismer import live_organismer
+
+    org = org if org is not None else live_organismer()
+    if persist is None:
+        return _execute(org, neo=neo, stimulus=stimulus)
+    previous = org.persist_on
+    try:
+        org.persist_on = bool(persist)
+        return _execute(org, neo=neo, stimulus=stimulus)
+    finally:
+        org.persist_on = previous

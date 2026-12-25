@@ -330,7 +330,7 @@ function validOriginHealth(value: Record<string, CrawlOriginHealth>): boolean {
     health.failure_streak <= health.failures &&
     [health.posterior_success, health.uncertainty].every(n => Number.isFinite(n) && n >= 0 && n <= 1));
 }
-const QUEST_SPEC: ReadonlyArray<readonly [string, DragonQuest['branch'], number, string | null]> = [
+const QUEST_SPEC: readonly (readonly [string, DragonQuest['branch'], number, string | null])[] = [
   ['first_scale','discovery',1,null], ['novel_trail','discovery',3,'first_scale'],
   ['cartographer','discovery',8,'novel_trail'], ['first_insight','scholar',1,null],
   ['mosaic','scholar',70,'first_insight'], ['many_perspectives','scholar',2,'mosaic'],

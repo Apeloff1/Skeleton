@@ -22,6 +22,7 @@ export interface CreatorProjectDocument {
     source_id: string; revision_digest: string; title: string; url: string;
   }[]};
 }
+export type CreatorCitation = CreatorProjectDocument['cited_brief']['citations'][number];
 export interface CreatorProject {
   schema: typeof CREATOR_SCHEMA; project_id: string; version: number;
   document_sha256: string; document: CreatorProjectDocument;
@@ -97,6 +98,12 @@ export function canonicalCreatorJSON(value: unknown): string {
   if (creatorBytes(result) > CREATOR_MAX_BYTES) throw new Error('Creator JSON exceeds 128 KiB.');
   return result;
 }
+export function validCreatorCitations(raw: unknown): raw is CreatorCitation[] {
+  return Array.isArray(raw) && raw.length <= 32 && raw.every(c =>
+    closed(c,['source_id','revision_digest','title','url']) && text(c.source_id,128) && !!c.source_id
+    && typeof c.revision_digest === 'string' && HEX.test(c.revision_digest)
+    && text(c.title,200) && text(c.url,2048) && /^https?:\/\/[^\s]+$/.test(c.url));
+}
 export function normalizeCreatorDocument(raw: unknown): CreatorProjectDocument | null {
   try {
     if (!closed(raw,fields) || raw.schema !== CREATOR_SCHEMA
@@ -118,12 +125,7 @@ export function normalizeCreatorDocument(raw: unknown): CreatorProjectDocument |
       && raw.authored_puzzles.every(b => Array.isArray(b) && b.length === 10
         && b.every(row => typeof row === 'string' && /^[#.@$o]{12}$/.test(row))))) return null;
     if (!closed(raw.cited_brief,['text','citations']) || !text(raw.cited_brief.text,12000,true)
-      || !Array.isArray(raw.cited_brief.citations) || raw.cited_brief.citations.length > 32) return null;
-    for (const c of raw.cited_brief.citations) {
-      if (!closed(c,['source_id','revision_digest','title','url']) || !text(c.source_id,128) || !c.source_id
-        || typeof c.revision_digest !== 'string' || !HEX.test(c.revision_digest)
-        || !text(c.title,200) || !text(c.url,2048) || !/^https?:\/\/[^\s]+$/.test(c.url)) return null;
-    }
+      || !validCreatorCitations(raw.cited_brief.citations)) return null;
     const canonical = canonicalCreatorJSON(raw);
     if (creatorBytes(canonical) > CREATOR_MAX_DOCUMENT_BYTES) return null;
     return JSON.parse(canonical) as CreatorProjectDocument;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,15 @@ from scripts.windows.check_payload_zip import (
 
 
 class PayloadZipPreflightTests(unittest.TestCase):
+    def test_actual_tracked_source_paths_support_a_windows_checkout(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        inventory = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ).stdout.decode("utf-8").split("\0")
+        entries = [ZipInfo(name) for name in inventory if name]
+        self.assertEqual(archive_errors(entries), [])
+
     def test_valid_archive_and_exact_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "payload.zip"

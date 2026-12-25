@@ -158,7 +158,8 @@ def _advance(snapshot: dict[str, Any], action: Any) -> dict[str, Any]:
            for d in snapshot["source"]["deliveries"]):
         phase = "won"
     elif weather["state"]["phase"] != "active":
-        phase = weather["state"]["phase"]
+        # Arriving at the scene ending cannot restore expired contracts.
+        phase = "lost"
     elif len(statuses) == len(snapshot["source"]["deliveries"]):
         phase = "lost"
     else:

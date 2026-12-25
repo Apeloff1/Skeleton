@@ -195,3 +195,74 @@ def test_runtime_routes_are_manifest_owned():
     assert manifest.contract_path("status") in paths
     assert manifest.contract_path("ready") in paths
     assert runtime.router.prefix == manifest.public_contract["prefix"]
+
+
+def test_backend_probe_timeout_cancels_observation_and_hides_exception():
+    runtime = _runtime_module()
+    cancelled = []
+
+    async def blocked():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+
+    result = asyncio.run(runtime._probe_backend(blocked, 0.01))
+    assert result["ok"] is False and result["detail"] == "timeout"
+    assert cancelled == [True]
+
+    async def failed():
+        raise RuntimeError("private database credential")
+
+    result = asyncio.run(runtime._probe_backend(failed, 0.1))
+    assert result["ok"] is False
+    assert "private database credential" not in json.dumps(result)
+
+
+def test_backend_probe_rejects_success_http_with_unready_or_invalid_body():
+    from fastapi.responses import JSONResponse
+
+    runtime = _runtime_module()
+
+    async def unready():
+        return JSONResponse(status_code=200, content={"status": "not_ready"})
+
+    async def malformed():
+        return JSONResponse(status_code=200, content=["ready"])
+
+    for probe in (unready, malformed):
+        assert asyncio.run(runtime._probe_backend(probe, 0.1))["ok"] is False
+
+
+def test_engine_probe_requires_admission_after_identity_liveness(monkeypatch):
+    import httpx
+
+    runtime = _runtime_module()
+    real_client = httpx.AsyncClient
+    identity = {
+        "name": runtime._MANIFEST.name,
+        "version": runtime._MANIFEST.version,
+        "component": "engine",
+        "ingress_prefix": runtime._MANIFEST.service("skeleton").ingress_prefix,
+    }
+    cases = [
+        (200, {"status": "up", "probes": []}, True),
+        (503, {"ready": False}, False),
+        (200, {"status": "down", "ready": True}, False),
+        (200, {"status": "up", "ready": False}, False),
+    ]
+    for status, readiness, expected in cases:
+        observed = []
+
+        def respond(request):
+            observed.append(request.url.path)
+            if request.url.path.endswith("/health/live"):
+                return httpx.Response(200, json={"alive": True, "application": identity})
+            return httpx.Response(status, json=readiness)
+
+        monkeypatch.setattr(runtime.httpx, "AsyncClient", lambda **kwargs: real_client(
+            **kwargs, transport=httpx.MockTransport(respond),
+        ))
+        result = asyncio.run(runtime._probe_engine(0.5))
+        assert result["ok"] is expected
+        assert observed == ["/api/v1/health/live", "/api/v1/health/ready"]

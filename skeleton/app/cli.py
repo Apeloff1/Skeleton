@@ -26,7 +26,12 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m skeleton app",
         description="Validate and operate the repository as one assembled application.",
     )
+    from skeleton.app.ai_diagnostics import add_diagnostics_parser
+    from skeleton.app.build_inspection import add_inspection_parser
+
     sub = parser.add_subparsers(dest="command")
+    add_inspection_parser(sub)
+    add_diagnostics_parser(sub)
 
     status = sub.add_parser("status", help="show the canonical application topology")
     status.add_argument("--json", action="store_true", dest="as_json")
@@ -609,6 +614,12 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(arguments)
     command = args.command or "status"
 
+    if command == "ai-diagnostics":
+        from skeleton.app.ai_diagnostics import run_diagnostics
+        return run_diagnostics(args)
+    if command == "inspect-build":
+        from skeleton.app.build_inspection import run_inspection
+        return run_inspection(args)
     if command == "guard-preflight":
         from skeleton.app.compose_mongo_first_run_status import operator_main
 

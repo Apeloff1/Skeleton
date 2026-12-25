@@ -4118,6 +4118,27 @@
       "authority": "derived game-local records contain no consent, credentials, execution grants, model policy or proof flags; no new app store, provider or promotion authority"
     }
   },
+  "frontier_game_saves_2026_12_12": {
+    "status": "implementation-candidate",
+    "canonical_owner": "backend/core/game_frontier_authoring.py",
+    "http_owner": "backend/routes/game_frontier_authoring.py",
+    "gameplay_owner": "skeleton/kernel/game_save_plane.py",
+    "client_owner": "frontend/src/product/gameFrontierAuthoringClient.ts",
+    "frontend_owner": "frontend/src/features/Jeeves/GameFrontierAuthoringPanel.tsx",
+    "presentation": "Save and restore simulation inputs separately from editor source. A replay must rerun the existing reference simulation and compare receipts. Project or account changes invalidate in-flight responses. Simulation results cannot prove native engine execution.",
+    "persistence_owner": "skeleton/persistence/game_save_sqlite.py",
+    "interface": "Authenticated GET and POST under /api/game-frontier-authoring/projects/{project_id}/saves/{slot} and /replays/{stream}. Reads page existing receipts or frames. Writes validate closed payloads, increasing checkpoint sequences and replay identity.",
+    "authority": "The existing project source check and role gate precede access. Viewers read, editors write. Partition records by tenant, actor, project and slot or stream. A checkpoint or replay cannot grant project access or commit source revisions.",
+    "storage": "Use the existing GF-B SQLite adapter in the backend data directory. SKELETON_GAME_SAVE_DB is a server-side path override. Keep checkpoint and replay state separate from editor revisions, memory and model authority.",
+    "limits": "At most 1 MiB per payload, 64 sections, 10000 receipts and 500 receipts per page. Keep eight checkpoints per slot. Limit replay batches to 4096 frames, pages to 512, context to 64 and streams to 65536 frames or 16 MiB. Reject conflicts and invalid ranges. No inference or new service.",
+    "recovery": "Commit durably before acknowledging writes. Roll back failed transactions, verify stored content on read, and preserve prior SQLite records on restart or application rollback.",
+    "acceptance": [
+      "authenticated save and paged restore",
+      "replay conflict and range checks",
+      "closed body, role and cross-project denial",
+      "restart, integrity and failed-write recovery"
+    ]
+  },
   "frontier_authoring_retry_2026_11_27": {
     "status": "implementation-candidate",
     "canonical_owner": "backend/core/game_frontier_authoring.py",
@@ -4183,5 +4204,172 @@
     "effects": "read-only source audit; no storage admission, source mutation, transfer application, model call, provider, native engine execution, new collection or physical store",
     "failure": "deny unauthenticated or foreign ownership, malformed or out-of-bounds proposals, stale source interpretation and divergent independent replay; never replace strict protocol validation with a stub",
     "qualification": "source_reference_only true, native_engine_executed false, transport_actions_applied false and release_certified false; source connectivity is not a native Godot journey or competitive-quality qualification"
+  },
+  "guarded_local_stack_v2_2026_11_27": {
+    "contract": "machine/ai_app_construction.json#guarded_local_stack_v2_2026_11_27",
+    "status": "construction-in-progress",
+    "activation_authorized_by_declaration": false,
+    "local_only": true,
+    "existing_planes": [
+      "model-provider",
+      "prompt-context",
+      "memory",
+      "retrieval",
+      "data-persistence",
+      "security-safety",
+      "application-api",
+      "engine-api",
+      "operator-control",
+      "deployment-release"
+    ],
+    "source_custody": {
+      "contract": "Closed deployment-owned binding declares replica-set/deployment identity, conversation database, memory database, epoch database and fixed collections; distinct source databases are allowed on one attested deployment and must never silently merge or relocate.",
+      "in_process": "All participating local source owners share the exact epoch object. Source collections themselves require majority+journal acknowledgement before STABLE publication.",
+      "cross_process": "Different clients/processes prove the same physical epoch witness and explicit source bindings. Authenticated Mongo challenge/response records carry Ed25519-signed live writer custody, exact nonce, scope, deployment generation, release/protocol inventory and namespace binding. No engine import of application code or reverse application HTTP dependency is required.",
+      "collections": [
+        "canonical_source_epochs",
+        "canonical_source_writer_sessions",
+        "canonical_source_custody_challenges",
+        "canonical_source_custody_responses",
+        "canonical_source_migrations"
+      ],
+      "epoch_required": "Protected owners cannot revert to unfenced mutation by clearing/replacing their epoch. Every admitted source mutation and recovery path is inventoried. Projection delivery bookkeeping is explicitly derived.",
+      "administrative_boundary": "Cold freeze/thaw/restore/eviction cannot mutate protected canonical collections, including force/admin callers. Only the audited source migration/reconciliation owner may act under explicit maintenance custody.",
+      "new_actor": "Explicit authenticated onboarding, not source reads, may create an initial epoch only for an admitted new identity after deployment migration, with no pre-existing canonical data and no existing/malformed/writing epoch; concurrency remains create-only.",
+      "migration": "Fresh isolated namespaces require proven new deployment custody. Upgrades preserve all source databases/data, inventory actual scopes, require backup/restore references and verifiable old-process/credential/session retirement, initialize absent epochs create-only and quarantine uncertain records. No caller quiescent boolean, heartbeat-only proof, automatic WRITING reset, merge or lease takeover.",
+      "revocation_delivery": "Review, generation and final delivery bind current actor epoch, source versions, principal/role/primary generation and custody. An atomic delivery authorization boundary must define ordering against acknowledged revocation; a pair of read windows alone does not claim atomic delivery custody."
+    },
+    "review_v2": {
+      "operations": [
+        "POST /v2/review",
+        "POST /v2/attest"
+      ],
+      "envelope": [
+        "schema",
+        "stage",
+        "nonce",
+        "issued_at",
+        "expires_at",
+        "generation_id",
+        "request_id",
+        "trusted_scope",
+        "policy_version",
+        "policy_sha256",
+        "ordered_roles_and_text",
+        "role_merkle_root",
+        "source_snapshot_version",
+        "source_epoch",
+        "request_sha256",
+        "model_artifact_pins",
+        "runtime_artifact_pins",
+        "tokenizer_profile_pins",
+        "execution_session_custody",
+        "delivery_contract_sha256",
+        "exact_postflight_output_and_sha256",
+        "binding_sha256"
+      ],
+      "verdict": "Closed canonical Ed25519-signed nonce/stage/binding/policy/authority/domain verdict with bounded reason code. Preflight cannot substitute for postflight; protected v2 refuses v1 downgrade.",
+      "transport": "Local-only authenticated TLS/mTLS, validating trust roots, no redirects/proxy credential leakage/compressed or unbounded response; exact challenge parsing is not a generic signing oracle.",
+      "limits": {
+        "request_bytes": 1048576,
+        "verdict_bytes": 8192,
+        "challenge_bytes": 4096,
+        "maximum_roles": 256,
+        "maximum_concurrency": 1,
+        "maximum_queue": 8,
+        "review_deadline_seconds": 30
+      },
+      "evaluator": "Real pinned local evaluator/model and independently versioned policy, explicit positive/negative checks, uncertainty/invalid result denies. No approve-all, generated self-verdict or signing fixture as final acceptance.",
+      "custody": "Private signing/TLS keys only in reviewer role, public anchor and client identity in consumer roles; observe OS/container/filesystem separation. Local cryptographic/process separation is not a claim of independent organizational administration.",
+      "release": "Revalidate binding, scope, snapshot, epoch, reviewer identity/policy, backend session and activation after awaited postflight before releasing any answer."
+    },
+    "native_backend_contract": {
+      "exact_backends": [
+        "NativeTransformerModel",
+        "ResidentGuardedGGUF"
+      ],
+      "cpu_profile": "Explicit single-slot CPU/no-spill/no-affinity resident mode; GPU modes still require their real observed offload evidence. No fake GPU status or generic tokenizer.",
+      "provenance": "Operator-pinned deterministic model/server/library/rendering/tokenizer artifact identities are separate from fresh process/session custody. One private child performs actual tokenize/detokenize and generation with exact prepared native token IDs.",
+      "registry": "Trusted assembly installs the SAME attested guarded backend into the existing ProviderRegistry before protected execution/recovery; no second CLI backend, remote provider or unguarded fallback.",
+      "profiles": "Use existing explicitly selected licensed chat/coding acquisition profiles. Server executable is admitted only from the same verified pinned runtime release, with its own declared digest before use. New semantic embedding artifacts require their own pinned local provenance.",
+      "resource_rule": "Measured CPU/memory/storage budgets, bounded cancellation and physical child drainage; a logical timeout never releases still-occupied native/reviewer capacity."
+    },
+    "full_retrieval_contract": {
+      "client": "The existing RAG owners use skeleton/memory/chroma_http.py with pinned httpx==0.29.0 and standard JSON for Chroma v2. Bound auth, tenant, database and collection requests to one explicit endpoint. Require positive heartbeat and API version 1.0.0. Reject redirects, ambient proxies, malformed responses, implicit embeddings and in-process fallback in full guarded mode.",
+      "embedding": "Existing model-provider/memory boundary owns explicit pinned local semantic embeddings. Backend thin clients delegate to the engine; Chroma never downloads an implicit model. Vector dimensions/model identity/query/index scope are checked.",
+      "storage": "Mount actual /data. Before upgrade preserve live-container data and legacy volume separately; restore a verified selected source create-only, never merge/overwrite ambiguously.",
+      "authority": "Canonical Mongo remains source of truth; Chroma/index/outbox delivery are rebuildable projections. Query hits must still pass current tenant/namespace/record lifecycle checks.",
+      "ready": "Full local mode requires observed remote heartbeat/version, actual persist/query/restart/rebuild and semantic embedding acceptance; empty mocks or container ping do not qualify retrieval."
+    }
+  },
+  "indexed_game_build_tools": {
+    "owner": "skeleton/app/cli.py",
+    "intent": "Operate the installed capability libraries from the existing application and validate generated game builds offline. No new service, inference boundary, execution entitlement or durable state.",
+    "runtime_bindings": {
+      "indexed_capabilities": "skeleton/app/capability_index.py",
+      "game_catalog": "skeleton/__main__.py",
+      "read_only_diagnostics": "skeleton/app/ai_diagnostics.py",
+      "local_preflight": [
+        "skeleton/app/ai_preflight.py",
+        "skeleton/ai/runtime/operational_ai/laptop_runtime",
+        "skeleton/ai/runtime/operational_ai/trust_gates",
+        "skeleton/ai/runtime/operational_ai/native_qualification"
+      ],
+      "local_metric_calculators": "skeleton/ai/runtime/operational_ai/agent_fabric/assurance/measurements/__init__.py",
+      "world_contract": "skeleton/ai/runtime/production_fabric/contracts/spec.py",
+      "laptop_readiness": "skeleton/jeeves/native_fabric/laptop_doctor.py",
+      "laptop_operations": "skeleton/jeeves/native_fabric/laptop_ops/runner.py",
+      "device_observation": "skeleton/ai/runtime/operational_ai/laptop_runtime/device_observer.py",
+      "offline_contracts": "skeleton/ai/runtime/operational_ai/offline_cognition/core/testing.py",
+      "reliability_bindings": [
+        "skeleton/ai/runtime/operational_ai/reliability_fabric/bindings",
+        "skeleton/ai/runtime/operational_ai/reliability_fabric/states",
+        "skeleton/ai/runtime/operational_ai/reliability_fabric/flows/evidence_bundle.py",
+        "skeleton/ai/runtime/operational_ai/reliability_fabric/flows/preflight.py"
+      ],
+      "offline_validator_probes": [
+        "skeleton/app/layer_diagnostics.py",
+        "skeleton/cs300/layers",
+        "skeleton/cs300/registry.py",
+        "skeleton/cs300/contract.py",
+        "skeleton/cs300/layer_runner.py"
+      ],
+      "studio_rehearsals": "skeleton/jeeves/studio/rehearsals.py",
+      "reviewed_source_advice": [
+        "backend/core/dragon_runtime.py",
+        "skeleton/ai/webcrawler/dragon_truth_review.py",
+        "skeleton/ai/webcrawler/dragon_provenance_binding.py",
+        "skeleton/ai/webcrawler/temporal_semantics.py",
+        "frontend/src/product/dragonKnowledgeClient.ts"
+      ],
+      "reliability_contracts": "skeleton/ai/runtime/operational_ai/reliability_fabric/fixtures.py",
+      "world_structural_checks": "skeleton/ai/runtime/production_fabric/evaluation/structural.py",
+      "sound_design": "skeleton/audio/original_synthesis.py",
+      "admitted_source_planning": "skeleton/research/social/ingest.py",
+      "query_cues": "skeleton/cue/gb46/conductor.py",
+      "build_inspection": "skeleton/app/build_inspection.py",
+      "project_consistency": "skeleton/app/source_contracts.py",
+      "project_validators": [
+        "skeleton/forge/seams",
+        "skeleton/game/seams",
+        "skeleton/jeeves/ai/seams",
+        "skeleton/cortex/seams"
+      ],
+      "jeeves_mechanics": "skeleton/jeeves/ecosystem/mechanics.py",
+      "authenticated_tools": "backend/routes/game_studio_tools.py",
+      "project_controls": "frontend/src/features/Jeeves/MechanicsLab.tsx",
+      "forge_policy": "skeleton/forge/game_content.py",
+      "game_runtime": "skeleton/forge/playable_runtime.py"
+    },
+    "interfaces": [
+      "python -m skeleton games",
+      "python -m skeleton app ai-diagnostics",
+      "python -m skeleton ai-diagnostics",
+      "python -m skeleton app inspect-build",
+      "GET /api/game-studio-tools/mechanics",
+      "POST /api/game-studio-tools/mechanics/preview"
+    ],
+    "authority": "Only fixed source packages, checked indexes, bounded integer selectors and local module contracts. Use the original audio, cue, facet, scatter and Forge owners. ERA-5120 may tune local sound. GB46 may rank already eligible handles using only tokens and pointers with no fetch or new source authority. Keep the existing project and account fences. Notes require explicit save. No user import paths, provider calls, credential access or execution of inspected project code.",
+    "acceptance": "Check all registered package indexes against the shipped bytes, exercise selection and rollback and reject invalid or unavailable data. Prove playability and private owner journeys separately. Legacy confirmation calls require explicit build evidence and check individual source properties only. Missing evidence must hold. Static coverage, previews and local consistency checks confer no release approval."
   }
 }

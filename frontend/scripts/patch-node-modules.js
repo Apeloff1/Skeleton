@@ -101,6 +101,53 @@ function patchSecurityFile(rel, vulnerablePattern, replacement, hardenedPattern)
   console.log(`[patch-node-modules] ✓ security ${rel}`);
 }
 
+// React Native and codegen use glob.sync, which remains supported. These
+// two build tools also call the old callback interface. Adapt those callers
+// only, leaving glob's public API and Expo's promise consumers intact.
+function patchLegacyGlobConsumers() {
+  const digest = text => crypto.createHash('sha256').update(text).digest('hex');
+  function adapt(name, version, file, before, after, transform) {
+    const dir = path.join(ROOT, 'node_modules', name);
+    if (!fs.existsSync(dir)) return;
+    const target = path.join(dir, file);
+    const meta = path.join(dir, 'package.json');
+    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(meta).isFile() || !fs.lstatSync(target).isFile()) {
+      throw new Error(`[patch-node-modules] unsafe glob consumer: ${name}`);
+    }
+    const pkg = JSON.parse(fs.readFileSync(meta, 'utf8'));
+    const globMeta = require.resolve('glob/package.json', { paths: [dir] });
+    const glob = JSON.parse(fs.readFileSync(globMeta, 'utf8'));
+    if (pkg.name !== name || pkg.version !== version || glob.name !== 'glob' || glob.version !== '14.0.6') {
+      throw new Error(`[patch-node-modules] ${name} glob binding requires compatibility review`);
+    }
+    const source = fs.readFileSync(target, 'utf8');
+    const hash = digest(source);
+    if (hash === after) {
+      skipped++;
+      return;
+    }
+    const output = transform(source);
+    if (hash !== before || digest(output) !== after) {
+      throw new Error(`[patch-node-modules] ${name} glob adapter source changed; review required`);
+    }
+    fs.writeFileSync(target, output, 'utf8');
+    patched++;
+    console.log(`[patch-node-modules] ✓ ${name} glob compatibility`);
+  }
+  // glob 7 counted brace expansion as magic. Keep rimraf's literal-first
+  // check for paths which exist, including filenames with braces.
+  adapt('rimraf', '3.0.2', 'rimraf.js',
+    'c9db3ffef2ac43cd93b4284147cdd4bfb264eec0ad1a3e69109bc0371b128ee7',
+    'd6d8de1f801e892a64e01a6cc31b23142b35cca6fb79c8e176a40c76eaf777e7',
+    src => src.replaceAll('!glob.hasMagic(p)', '!glob.hasMagic(p, { magicalBraces: true })')
+      .replace('glob(p, options.glob, afterGlob)', 'require("node:util").callbackify(glob.glob)(p, options.glob, afterGlob)'));
+  adapt('test-exclude', '6.0.0', 'index.js',
+    '2efc00ea24843849d9c0bf0967b3dc199f6a03fdbd4fc38e417a5317922cc6c5',
+    'eff157d3814f26f39decb01c436d65bdb0d6c26690177ce2673e87e26520e0c5',
+    src => src.replace("const { promisify } = require('util');\nconst glob = promisify(require('glob'));",
+      "const { glob } = require('glob');"));
+}
+
 function patchImageSizeDoS() {
   const pkgPath = path.join(ROOT, 'node_modules/image-size/package.json');
   if (!fs.existsSync(pkgPath)) {
@@ -347,7 +394,7 @@ function patchNodeForgeNestedDigestAlgorithm() {
   if (!fs.existsSync(pkgPath)) return;
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const version = String(pkg.version || '');
-  // Never mutate the frozen 1.4.3 RSA implementation. The source pin and
+  // Never mutate the frozen 1.4.5 RSA implementation. The source pin and
   // canonical DER anchors must both qualify before install may continue.
   // Older and unknown versions remain denied; no downgrade exception.
   const { verifyReviewedForgeRsa } = require('./node-forge-rsa-custody.cjs');
@@ -357,7 +404,7 @@ function patchNodeForgeNestedDigestAlgorithm() {
   if (proof.patchRequired || proof.locallyPatched) {
     throw new Error('[patch-node-modules] reviewed upstream unexpectedly requires a local patch');
   }
-  console.log('[patch-node-modules] ✓ node-forge 1.4.3 pinned canonical-DER RSA verifier');
+  console.log('[patch-node-modules] ✓ node-forge 1.4.5 pinned canonical-DER RSA verifier');
   skipped++;
 }
 
@@ -574,6 +621,7 @@ function patchExpoStaticIndexPath() {
 }
 
 patchImageSizeDoS();
+patchLegacyGlobConsumers();
 patchBracesDepthDoS();
 patchHttpCacheSemanticsMaxStale();
 patchQueryStringDecoderInterop();
