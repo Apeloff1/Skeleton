@@ -14,7 +14,7 @@ import random
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 
@@ -53,6 +53,18 @@ class DomainEvent:
     event_id: str = field(default_factory=lambda: uuid.uuid4().hex, compare=False)
     causation_id: Optional[str] = field(default=None, compare=False)
 
+    generated_correlation: bool = field(default=False, compare=False, repr=False)
+    # Per-delivery diagnostics stay out of event equality, payload and replay.
+    delivery_failures: Tuple[str, ...] = field(default=(), compare=False, repr=False)
+
+    def __len__(self) -> int:
+        """Historical callers use len(bus.publish(event)) as the failure count."""
+        return len(self.delivery_failures)
+
+    def __bool__(self) -> bool:
+        """A published event is valid even when every subscriber succeeded."""
+        return True
+
     @property
     def occurred_at(self) -> float:
         """Compatibility alias for causal consumers."""
@@ -73,6 +85,7 @@ class DomainEvent:
             payload=dict(payload or {}),
             correlation_id=self.correlation_id if correlation_id is None else correlation_id,
             causation_id=self.event_id,
+            generated_correlation=self.generated_correlation and correlation_id is None,
         )
 
 
@@ -129,12 +142,14 @@ class EventBus:
         handler: Callable[[DomainEvent], None],
         *,
         name: Optional[str] = None,
+        replay: bool = False,
     ) -> Callable[[], None]:
         """Subscribe a handler to a topic pattern.
 
         Returns an idempotent unsubscribe callable. ``name`` is an optional
         diagnostic label (surfaced by :meth:`subscriptions`); it never affects
-        routing.
+        routing. With replay, deliver the matching bounded snapshot only to
+        this subscriber. Replayed events are never republished or journaled.
         """
 
         self._subscribers.setdefault(topic, []).append(handler)
@@ -142,8 +157,17 @@ class EventBus:
         if name:
             self._names[(topic, id(handler))] = str(name)
 
+        if replay:
+            for retained in self.replay(topic):
+                self._deliver(handler, retained)
+
+        active = True
+
         def _unsubscribe() -> None:
-            self.unsubscribe(topic, handler)
+            nonlocal active
+            if active:
+                active = False
+                self.unsubscribe(topic, handler)
 
         return _unsubscribe
 
@@ -171,9 +195,19 @@ class EventBus:
             for topic, handlers in self._subscribers.items()
         }
 
-    def publish(self, event: DomainEvent) -> DomainEvent:
-        """Publish an event and retain it in the bounded replay window."""
+    def _deliver(self, handler: Callable[[DomainEvent], None], event: DomainEvent) -> Optional[str]:
+        try:
+            handler(event)
+        except Exception as exc:
+            self._stats["handler_failures"] = self._stats.get("handler_failures", 0) + 1
+            return type(exc).__name__
+        return None
 
+    def publish(self, event: DomainEvent) -> DomainEvent:
+        """Retain the event and report subscriber failures on the returned copy."""
+
+        if event.delivery_failures:
+            event = replace(event, delivery_failures=())
         if not event.correlation_id:
             fallback = _resolve_correlation_fallback()
             if fallback:
@@ -186,16 +220,12 @@ class EventBus:
                     causation_id=event.causation_id,
                 )
         self._replay.append(event)
-        # Snapshot: a handler may unsubscribe (itself or others) mid-dispatch.
-        for topic, handlers in list(self._subscribers.items()):
-            if self._matches(topic, event.topic):
-                for handler in list(handlers):
-                    try:
-                        handler(event)
-                    except Exception:
-                        pass  # Subscribers should not crash the bus
+        # Freeze all matching handlers before any subscriber can change the routing.
+        targets = [handler for topic, handlers in self._subscribers.items()
+                   if self._matches(topic, event.topic) for handler in handlers]
+        failures = tuple(reason for handler in targets if (reason := self._deliver(handler, event)))
         self._stats["published"] += 1
-        return event
+        return replace(event, delivery_failures=failures) if failures else event
 
     def emit(
         self,
@@ -206,22 +236,21 @@ class EventBus:
     ) -> DomainEvent:
         """Create an event and preserve or infer its correlation context."""
 
+        return self.publish(self.new_event(topic, payload, correlation_id=correlation_id))
+
+    @classmethod
+    def new_event(cls, topic: str, payload: Dict[str, Any], *, correlation_id: str = "") -> DomainEvent:
+        """Resolve a root once, so the journal and all child events share its trace."""
         resolved = correlation_id
         if not resolved:
-            for key in self._CORRELATION_KEYS:
+            for key in cls._CORRELATION_KEYS:
                 candidate = payload.get(key)
-                if isinstance(candidate, str) and candidate:
+                if isinstance(candidate, str) and candidate.strip():
                     resolved = candidate
                     break
-        if not resolved:
-            resolved = _resolve_correlation_fallback()
-        return self.publish(
-            DomainEvent(
-                topic=topic,
-                payload=payload,
-                correlation_id=resolved,
-            )
-        )
+        resolved = resolved or _resolve_correlation_fallback()
+        return DomainEvent(topic=topic, payload=payload, correlation_id=resolved or uuid.uuid4().hex,
+                           generated_correlation=not resolved)
 
     def replay(self, topic: str = "*") -> List[DomainEvent]:
         """Return retained events matching ``topic`` in publication order."""
@@ -337,19 +366,55 @@ class InvariantLattice:
 
 
 class CapabilityRegistry:
-    """Registry for subsystem capabilities."""
+    """Keep legacy metadata and explicit versioned discoveries in distinct namespaces."""
 
-    def __init__(self):
+    def __init__(self, bus: Optional[EventBus] = None):
         self._capabilities: Dict[str, Dict[str, Any]] = {}
+        self._versioned: Dict[Tuple[str, str], Any] = {}
+        self._bus = bus
 
-    def register(self, name: str, metadata: Optional[Dict[str, Any]] = None) -> None:
-        self._capabilities[name] = metadata or {}
+    def register(
+        self, name: str, metadata: Optional[Dict[str, Any] | str] = None,
+        version: Optional[str] = None, *, kind: Optional[str] = None,
+    ) -> None:
+        """Register metadata by name, or a versioned capability by (kind, name)."""
+        from skeleton.kernel.errors import DuplicateCapabilityError, RegistryError
+        from skeleton.kernel.registry import Capability, CapabilityVersion
+
+        if isinstance(metadata, str):
+            if kind is not None:
+                raise RegistryError("capability kind supplied twice")
+            kind, metadata = metadata, None
+        if kind is None and version is None:
+            self._capabilities[name] = metadata or {}
+            return
+        if metadata is not None or version is None or kind is None:
+            raise RegistryError("versioned registration requires a kind and version without metadata")
+        key = Capability.key(kind, name)
+        capability = Capability(name, kind, CapabilityVersion.parse(version))
+        if self._versioned.setdefault(key, capability) is not capability:
+            raise DuplicateCapabilityError("capability is already registered", context={"name": name, "kind": kind})
+        if self._bus is not None:
+            self._bus.emit("registry.capability.registered", capability.to_dict())
+
+    def has(self, kind: str, name: str) -> bool:
+        from skeleton.kernel.registry import Capability
+
+        return Capability.key(kind, name) in self._versioned
+
+    def get(self, kind: str, name: str):
+        from skeleton.kernel.errors import CapabilityNotFoundError
+        from skeleton.kernel.registry import Capability
+
+        capability = self._versioned.get(Capability.key(kind, name))
+        if capability is None:
+            raise CapabilityNotFoundError("unknown capability", context={"name": name, "kind": kind})
+        return capability
 
     def list(self) -> List[Any]:
-        return [
-            type("Cap", (), {"name": k, "to_dict": lambda self: {"name": self.name}})()
-            for k in self._capabilities
-        ]
+        from skeleton.kernel.registry import Capability
+
+        return [Capability(name) for name in self._capabilities] + list(self._versioned.values())
 
 
 class UserId:

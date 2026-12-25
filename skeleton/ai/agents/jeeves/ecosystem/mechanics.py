@@ -44,7 +44,13 @@ class _Control:
 class _Rule:
     title: str
     run: Callable[..., dict[str, Any]]
-    controls: tuple[_Control, ...] = ()
+    controls: tuple[_Control, ...]
+    accepts_empty_preset: bool = False
+
+
+def _preset(title: str, run: Callable[..., dict[str, Any]], *controls: _Control) -> _Rule:
+    """These v1 families used to accept exactly {}. Keep that request valid."""
+    return _Rule(title, run, controls, accepts_empty_preset=True)
 
 
 _POWER = _Control("power", "Power (%)", 90)
@@ -67,6 +73,16 @@ _ROOM_COUNT = _Control("rooms", "Rooms", 6, 12, 2)
 _CHANGE = _Control("change", "Change", -20, 100, -100)
 _CLOCK = _Control("hour", "Hour", 12, 23)
 _BUDGET = _Control("budget", "Budget", 100, 10000, 1)
+_PLAYER = _Control("player", "Player (0 Scout, 1 Keeper, 2 Ranger, 3 Medic)", 0, 3)
+_SURFACE = _Control("surface", "Surface (0 stone, 1 sand, 2 wood, 3 snow)", 0, 3)
+_SURFACES = ("stone", "sand", "wood", "snow")
+_RATE = _Control("speed", "Playback speed (%)", 100, 300, 25)
+_ROUTE_LENGTH = _Control("distance", "Route distance", 120, 10000, 1)
+_ITEM = _Control("item", "Item (0 lantern, 1 rope, 2 map, 3 compass)", 0, 3)
+_ITEMS = ("lantern", "rope", "map", "compass")
+_PARTY_SIZE = _Control("size", "Party size", 4, 8, 1)
+_QUANTITY = _Control("quantity", "Quantity", 12, 999, 1)
+_THRESHOLD = _Control("threshold", "Minimum loyalty (%)", 75)
 
 
 def _damage(module: ModuleType, attack: int, defense: int, power: int) -> dict:
@@ -135,50 +151,59 @@ _RULES = MappingProxyType({
     "ambient": _Rule("Ambient event thresholds", lambda m, p: m.trigger(p / 100), (_Control("chance", "Chance (%)", 60),)),
     "ammo": _Rule("Ammunition", rehearsals.ammo, (
         _Control("stock", "Ammunition", 20, 250), _Control("cost", "Cost per attack", 3, 50, 1))),
-    "arenas": _Rule("Arena matchmaking seed", lambda m: m.queue(_HERO)),
+    "arenas": _preset("Arena matchmaking seed", rehearsals.arena, _Control("opponent", "Opponent rating", 1050, 3000),
+                      _Control("gap", "Allowed rating difference", 100, 1000)),
     "armor": _Rule("Armor defense", lambda m, a: {"damage after armor": max(0, a - m.defense()), **m.equip("chest")}, (_ATTACK,)),
     "assets_animation": _asset("Animation conversion"),
     "assets_material": _asset("Material conversion"),
     "assets_mesh": _asset("Mesh conversion"),
     "assets_texture": _asset("Texture conversion"),
-    "audio": _Rule("Sound cue gain", rehearsals.sound),
-    "banks": _Rule("Inventory deposits", lambda m: {**m.deposit("lantern"), **m.withdraw("lantern")}),
+    "audio": _preset("Sound cue gain", rehearsals.sound, _Control("sfx", "Sound effects volume (%)", 80), _POWER),
+    "banks": _preset("Inventory deposits", lambda m, n: {
+        **m.deposit(_ITEMS[n]), **m.withdraw(_ITEMS[n])}, _ITEM),
     "barriers": _Rule("Energy barriers", lambda m, p: m.blocks(p / 100), (_Control("energy", "Energy (%)", 95, 150),)),
     "battlepass": _Rule("Level reward track", lambda m, n: m.reward(n), (_Control("level", "Level", 10, 100, 1),)),
-    "biomes": _Rule("Biome hazards", lambda m: {"hazards": m.hazards(), **m.climate()}),
+    "biomes": _preset("Biome hazards", rehearsals.hazards,
+        _Control("heat", "Heat protection (1 yes)", 0, 1), _Control("fog", "Fog lantern (1 yes)", 0, 1)),
     "bounties": _Rule("Bounty rewards", lambda m, g: m.post(_FOE, g), (_GOLD,)),
     "buffs": _Rule("Buff stacking", lambda m, n: m.apply(_HERO, n), (_STACKS,)),
     "cameras": _Rule("Follow camera", rehearsals.camera, (_DISTANCE,)),
     "caravans": _Rule("Caravan cargo", lambda m, n: m.depart(_MATERIALS[:n]), (_Control("count", "Goods", 3, 4),)),
     "catalogs": _Rule("Catalog rarity", _browse, (_Control("entry", "Entry", 1, 3, 1),)),
-    "checkpoints": _Rule("Checkpoint activation", lambda m: m.activate(_HERO)),
+    "checkpoints": _preset("Checkpoint activation", rehearsals.checkpoint, _Control("cleared", "Rooms cleared", 8),
+                           _Control("interval", "Rooms between checkpoints", 3, 20, 1)),
     "chests": _Rule("Chest locks", lambda m, k: m.open_chest(bool(k)), (_KEY,)),
     "clips": _Rule("Animation timing", rehearsals.clip, (_Control("speed", "Playback (%)", 100, 300, 10),)),
     "collectibles": _Rule("Pickup scores", lambda m, n: {"total points": n * m.pickup(_HERO)["points"], **m.pickup(_HERO)},
                           (_Control("count", "Pickups", 4),)),
     "companions": _Rule("Companion decisions", lambda m, t, l: {"action": m.decide(t / 100, l / 100)}, (
         _Control("threat", "Threat (%)", 65), _Control("loyalty", "Loyalty (%)", 80))),
-    "consumables": _Rule("Consumable healing", lambda m: m.use(_HERO)),
+    "consumables": _preset("Consumable healing", rehearsals.healing, _Control("missing", "Health missing out of 100", 35),
+                           _Control("doses", "Doses", 1, 10, 1)),
     "contracts": _Rule("Contract completion", lambda m, p, t: {
         "earned": m.accept(_HERO)["reward"] if m.complete(p, t)["ok"] else 0, **m.complete(p, t)}, (_PROGRESS, _TARGET)),
     "cooking": _Rule("Cooking requirements", lambda m, n: m.cook(["mint", "carrot", "onion"][:n]),
                      (_Control("count", "Ingredients", 2, 3),)),
-    "cosmetics": _Rule("Cosmetic equipment", lambda m: m.equip("head")),
+    "cosmetics": _preset("Cosmetic equipment", lambda m, n: m.equip(("head", "body", "weapon", "back")[n]),
+                         _Control("slot", "Slot (0 head, 1 body, 2 weapon, 3 back)", 0, 3)),
     "cover": _Rule("Cover availability", lambda m, n: m.available(bool(n)), (_Control("occupied", "Occupied (1 yes)", 0, 1),)),
     "crafting": _Rule("Crafting recipes", lambda m, n: {
         **m.craft(m.inputs()[:n]), "materials": m.inputs()}, (_Control("have", "Materials present", 2, 2),)),
-    "credits": _Rule("Credit sequence", lambda m: {"order": m.entries()}),
-    "cutscenes": _Rule("Cutscene timing", lambda m: {"seconds": m.duration(), "beats": m.sequence()}),
+    "credits": _preset("Credit sequence", rehearsals.credits,
+        _Control("seconds", "Seconds per credit", 3, 30, 1)),
+    "cutscenes": _preset("Cutscene timing", rehearsals.cutscene,
+        _RATE, _Control("fps", "Frames per second", 60, 240, 1)),
     "cycles": _Rule("Day and night", lambda m, h: {"phase": m.phase(h)}, (_CLOCK,)),
     "debuffs": _Rule("Debuff stacking", lambda m, n: m.apply(_FOE, n), (_STACKS,)),
-    "decals": _Rule("Decal placement", lambda m: m.place("stone")),
+    "decals": _preset("Decal placement", lambda m, n: m.place(_SURFACES[n]), _SURFACE),
     "destructibles": _Rule("Breakable objects", lambda m, h, a: m.hit(h, a), (_HP, _ATTACK)),
     "dialogue": _Rule("Dialogue tone", lambda m, n: {**m.line(_FOE, _MOODS[n]), "choices": m.choices()}, (_MOOD,)),
     "dialogue_trees": _Rule("Dialogue branching", lambda m, n: {
         **m.choose(m.nodes()[0], n), "nodes": m.nodes()}, (_Control("option", "Branch", 0, 1),)),
     "difficulty": _Rule("Difficulty scaling", lambda m, h, a: {
         "scaled health": m.scale_hp(h), "scaled damage": m.scale_damage(a)}, (_HP, _ATTACK)),
-    "diplomacy": _Rule("Treaty outcomes", lambda m: m.sign("Tide guild", "Dune guild")),
+    "diplomacy": _preset("Treaty outcomes", lambda m, n: m.sign("Tide guild", ("Dune", "Pine", "Ash")[n] + " guild"),
+                         _Control("guild", "Partner (0 Dune, 1 Pine, 2 Ash)", 0, 2)),
     "doors": _Rule("Door locks", lambda m, k: m.open_door(bool(k)), (_KEY,)),
     "dungeons": _Rule("Dungeon floors", lambda m, n: m.enter(_PARTY[:n]), (_Control("size", "Party size", 2, 4, 1),)),
     "economy": _Rule("Shop prices", lambda m, b, p: {"price": m.price(b, p / 100), **m.stock("lantern")},
@@ -186,113 +211,149 @@ _RULES = MappingProxyType({
     "effects": _Rule("Status effects", lambda m, n, t: {**m.apply(_FOE, n), **m.tick(t)},
                      (_STACKS, _Control("remaining", "Seconds before tick", 4, 30))),
     "elevators": _Rule("Elevator travel", lambda m, n: m.go_to(n), (_Control("floor", "Floor", 2, 50),)),
-    "embeddings": _Rule("Item tag similarity sample", lambda m: {
-        "sample score": m.similarity("lantern", "torch"), "dimensions": len(m.vector("lantern"))}),
-    "emotes": _Rule("Emote timing", lambda m: m.play(_HERO)),
+    "embeddings": _preset("Item tag similarity sample", lambda m, n: {
+        "sample score": m.similarity("lantern", ("torch", "rope", "lantern")[n]), "dimensions": len(m.vector("lantern"))},
+        _Control("tag", "Compare lantern to (0 torch, 1 rope, 2 lantern)", 0, 2)),
+    "emotes": _preset("Emote timing", lambda m, n, count: rehearsals.emote(m, _PARTY[n], count),
+        _PLAYER, _Control("repeats", "Number of plays", 1, 10, 1)),
     "enchanting": _Rule("Enchantment bonuses", lambda m, p: m.apply("sword", p / 100), (_POWER,)),
     "encounters": _Rule("Encounter pressure", lambda m, p: {
         "difficulty": m.difficulty(p / 100), "composition": m.composition()}, (_POWER,)),
     "endings": _Rule("Ending sequences", lambda m, p: {"beats": m.sequence(p / 100)}, (_POWER,)),
     "enemies": _Rule("Enemy detection", rehearsals.detection, (_DISTANCE,)),
-    "eras": _Rule("Era palettes", rehearsals.era),
+    "eras": _preset("Era palettes", rehearsals.era, _Control("scale", "Display scale (%)", 100, 400, 25)),
     "espionage": _Rule("Infiltration thresholds", lambda m, s: m.infiltrate("ruin", s / 100), (_SKILL,)),
     "events": _Rule("Event windows", lambda m, h: {**m.active(h, 6, 12), "hours": "06–12"}, (_CLOCK,)),
     "explosions": _Rule("Blast damage", lambda m, r: m.detonate(r), (_Control("radius", "Blast radius", 4, 50, 1),)),
-    "factions": _Rule("Faction relations", lambda m: {"relation": m.relation("Tide guild"), "roster": m.roster()}),
-    "farming": _Rule("Farm harvests", lambda m: {**m.plant("mint"), **m.harvest()}),
+    "factions": _preset("Faction relations", rehearsals.standing, _CHANGE),
+    "farming": _preset("Farm harvests", rehearsals.farming, _Control("days", "Days elapsed", 7, 365),
+                       _Control("plots", "Farm plots", 3, 100, 1)),
     "fishing": _Rule("Fishing success", lambda m, s: m.cast(s / 100), (_SKILL,)),
-    "footsteps": _Rule("Footstep cues", lambda m: m.cue("stone")),
+    "footsteps": _preset("Footstep cues", lambda m, n, v: rehearsals.footsteps(m, _SURFACES[n], v),
+        _SURFACE, _Control("volume", "Sound effects volume (%)", 80)),
     "fortresses": _Rule("Fortress defense", lambda m, a: m.hold(a), (_ATTACK,)),
-    "gardens": _Rule("Garden planting", lambda m: m.plant("poppy")),
-    "guilds": _Rule("Guild recruitment", lambda m: m.join(_HERO)),
+    "gardens": _preset("Garden planting", lambda m, n: m.plant(("poppy", "iris", "rose", "mint")[n]),
+                       _Control("seed", "Seed (0 poppy, 1 iris, 2 rose, 3 mint)", 0, 3)),
+    "guilds": _preset("Guild recruitment", lambda m, n: m.join(_PARTY[n]), _PLAYER),
     "hazards": _Rule("Hazard contact", lambda m, c: m.damage(bool(c)), (_CONTACT,)),
-    "housing": _Rule("Furnishings", lambda m: m.furnish("lantern")),
+    "housing": _preset("Furnishings", lambda m, n: m.furnish(("lantern", "bed", "desk", "hearth")[n]),
+                       _Control("item", "Furnishing (0 lantern, 1 bed, 2 desk, 3 hearth)", 0, 3)),
     "hud": _Rule("HUD meter", lambda m, p: m.render(p / 100), (_Control("fill", "Fill (%)", 75),)),
     "i18n": _Rule("Menu text keys", rehearsals.menu,
                   (_Control("entry", "Menu entry", 2, 4, 1),)),
-    "inputs": _Rule("Input bindings", rehearsals.keybinds),
-    "interactables": _Rule("Prop interaction", lambda m: m.interact(_HERO)),
-    "items": _Rule("Item values", lambda m: {**m.stats(), **m.use(_HERO)}),
-    "jewels": _Rule("Gem cutting", lambda m: m.cut("quartz")),
-    "keys": _Rule("Key destinations", lambda m: {"unlocks": m.unlocks()}),
+    "inputs": _preset("Input bindings", rehearsals.keybinds,
+                      _Control("jump", "Jump key (0 W, 1 Space, 2 J, 3 E)", 0, 3)),
+    "interactables": _preset("Prop interaction", rehearsals.cache, _Control("attempts", "Open attempts", 2, 20, 1)),
+    "items": _preset("Item values", rehearsals.backpack, _QUANTITY, _Control("slots", "Free backpack slots", 5, 40)),
+    "jewels": _preset("Gem cutting", lambda m, raw, cost, price: {
+        **m.cut("quartz"), "cut gems": raw // cost, "quartz left": raw % cost, "sale value": raw // cost * price},
+        _Control("raw", "Raw quartz", 12, 999), _Control("cost", "Quartz per gem", 3, 20, 1),
+        _Control("price", "Price per gem", 20, 1000)),
+    "keys": _preset("Key destinations", rehearsals.lock,
+        _Control("target", "Target number", 0, 39), _Control("chest", "Lock (0 door, 1 chest)", 0, 1)),
     "ladders": _Rule("Ladder direction", lambda m, u: m.climb(1 if u else -1), (_Control("up", "Climb up (1 yes)", 1, 1),)),
     "leaderboards": _Rule("Score entry sample", lambda m, s: m.submit(_HERO, s), (_Control("score", "Score", 1200, 10000),)),
     "levels": _Rule("Room progression", _route, (_POWER,)),
     "lights": _Rule("Light colors", lambda m, p: {"intensity": m.intensity(p / 100), "color": m.color()}, (_POWER,)),
     "logistics": _Rule("Supply delivery", lambda m, g, d: m.deliver(g, d), (_Control("goods", "Goods", 4), _DISTANCE)),
     "loot": _Rule("Loot rarity", rehearsals.drops, (_POWER,)),
-    "mail": _Rule("Message template", lambda m: m.send(_HERO, "The lantern awaits")),
+    "mail": _preset("Message template", lambda m, n, topic: m.send(
+        _PARTY[n], ("The lantern awaits", "Your harvest is ready", "Meet at the gate")[topic]),
+        _PLAYER, _Control("topic", "Message (0 lantern, 1 harvest, 2 meeting)", 0, 2)),
     "maps": _Rule("Map reveal", lambda m, n: {"fog fraction": m.fog(12, m.reveal(n, [0, 1])),
                                              "known rooms": m.reveal(n, [0, 1])}, (_Control("room", "Reveal room", 3, 11),)),
-    "microservices": _Rule("Local message shape", lambda m: m.handle({"op": "preview", "payload": {"room": 2}})),
+    "microservices": _preset("Local message shape", lambda m, n: m.handle({
+        "op": "preview", "payload": ({"room": 2}, {"actor": _HERO, "hp": 100}, {"quest": 3, "stage": 1})[n]}),
+        _Control("sample", "Payload (0 room, 1 actor, 2 quest)", 0, 2)),
     "minigames": _Rule("Minigame accuracy", lambda m, h, f: m.score(h, f),
                       (_Control("hits", "Hits", 10), _Control("misses", "Misses", 3))),
-    "mining": _Rule("Ore yields", lambda m: m.strike("pickaxe")),
+    "mining": _preset("Ore yields", rehearsals.mining,
+        _Control("strikes", "Pickaxe strikes", 5, 100, 1)),
     "morale": _Rule("Party morale", lambda m, p, d: {"state": m.state(m.adjust(p, d)), "morale": m.adjust(p, d)},
                     (_Control("morale", "Current morale", 65), _CHANGE)),
-    "mounts": _Rule("Mount speed", lambda m: m.ride(_HERO)),
+    "mounts": _preset("Mount speed", rehearsals.travel, _ROUTE_LENGTH),
     "multiplayer": _Rule("Co-op update sample", rehearsals.multiplayer, (_Control("peers", "Other players", 2, 3, 1),)),
     "music": _Rule("Music tempo", lambda m, n: m.play(_MOODS[n]), (_MOOD,)),
     "navmesh": _Rule("Navigation mesh size", lambda m, n: m.bake(n), (_ROOM_COUNT,)),
-    "npcs": _Rule("NPC greetings", lambda m: {"can trade": m.can_trade(), **m.greet(_HERO)}),
+    "npcs": _preset("NPC greetings", rehearsals.trader, _Control("salvage", "Salvage", 20, 1000),
+                    _Control("upgrade", "Upgrade (0 speed, 1 armor)", 0, 1)),
     "objectives": _Rule("Objective progress", lambda m, n, t: m.progress(n, t), (_PROGRESS, _TARGET)),
     "particles": _Rule("Particle bursts", lambda m, n: m.burst(n), (_Control("count", "Particles", 12, 100, 1),)),
     "pathfinding": _Rule("Path traversal", lambda m, s, e: {"route": m.path(s, e), "adjacent": m.neighbors(s, 16)},
                          (_Control("start", "Start", 0, 15), _Control("end", "End", 5, 15))),
-    "pets": _Rule("Pet loyalty", lambda m: m.follow(_HERO)),
+    "pets": _preset("Pet loyalty", lambda m, n, threshold: rehearsals.pet(m, _PARTY[n], threshold),
+        _PLAYER, _THRESHOLD),
     "photomode": _Rule("Photo mode", lambda m, v: m.capture(v), (_Control("fov", "Field of view (°)", 60, 120, 30),)),
     "platforms": _Rule("Moving platforms", lambda m, d: m.move(d / 10), (_Control("delta", "Movement (tenths)", 10, 100, -100),)),
     "projectiles": _Rule("Projectile damage", rehearsals.projectile, (_Control("speed", "Speed", 12, 100, 1),)),
     "puzzles": _Rule("Puzzle keys", lambda m, k: {"hint": m.hint(), **m.check(f"key_{k}")}, (_Control("key", "Key number", 1, 79),)),
     "quest_rewards": _Rule("Quest payouts", lambda m, n: m.payout(("common", "rare", "epic")[n]),
                            (_Control("tier", "Tier (0 common, 1 rare, 2 epic)", 1, 2),)),
-    "quests": _Rule("Quest paths", lambda m: m.graph()),
+    "quests": _preset("Quest paths", rehearsals.quest, _Control("completed", "Paths completed", 0, 3)),
     "raids": _Rule("Raid party", lambda m, n: m.start(_PARTY[:n]), (_Control("size", "Party size", 4, 8, 1),)),
     "ranks": _Rule("Rank promotion", lambda m, n: m.promote(n), (_Control("rep", "Reputation", 100, 1000),)),
     "reputation": _Rule("Reputation tiers", lambda m, r, d: {"tier": m.tier(m.adjust(r, d)), "reputation": m.adjust(r, d)},
                         (_Control("rep", "Current reputation", 20, 100, -100), _CHANGE)),
     "research": _Rule("Research progress", lambda m, p, c: m.progress(p, c),
                       (_Control("points", "Points", 80, 1000), _Control("cost", "Cost", 100, 1000, 1))),
-    "respawn": _Rule("Respawn binding", lambda m: m.bind(_HERO)),
-    "rewards": _Rule("Reward drops", lambda m: m.grant(_HERO)),
-    "rooms": _Rule("Room layout", lambda m: {"spawns": m.spawn_count(), **m.layout()}),
+    "respawn": _preset("Respawn binding", lambda m, n, delay, deaths: {
+        **m.bind(_PARTY[n]), "total seconds waiting": delay * deaths},
+        _PLAYER, _Control("delay", "Seconds to respawn", 5, 60), _Control("deaths", "Deaths", 2, 100)),
+    "rewards": _preset("Reward drops", rehearsals.rewards,
+        _Control("claims", "Completed runs", 3, 100, 1)),
+    "rooms": _preset("Room layout", rehearsals.room_waves, _Control("waves", "Waves in combat rooms", 3, 20, 1),
+                     _Control("cleared", "Waves completed", 1, 20)),
     "runtime": _Rule("Frame timing sample", lambda m, fps: {"frame time (ms)": 1000 * m.tick({"hp": 100}, 1 / fps)["dt"]},
                      (_Control("fps", "Frames per second", 60, 240, 1),)),
-    "saves": _Rule("Save data shape", lambda m: m.write_slot({"hp": 100, "lantern": True})),
+    "saves": _preset("Save data shape", lambda m, lantern, quest: m.write_slot({
+        "hp": 100, **({"lantern": True} if lantern else {}), **({"quest": "ruin"} if quest else {})}),
+        _Control("lantern", "Include lantern (1 yes)", 1, 1), _Control("quest", "Include quest (1 yes)", 0, 1)),
     "scale": _Rule("Level planning overview", _scale, (_ERA, _POWER)),
     "seasons": _Rule("Season tiers", lambda m, p: m.track(p), (_PROGRESS,)),
-    "seeds": _Rule("Region features", lambda m: {"features": m.features(), **m.climate()}),
+    "seeds": _preset("Region features", rehearsals.region,
+        _Control("heat", "Minimum crop temperature (%)", 50), _Control("water", "Minimum crop moisture (%)", 50)),
     "shaders": _Rule("Shader uniforms", lambda m, n: m.compile(_ERAS[n]), (_ERA,)),
     "sieges": _Rule("Siege strength", lambda m, a: m.assault(a), (_ATTACK,)),
     "skills": _Rule("Skill tree access", lambda m, r: {
         "branch available": m.can_unlock("branch_a", ["root"] if r else []), "nodes": m.nodes()},
         (_Control("root", "Root skill owned (1 yes)", 1, 1),)),
-    "smithing": _Rule("Weapon forging", lambda m: m.craft("copper")),
+    "smithing": _preset("Weapon forging", lambda m, n: m.craft(("copper", "iron", "silver")[n]),
+                        _Control("bar", "Bar (0 copper, 1 iron, 2 silver)", 0, 2)),
     "spawners": _Rule("Spawn waves", lambda m, n: m.emit(n), (_Control("count", "Enemies", 3, 8, 1),)),
-    "stables": _Rule("Mount boarding", lambda m: m.board("pony")),
+    "stables": _preset("Mount boarding", lambda m, n, days, rate: {
+        **m.board(("pony", "horse", "mule")[n]), "boarding fee": days * rate},
+        _Control("mount", "Mount (0 pony, 1 horse, 2 mule)", 0, 2),
+        _Control("days", "Days boarded", 3, 365, 1), _Control("price", "Cost per day", 5, 1000)),
     "stealth": _Rule("Noise detection", lambda m, n: m.detect(n / 100), (_Control("noise", "Noise (%)", 60),)),
-    "subtitles": _Rule("Subtitle sample", lambda m: m.show("The signal lantern is fading.")),
+    "subtitles": _preset("Subtitle sample", rehearsals.caption, _Control("rate", "Characters per second", 15, 60, 1),
+                         _Control("seconds", "Seconds on screen", 2, 30, 1)),
     "switches": _Rule("Switch states", lambda m, n: m.toggle(bool(n)), (_Control("on", "Starts on (1 yes)", 0, 1),)),
-    "tailoring": _Rule("Cloth armor", lambda m: m.stitch("linen")),
+    "tailoring": _preset("Cloth armor", lambda m, n: m.stitch(("linen", "wool", "silk")[n]),
+                         _Control("cloth", "Cloth (0 linen, 1 wool, 2 silk)", 0, 2)),
     "teleporters": _Rule("Warp destination", lambda m, n: m.warp(f"room_{n}"), (_Control("room", "Room number", 4, 99),)),
-    "titles": _Rule("Player titles", lambda m: m.grant(_HERO)),
+    "titles": _preset("Player titles", lambda m, n: m.grant(_PARTY[n]), _PLAYER),
     "tokenizers": _Rule("Token budget sample", lambda m, n: {"tokens": m.tokenize(_BRIEF, n)},
                         (_Control("limit", "Token limit", 8, 24, 1),)),
     "trade": _Rule("Trade margin", lambda m, b, s: m.profit(b, s),
                    (_Control("buy", "Buy price", 10, 1000), _Control("sell", "Sell price", 15, 1000))),
-    "traps": _Rule("Trap damage", lambda m: m.trigger(_HERO)),
-    "triggers": _Rule("Trigger events", lambda m: m.fire(_HERO)),
+    "traps": _preset("Trap damage", rehearsals.traps, _HP, _Control("count", "Trap contacts", 3, 50, 1),
+                     _Control("shield", "Starting shield", 0, 250)),
+    "triggers": _preset("Trigger events", rehearsals.triggers, _Control("interval", "Seconds between passes", 1, 30, 1),
+                        _Control("cooldown", "Cooldown in seconds", 3, 60)),
     "tutorials": _Rule("Tutorial progression", lambda m, n: {
         "instruction": m.prompt(), **m.complete(bool(n))}, (_Control("done", "Completed (1 yes)", 1, 1),)),
     "validators": _Rule("Sample thresholds", lambda m, n: m.check(n / 100), (_Control("value", "Test value (%)", 90),)),
-    "vehicles": _Rule("Vehicle stats", lambda m: {"can mount": m.can_mount(_HERO), **m.stats()}),
+    "vehicles": _preset("Vehicle stats", rehearsals.convoy, _PARTY_SIZE, _ROUTE_LENGTH),
     "vendors": _Rule("Vendor affordability", _vendor, (_GOLD, _Control("entry", "Stock entry", 2, 4, 1))),
     "vfx": _Rule("Visual effect timing", lambda m, p: {"lifetime": m.lifetime(), **m.spawn("lantern", p / 100)}, (_POWER,)),
-    "voice": _Rule("Voice line timing", lambda m: m.play(_HERO)),
+    "voice": _preset("Voice line timing", lambda m, n, speed: rehearsals.voice(m, _PARTY[n], speed), _PLAYER, _RATE),
     "weapons": _Rule("Weapon damage", lambda m, hp: {"hits to defeat": math.ceil(hp / m.damage()), **m.swing(_FOE)}, (_HP,)),
     "weather": _Rule("Weather effects", lambda m, p: {"intensity": m.intensity(p / 100), **m.modifiers()}, (_POWER,)),
-    "world_bosses": _Rule("World boss timer", lambda m: {"damage per second needed": math.ceil(m.spawn()["hp"] / m.spawn()["window"]), **m.spawn()}),
-    "worlds": _Rule("World encounters", lambda m: {"spawns": m.spawn_table(), **m.describe()}),
+    "world_bosses": _preset("World boss timer", rehearsals.world_boss, _PARTY_SIZE,
+                            _Control("damage", "Damage per player per second", 50, 1000),
+                            _Control("delay", "Seconds before attacking", 0, 30)),
+    "worlds": _preset("World encounters", rehearsals.world,
+        _Control("seconds", "Seconds per room", 60, 3600, 1), _Control("cleared", "Rooms cleared", 0, 10)),
     "zones": _Rule("Zone boundaries", lambda m, x, y: {"inside": m.contains(x, y), "zone": m.name()},
                    (_Control("x", "Horizontal position", 40, 150, -50), _Control("y", "Vertical position", 80, 150, -50))),
 })
@@ -329,14 +390,22 @@ _LABELS = {"hp": "Health", "atk": "Attack", "def": "Defense", "eta": "Travel tim
            "bpm": "Tempo (BPM)", "fov": "Field of view", "dir": "Direction", "polys": "Polygons", "temp": "Temperature",
            "max_peers": "Maximum peers", "left": "Remaining", "dt": "Time step", "op": "Operation"}
 _PRIORITY = {
-    "a11y": "enabled", "arenas": "rating", "leaderboards": "score", "endings": "beats",
-    "agents": "method", "audio": "gain", "buffs": "bonus", "debuffs": "penalty",
-    "consumables": "heal", "destructibles": "broken", "dialogue": "text", "dialogue_trees": "next",
+    "biomes": "unprotected hazards", "checkpoints": "resume after room", "credits": "total duration in seconds",
+    "cutscenes": "frames at speed", "emotes": "total seconds", "eras": "adjusted scale", "factions": "new tier",
+    "farming": "mint harvested with immediate replanting", "inputs": "key", "interactables": "blocked repeat attempts",
+    "jewels": "sale value", "keys": "fits target", "mail": "subject", "microservices": "payload_keys",
+    "mining": "total ore", "npcs": "purchase possible", "pets": "meets loyalty requirement",
+    "respawn": "total seconds waiting", "rooms": "remaining enemies", "saves": "keys", "seeds": "can plant crop",
+    "stables": "boarding fee", "subtitles": "fits allotted time", "triggers": "ten passes triggered at seconds",
+    "vehicles": "vehicles required", "world_bosses": "defeated in time", "worlds": "estimated seconds left",
+    "a11y": "enabled", "arenas": "within matchmaking range", "leaderboards": "score", "endings": "beats",
+    "agents": "method", "audio": "mixed SFX level", "buffs": "bonus", "debuffs": "penalty",
+    "consumables": "health after use", "destructibles": "broken", "dialogue": "text", "dialogue_trees": "next",
     "dungeons": "floors", "effects": "remaining", "enchanting": "bonus", "explosions": "damage",
-    "footsteps": "volume", "items": "rarity", "logistics": "eta", "minigames": "accuracy",
-    "mounts": "speed", "multiplayer": "priority", "music": "bpm", "objectives": "done",
-    "projectiles": "damage", "quests": "reward", "raids": "bosses", "rewards": "xp",
-    "seasons": "tier", "sieges": "breach", "traps": "damage", "voice": "duration",
+    "footsteps": "mixed volume", "items": "items packed", "logistics": "eta", "minigames": "accuracy",
+    "mounts": "travel seconds", "multiplayer": "priority", "music": "bpm", "objectives": "done",
+    "projectiles": "damage", "quests": "current stage", "raids": "bosses", "rewards": "total XP",
+    "seasons": "tier", "sieges": "breach", "traps": "health left", "voice": "seconds at speed",
 }
 
 
@@ -362,6 +431,8 @@ def mechanic_preview(family: str, variant: int, controls: dict[str, int]) -> dic
     if type(variant) is not int or not 1 <= variant <= len(_VARIANTS[family]):
         raise InvalidMechanic("Choose a variant in the selected family")
     rule = _RULES[family]
+    if type(controls) is dict and not controls and rule.accepts_empty_preset:
+        controls = {item.key: item.initial for item in rule.controls}
     if type(controls) is not dict or controls.keys() != {item.key for item in rule.controls}:
         raise InvalidMechanic("Supply the selected family's exact controls")
     args = []

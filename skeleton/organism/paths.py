@@ -75,3 +75,8 @@ def helix_sense_path(root: Optional[Path] = None) -> Path:
 
 def helix_snap_path(root: Optional[Path] = None) -> Path:
     return _state_file(root, "helix_snap.jsonl")
+
+
+def vault_path(root: Optional[Path] = None) -> Path:
+    """Store the generated mesh with its owner, including in read-only installs."""
+    return _state_file(root, "vault.ccl")

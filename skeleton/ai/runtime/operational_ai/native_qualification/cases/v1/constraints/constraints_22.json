@@ -3,14 +3,14 @@
   "id": "constraints_22",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 22",
+  "objective": "Rotate a string by a specified offset.",
   "steps": [
     {
-      "prompt": "Reverse all letters of \"spruce\", without changing case. Reply with only the reversed word.",
+      "prompt": "Move the first two letters of \"spruce\" to the end without reversing them. Reply with only the resulting lowercase word.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "ecurps"
+          "expected": "rucesp"
         }
       ],
       "intermediate": false

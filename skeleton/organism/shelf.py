@@ -14,6 +14,7 @@ def save(org, *, root: Optional[Path] = None) -> Dict[str, Any]:
         "kind": "organism-state",
         "G": float(org.G),
         "steps": int(org.steps),
+        "last_dream_step": int(org.last_dream_step),
         "errors": int(org.errors),
         "galaxy_pulses": int(getattr(org.galaxy, "pulses", 0) or 0),
         "log": list(org.log[-32:]),
@@ -33,6 +34,7 @@ def load(org, *, root: Optional[Path] = None) -> Dict[str, Any]:
         return {"loaded": 0}
     data = json.loads(path.read_text(encoding="utf-8"))
     org.steps = int(data.get("steps") or 0)
+    org.last_dream_step = max(0, min(org.steps, int(data.get("last_dream_step") or 0)))
     org.errors = int(data.get("errors") or 0)
     org.log = list(data.get("log") or [])
     org.genos.restore(data.get("genos"))

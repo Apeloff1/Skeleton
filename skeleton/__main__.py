@@ -4,6 +4,7 @@ Usage:
     python -m skeleton <command> [options]
 
 Commands:
+    ai-diagnostics  Check local AI contracts, device limits and outstanding evidence
     app         Unified application assembly (status/check/up/down/ps/logs/smoke)
     deploy      Validated self-host profiles, diagnostics, package/units and guarded boot
     ready       Organism readiness, optional --fix/--walk and bounded -n
@@ -1279,9 +1280,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     cmd = args[0]
     rest = args[1:]
-    if cmd == "app":
+    if cmd in ("app", "ai-diagnostics"):
         from skeleton.app.cli import run_app_cli
-        return run_app_cli(rest)
+        return run_app_cli(rest if cmd == "app" else args)
     if cmd == "deploy":
         from skeleton.deployment.cli import run_deploy_cli
         return run_deploy_cli(rest)

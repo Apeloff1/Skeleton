@@ -104,6 +104,42 @@ behavior under invalid inputs and recovery. They do not run the game or
 approve a release. The diagnostics use bounded local examples and never
 activate inference or approve a reviewer.
 
+### Check Jeeves before starting a model
+
+Run `python -m skeleton app ai-diagnostics --suite preflight` to check 364
+laptop scenarios and 240 trust rules and examples. It also verifies the
+contents and limits of the 480-case native benchmark. Those 480 cases still
+require a real model run. A zero exit status covers the requested local
+checks only. Add `--require-qualified` to list the independent evidence
+requirements and exit with status 3 while qualification remains unverified.
+This read-only command cannot certify a release.
+
+To check a proposed CPU configuration, save this example as `profile.json`.
+
+```json
+{
+  "n_ctx": 2048,
+  "max_new_tokens": 256,
+  "threads": 2,
+  "gpu_layers": 0,
+  "capacity_slots": 1,
+  "capacity_budget_bytes": 2147483648,
+  "inference_ms": 90000
+}
+```
+
+In Linux or WSL2, replace the example path with your existing state folder.
+
+```sh
+python -m skeleton app ai-diagnostics --check-profile --state-dir /absolute/state/folder --json < profile.json
+```
+
+With `--state-dir`, the report checks CPU affinity and quota, available
+memory after the proposed budget and system reserve, and free disk space.
+Omit it to validate the seven profile fields alone. These checks leave
+settings unchanged. Model fit, GPU capacity and actual performance still
+require separate verification.
+
 ## First install
 
 **Tester release is not ready.** The default local AI provider requires trusted

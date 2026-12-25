@@ -15,7 +15,7 @@ _CALM = 0
 _LAST = ""
 
 
-def tick(pressure: float | None = None) -> Dict[str, Any]:
+def tick(pressure: float | None = None, *, root=None, persist: bool = True) -> Dict[str, Any]:
     global _CALM, _LAST
     from skeleton.kernel.profiles import card, force, pick
 
@@ -67,7 +67,8 @@ def tick(pressure: float | None = None) -> Dict[str, Any]:
     }
     try:
         from skeleton.kernel.persist import save_gov
-        save_gov(out)
+        if persist:
+            save_gov(out, root=root)
     except Exception:
         pass
     return out

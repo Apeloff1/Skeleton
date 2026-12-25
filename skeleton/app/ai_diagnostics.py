@@ -9,23 +9,32 @@ import json
 from pathlib import Path
 import sys
 
+from skeleton.app import ai_preflight
+
 
 def add_diagnostics_parser(sub) -> None:
     parser = sub.add_parser(
         "ai-diagnostics", allow_abbrev=False,
         help="check Jeeves safeguards, offline reasoning and game content without starting a model",
-        description="Check installed Jeeves safeguards using local examples. No network or model access.",
+        description="Check installed Jeeves safeguards using local examples. No network or model startup.",
         epilog=('For context.available_token_margin, supply a JSON object on stdin with numeric '
                 'context_ceiling, prompt_tokens and output_tokens. A successful check never enables generation.'),
     )
-    parser.add_argument("--suite", choices=("safeguards", "reasoning", "worlds", "all"),
-                        default="safeguards", help="run additional checks on the installed software")
+    parser.add_argument("--suite", choices=("safeguards", "reasoning", "worlds", "preflight", "all"),
+                        default="safeguards", help="preflight checks laptop controls, trust rules and benchmark files")
+    parser.add_argument("--require-qualified", action="store_true",
+                        help="list independent release requirements and exit 3 when qualification is unproven. "
+                             "These local checks alone cannot qualify a release.")
     stdin = parser.add_mutually_exclusive_group()
     stdin.add_argument("--check-claims", choices=("inference", "all"),
                        help="check 9 inference or all 40 reliability input records keyed by domain in JSON on stdin "
                             "(512 KiB maximum). Supply --tenant, --subject and --model-sha256. "
                             "Checks consistency only. No proof of origin or current freshness.")
     stdin.add_argument("--measure", metavar="DOMAIN.METRIC", help="compute a local metric from JSON on stdin")
+    stdin.add_argument("--check-profile", action="store_true",
+                       help="validate a CPU profile on stdin (4 KiB JSON with n_ctx, max_new_tokens, threads, "
+                            "gpu_layers, capacity_slots, capacity_budget_bytes, inference_ms). "
+                            "Add --state-dir to check live CPU, memory and disk limits.")
     parser.add_argument("--state-dir", type=Path, help="inspect memory and disk for this absolute local folder")
     group = parser.add_argument_group("identity and optional model check (for installed model supply all five plus --state-dir)")
     group.add_argument("--model-root", type=Path, help="absolute folder with the installed model receipt")
@@ -362,22 +371,36 @@ def _measure(selector: str) -> dict:
 
 
 def _device(path: Path) -> dict:
+    from skeleton.ai.runtime.operational_ai.laptop_runtime.device_admission import admit
     from skeleton.ai.runtime.operational_ai.laptop_runtime.device_observer import inspect_device
 
-    if not path.is_absolute() or ".." in path.parts or path.is_symlink() or not path.is_dir():
+    if not path.is_absolute() or ".." in path.parts or not path.is_dir() or path.resolve(strict=True) != path:
         raise ValueError("expected absolute existing local state folder")
     observed = inspect_device(path)
-    return {"available_ram_bytes": observed["effective_memory_available_bytes"],
-            "available_disk_bytes": observed["state_storage_available_bytes"]}
+    if observed.get("measurement_only") is not True:
+        raise ValueError("expected device measurement")
+    capacity = admit(observed, minimum_available_memory=0, minimum_state_bytes=0)
+    return {"available_ram_bytes": capacity["memory_headroom_bytes"],
+            "available_disk_bytes": capacity["storage_headroom_bytes"]}
+
+
+def _profile(checks: dict, *, check_device: bool) -> dict:
+    if check_device and "device" not in checks:
+        raise ai_preflight.ProfileHold("Resolve the device hold before checking the requested CPU profile.")
+    if sys.stdin.isatty():
+        raise ai_preflight.ProfileHold("Supply the CPU profile as piped or redirected JSON.")
+    return ai_preflight.check_profile(sys.stdin.buffer.read(4097), checks.get("device"))
 
 
 def _model(args) -> dict:
     from skeleton.jeeves.native_fabric.laptop_doctor import inspect_laptop
 
-    return inspect_laptop(
+    record = inspect_laptop(
         model_root=args.model_root, state_dir=args.state_dir, tenant=args.tenant, subject=args.subject,
         model_sha256=args.model_sha256, tokenizer_sha256=args.tokenizer_sha256,
     ).to_public_record()
+    record["next_steps"] = [ai_preflight.MODEL_ACTIONS[code] for code in record["holds"]]
+    return record
 
 
 def run_diagnostics(args) -> int:
@@ -393,12 +416,25 @@ def run_diagnostics(args) -> int:
         ])
     if args.suite in ("worlds", "all"):
         checks.append(("worlds", _worlds, "Check the installed worlds, quests and dialogue."))
+    if args.suite in ("preflight", "all"):
+        checks.extend([
+            ("laptop_controls", ai_preflight.laptop_cases, "Check the bundled laptop scenarios and validators."),
+            ("trust_controls", ai_preflight.trust_cases, "Check the bundled trust examples and gate policies."),
+            ("native_benchmark", ai_preflight.native_benchmark,
+             "Verify the native benchmark files and execution limits against this version."),
+        ])
+    if args.suite in ("preflight", "all") or args.require_qualified:
+        checks.append(("release_requirements", ai_preflight.release_requirements,
+                       "Check the independent release requirements for this build."))
     if args.measure is not None:
         checks.append(("measurement", lambda: _measure(args.measure),
                        "Provide a known metric and its exact numeric counters as JSON on stdin."))
     if args.state_dir is not None:
         checks.append(("device", lambda: _device(args.state_dir),
                        "Check the state directory and Linux memory and disk telemetry."))
+    if args.check_profile:
+        checks.append(("profile", lambda: _profile(report["checks"], check_device=args.state_dir is not None),
+                       "Supply all seven numeric CPU profile fields as JSON on stdin and check any device holds."))
     model = (args.model_root, args.tenant, args.subject, args.model_sha256, args.tokenizer_sha256)
     if args.check_claims is not None:
         if not all((args.tenant, args.subject, args.model_sha256)) or (
@@ -417,6 +453,8 @@ def run_diagnostics(args) -> int:
             data = check()
         except _ClaimIssue as issue:
             report["holds"].append(issue.hint if name == "claims" else hint)
+        except ai_preflight.ProfileHold as issue:
+            report["holds"].append(str(issue) if name == "profile" else hint)
         except Exception:
             # Never echo supplied private paths, raw counters or exception text.
             report["holds"].append(hint)
@@ -424,6 +462,8 @@ def run_diagnostics(args) -> int:
             report["checks"][name] = data
             if name == "model":
                 report["holds"].extend(data["holds"])
+    if args.require_qualified and report["release_certified"] is not True:
+        report["holds"].append("Independent release qualification remains unverified by these local checks.")
     if args.as_json:
         print(json.dumps(report, sort_keys=True, allow_nan=False))
     else:
@@ -431,7 +471,12 @@ def run_diagnostics(args) -> int:
         for name, values in report["checks"].items():
             print(name.replace("_", " ").capitalize())
             for key, value in values.items():
-                if key not in {"schema", "holds", "assessment"} and not key.endswith("sha256"):
+                if key == "next_steps":
+                    for step in value:
+                        print("  - " + step)
+                elif isinstance(value, list) and key != "holds":
+                    print(f"  {key.replace('_', ' ')}  {', '.join(value)}")
+                elif key not in {"schema", "holds", "assessment"} and not key.endswith("sha256"):
                     print(f"  {key.replace('_', ' ')}  {value}")
         for hint in report["holds"]:
             print("Hold · " + (hint if " " in hint else hint.replace("_", " ")))

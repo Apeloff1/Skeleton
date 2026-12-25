@@ -3,14 +3,14 @@
   "id": "constraints_16",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 16",
+  "objective": "Count letters while excluding digits and punctuation.",
   "steps": [
     {
-      "prompt": "Count the ASCII letters in \"pine\". Reply with the decimal integer only.",
+      "prompt": "Count only the ASCII letters in \"p1-ne_2cone\". Return the count as a single decimal integer.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "4"
+          "expected": "7"
         }
       ],
       "intermediate": false

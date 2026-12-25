@@ -3,14 +3,14 @@
   "id": "constraints_21",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 21",
+  "objective": "Take initials and enforce case.",
   "steps": [
     {
-      "prompt": "Convert the word \"fir\" to uppercase ASCII. Reply with only the uppercase word.",
+      "prompt": "Form an acronym from the phrase \"rapid river crossing\". Output only the three uppercase initials with no punctuation.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "FIR"
+          "expected": "RRC"
         }
       ],
       "intermediate": false

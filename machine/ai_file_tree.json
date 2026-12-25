@@ -539,7 +539,7 @@
       "source": "skeleton/jeeves",
       "destination": "skeleton/ai/agents/jeeves",
       "kind": "tree",
-      "source_git_object_sha": "59a9023a4ab29892f44134532abb80a125f5d200",
+      "source_git_object_sha": "09b5675397282a3497e918b008e934a0bbcd04a5",
       "role": "Jeeves reasoning planning semantics verification and agent runtime",
       "work_package_refs": [
         "WP-W11",
@@ -707,7 +707,7 @@
       "source": "skeleton/automation/agents",
       "destination": "skeleton/ai/agents/core",
       "kind": "tree",
-      "source_git_object_sha": "1d0cb0396d28dc471f32439a93be4c7eef1c047e",
+      "source_git_object_sha": "bc0dfc6b2bcd02622b277ec14aac7468ca0ac7a4",
       "role": "canonical agent/swarm execution runtime under automation ownership",
       "work_package_refs": [
         "WP-W00",
@@ -766,7 +766,7 @@
       "source": "skeleton/automation",
       "destination": "skeleton/ai/build/automation",
       "kind": "tree",
-      "source_git_object_sha": "27c7adc74080ad3166f1658cbb86ab7ddd3a216a",
+      "source_git_object_sha": "19452c6caab9b2b46358da1c2ba154e99a3fa1f5",
       "role": "repository automation AI support plane",
       "work_package_refs": [
         "WP-W00",
@@ -1204,7 +1204,7 @@
       "source": "skeleton/kernel",
       "destination": "skeleton/ai/runtime/kernel",
       "kind": "tree",
-      "source_git_object_sha": "80b412b8585fee834ec1f96b45f56e87f6f8c674",
+      "source_git_object_sha": "b6604f23c37d82aaed396fac63bcb5c13bcc346f",
       "role": "engine kernel and governance primitives",
       "work_package_refs": [
         "WP-W00",
@@ -1644,7 +1644,7 @@
       "source": "skeleton/organism",
       "destination": "skeleton/ai/runtime/organism",
       "kind": "tree",
-      "source_git_object_sha": "b6893d91e45c730366274064cbc77c6bd250cc36",
+      "source_git_object_sha": "0c32794f9468dafd0e5ae7ea8bce878882c9dd86",
       "role": "engine organism runtime DAG, health, policy, quality, recovery and operator control support",
       "work_package_refs": [
         "WP-W02",
@@ -1894,7 +1894,7 @@
       "source": "skeleton/foundation",
       "destination": "skeleton/ai/runtime/foundation",
       "kind": "tree",
-      "source_git_object_sha": "c5b0c68e9c7fb7137d92d14458c67a734f24a269",
+      "source_git_object_sha": "615ac29081fa244d9094cf327562d253aaeab003",
       "role": "Merkle lineage, event journal/replay, capability security, and temporal invariants are cross-cutting AI runtime primitives.",
       "work_package_refs": [
         "WP-W01",
@@ -1943,7 +1943,7 @@
       "source": "skeleton/distributed/galaxy",
       "destination": "skeleton/ai/runtime/distributed/galaxy",
       "kind": "tree",
-      "source_git_object_sha": "856181c8606aead7995556b849fc96df41ce31e6",
+      "source_git_object_sha": "2a5e1ff6679ab1acbe3034dddd5b5ade6c358bc3",
       "role": "Federation, transport, election, consensus, synchronization, and fleet coordination are distributed/multi-agent runtime capabilities.",
       "work_package_refs": [
         "WP-W16",
@@ -5473,7 +5473,7 @@
       "source": "skeleton/distributed",
       "destination": "skeleton/ai/runtime/distributed",
       "kind": "tree",
-      "source_git_object_sha": "b73cce521ffc5c473fdd58da58e1c398acf3972c",
+      "source_git_object_sha": "befbd006ec70d34d29aad7f065383a69052fa96c",
       "role": "Distributed coordination packages; subdomains retain their declared owners.",
       "work_package_refs": [
         "WP-W15"

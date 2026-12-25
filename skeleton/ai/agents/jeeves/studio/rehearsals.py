@@ -212,13 +212,16 @@ def drops(module: ModuleType, power: int) -> dict:
             "adjusted boss value": roll_value(alternative.get("value", 0), power / 100)["value"]}
 
 
-def sound(module: ModuleType) -> dict:
+def sound(module: ModuleType, sfx: int = 80, power: int = 90) -> dict:
     from .audio_mixer import AudioMixer
     from .consumer_audio import ConsumerAudio
 
     cue = module.cue("lantern pickup")
-    signal = ConsumerAudio().cue(cue["event"], 0.9)["volume"] * cue["gain"]
-    return {**cue, "default SFX level": signal * AudioMixer().status()["sfx"]}
+    signal = ConsumerAudio().cue(cue["event"], power / 100)["volume"] * cue["gain"]
+    mixer = AudioMixer()
+    baseline = signal * mixer.status()["sfx"]
+    mixer.set("sfx", sfx / 100)
+    return {**cue, "default SFX level": baseline, "mixed SFX level": signal * mixer.status()["sfx"]}
 
 
 def menu(module: ModuleType, entry: int) -> dict:
@@ -270,13 +273,14 @@ def multiplayer(module: ModuleType, peers: int) -> dict:
                 packed["packed"] * peers * session["tick_rate"])}
 
 
-def keybinds(module: ModuleType) -> dict:
+def keybinds(module: ModuleType, jump: int = 0) -> dict:
     from .hotkey_binder import HotkeyBinder
     from .input_buffer import InputBuffer
     from .input_recorder import InputRecorder
 
-    binding = module.bind("jump", "w")
+    binding = module.bind("jump", ("w", "space", "j", "e")[jump])
     keys = HotkeyBinder({"jump": binding["key"].upper()})
+    conflicts = [action for action, key in keys.all().items() if action != "jump" and key == keys.get("jump")]
     sequence = ["move_right", "jump", "interact"]
     recorder, recent = InputRecorder(), InputBuffer()
     for n, action in enumerate(sequence):
@@ -284,7 +288,8 @@ def keybinds(module: ModuleType) -> dict:
     for event in recorder.export()["actions"]:
         recent.push(event["action"])
     return {"default jump": module.defaults()["jump"], **binding, "run and jump sequence": recent.buf,
-            "jump then interact recorded": recent.combo([keys.get("jump"), keys.get("interact")])}
+            "jump key conflicts": conflicts,
+            "jump then interact recorded": not conflicts and recent.combo([keys.get("jump"), keys.get("interact")])}
 
 
 def clip(module: ModuleType, speed: int) -> dict:
@@ -299,7 +304,7 @@ def clip(module: ModuleType, speed: int) -> dict:
             "pose angle after 250 ms": pose["angle"]}
 
 
-def era(module: ModuleType) -> dict:
+def era(module: ModuleType, scale: int = 100) -> dict:
     from .era_engine import EraEngine
     from .era_bound_graphics import EraBoundGraphics
     from .era_scale_adjuster import adjust_scale
@@ -314,7 +319,7 @@ def era(module: ModuleType) -> dict:
     result = {"palette": module.palette(), "abilities": base, "scale": module.scale(),
               "additional studio actions": [a for a in engine.abilities if a not in base],
               "projection": visual["mode"], "ambient color": get_palette(key)["palette"],
-              "adjusted scale": adjust_scale(module.ERA, module.scale())["scale"]}
+              "adjusted scale": adjust_scale(module.ERA, module.scale() * scale / 100)["scale"]}
     records = _era_samples(key)
     if records:
         if any(r["era"] != key for r in records):
@@ -434,3 +439,242 @@ def _era_samples(key: str) -> list[dict]:
             MultiEra0009().run(salvage=20),
         ]
     return []
+
+
+def arena(module: ModuleType, opponent: int, tolerance: int) -> dict:
+    entry = module.queue("Scout")
+    gap = abs(entry["rating"] - opponent)
+    return {**entry, "rating gap": gap, "within matchmaking range": gap <= tolerance,
+            "extra tolerance needed": max(0, gap - tolerance)}
+
+
+def checkpoint(module: ModuleType, cleared: int, interval: int) -> dict:
+    from .checkpoint_manager import CheckpointManager
+
+    activation = module.activate("Scout")
+    saves = CheckpointManager()
+    for room in range(0, cleared + 1, interval):
+        saves.save(f"room {room}", {"room": room}, room * 5, 0.9)
+    saved = saves.load(saves.latest())
+    return {**activation, "resume after room": saved["progress"]["room"],
+            "rooms to replay": cleared - saved["progress"]["room"], "salvage restored at five per room": saved["salvage"]}
+
+
+def healing(module: ModuleType, missing: int, doses: int) -> dict:
+    from .health_bar import HealthBar
+
+    item = module.use("Scout")
+    total = item["heal"] * doses
+    restored = min(missing, total)
+    health = HealthBar().data(100 - missing + restored, 100)
+    return {**item, "health restored": restored, "wasted healing": total - restored,
+            "health after use": health["current"], "doses needed to fill": ceil(missing / item["heal"])}
+
+
+def standing(module: ModuleType, change: int) -> dict:
+    from .faction_system import FactionSystem
+
+    factions = FactionSystem()
+    relation = module.relation("Tide guild")
+    factions.adjust("ash_keepers", round(relation * 100))
+    before = factions.tier("ash_keepers")
+    after = factions.adjust("ash_keepers", change)
+    return {"relation": relation, "roster": module.roster(), "starting tier": before,
+            "adjusted standing": after, "new tier": factions.tier("ash_keepers")}
+
+
+def farming(module: ModuleType, days: int, plots: int) -> dict:
+    crop = {**module.plant("mint"), **module.harvest()}
+    cycles, elapsed = divmod(days, crop["days"])
+    return {**crop, "completed harvests per plot": cycles, "days until next harvest": crop["days"] - elapsed,
+            "mint harvested with immediate replanting": plots * cycles * crop["yield"]}
+
+
+def cache(module: ModuleType, attempts: int) -> dict:
+    from .interactable import Interactable
+
+    prop = Interactable("cache", 1)
+    first = module.interact("Scout")
+    successful = sum(prop.use()["ok"] for _ in range(attempts))
+    return {**first, "successful opens": successful, "blocked repeat attempts": attempts - successful}
+
+
+def backpack(module: ModuleType, quantity: int, slots: int) -> dict:
+    from .inventory import Inventory
+
+    stats = module.stats()
+    pack = Inventory(capacity=slots)
+    remaining = quantity
+    while remaining:
+        count = min(remaining, stats["stack"])
+        if not pack.add({**stats, "count": count}):
+            break
+        remaining -= count
+    return {**stats, **module.use("Scout"), "stacks packed": pack.status()["count"],
+            "items packed": quantity - remaining, "left behind": remaining,
+            "packed sale value": (quantity - remaining) * stats["value"]}
+
+
+def trader(module: ModuleType, salvage: int, choice: int) -> dict:
+    from .shop_inventory import ShopInventory
+    from .trade_offer import TradeOffer
+
+    upgrade = ShopInventory().list()[choice]
+    offer = TradeOffer("salvage", upgrade["id"], upgrade["cost"])
+    available = module.can_trade()
+    accepted = available and offer.accept(salvage)
+    return {"can trade": available, **module.greet("Scout"), "upgrade": offer.receive, "price": offer.cost,
+            "purchase possible": accepted, "salvage left": salvage - offer.cost if accepted else salvage}
+
+
+def quest(module: ModuleType, completed: int) -> dict:
+    graph = module.graph()
+    current = graph["nodes"][completed]
+    next_nodes = [dest for src, dest in graph["edges"] if src == current]
+    return {**graph, "current stage": current, "next stages": next_nodes,
+            "reward available": current == graph["nodes"][-1]}
+
+
+def room_waves(module: ModuleType, waves: int, cleared: int) -> dict:
+    from .wave_spawner import WaveSpawner
+
+    layout = module.layout()
+    count = module.spawn_count()
+    # A boss is unique. Shops and rest rooms have no enemies.
+    schedule = [count] * (waves if layout["kind"] == "combat" else int(count > 0))
+    spawner = WaveSpawner(schedule)
+    for _ in range(min(cleared, len(schedule))):
+        spawner.next_wave()
+    return {"spawns": count, **layout, "waves in room": len(schedule), "total enemies": sum(schedule),
+            "remaining enemies": sum(schedule[cleared:]), "next wave size": spawner.next_wave()}
+
+
+def caption(module: ModuleType, rate: int, duration: int) -> dict:
+    sample = module.show("The signal lantern is fading.")
+    chars = len(sample["text"])
+    return {**sample, "seconds needed to read": chars / rate, "fits allotted time": chars <= duration * rate,
+            "characters beyond budget": max(0, chars - duration * rate)}
+
+
+def traps(module: ModuleType, hp: int, count: int, shield: int) -> dict:
+    from .shield import Shield
+
+    trap = module.trigger("Scout")
+    guard = Shield(shield)
+    remaining = hp
+    hits = 0
+    while hits < count and remaining > 0:
+        remaining = max(0, remaining - guard.absorb(trap["damage"]))
+        hits += 1
+    return {**trap, "contacts before stopping": hits, "health left": remaining,
+            "shield left": guard.amount, "survived": remaining > 0}
+
+
+def triggers(module: ModuleType, interval: int, cooldown: int) -> dict:
+    from .cooldown_tracker import CooldownTracker
+
+    timer = CooldownTracker()
+    activations = []
+    for n in range(10):
+        if timer.ready("plate"):
+            activations.append(n * interval)
+            timer.start("plate", cooldown)
+        timer.tick(interval)
+    return {**module.fire("Scout"), "ten passes triggered at seconds": activations,
+            "ignored during cooldown": 10 - len(activations)}
+
+
+def convoy(module: ModuleType, riders: int, distance: int) -> dict:
+    stats = module.stats()
+    vehicles = ceil(riders / stats["seats"])
+    return {"can mount": module.can_mount("Scout"), **stats, "vehicles required": vehicles,
+            "unused seats": vehicles * stats["seats"] - riders, "travel seconds": distance / stats["speed"]}
+
+
+def world_boss(module: ModuleType, size: int, damage: int, delay: int) -> dict:
+    boss = module.spawn()
+    hp, window = boss["hp"], boss["window"]
+    seconds = max(0, window - delay)
+    party_damage = size * damage
+    return {"damage per second needed": ceil(hp / window), **boss, "attack seconds left": seconds,
+            "required DPS per player": ceil(hp / (size * seconds)) if seconds else "no time left",
+            "party seconds to defeat": ceil(hp / party_damage) if party_damage else "no damage",
+            "health at timeout": max(0, hp - party_damage * seconds),
+            "defeated in time": party_damage * seconds >= hp}
+
+
+def hazards(module: ModuleType, heat: int, fog: int) -> dict:
+    risks = module.hazards()
+    protection = {"heat": heat, "fog": fog}
+    return {"hazards": risks, **module.climate(),
+            "unprotected hazards": [risk for risk in risks if risk != "none" and not protection.get(risk)]}
+
+
+def credits(module: ModuleType, seconds: int) -> dict:
+    order = module.entries()
+    return {"order": order, "total duration in seconds": seconds * len(order)}
+
+
+def cutscene(module: ModuleType, speed: int, fps: int) -> dict:
+    seconds = module.duration()
+    return {"seconds": seconds, "beats": module.sequence(), "seconds at speed": seconds * 100 / speed,
+            "frames at speed": ceil(seconds * 100 * fps / speed)}
+
+
+def emote(module: ModuleType, player: str, count: int) -> dict:
+    played = module.play(player)
+    return {**played, "total seconds": played["duration"] * count}
+
+
+def footsteps(module: ModuleType, surface: str, volume: int) -> dict:
+    from .audio_mixer import AudioMixer
+
+    cue = module.cue(surface)
+    mixer = AudioMixer()
+    mixer.set("sfx", volume / 100)
+    return {**cue, "mixed volume": cue["volume"] * mixer.status()["sfx"]}
+
+
+def lock(module: ModuleType, number: int, chest: int) -> dict:
+    targets = module.unlocks()
+    target = f"{'chest' if chest else 'door'}_{number}"
+    return {"unlocks": targets, "selected lock": target.replace("_", " "), "fits target": target in targets}
+
+
+def mining(module: ModuleType, strikes: int) -> dict:
+    hit = module.strike("pickaxe")
+    return {**hit, "total ore": hit["qty"] * strikes}
+
+
+def travel(module: ModuleType, distance: int) -> dict:
+    mount = module.ride("Scout")
+    return {**mount, "travel seconds": distance / mount["speed"]}
+
+
+def pet(module: ModuleType, player: str, threshold: int) -> dict:
+    companion = module.follow(player)
+    return {**companion, "meets loyalty requirement": companion["loyalty"] * 100 >= threshold}
+
+
+def rewards(module: ModuleType, claims: int) -> dict:
+    drop = module.grant("Scout")
+    return {**drop, "total XP": claims * drop["xp"], "total gold": claims * drop["gold"]}
+
+
+def region(module: ModuleType, temp: int, moisture: int) -> dict:
+    climate = module.climate()
+    warm = climate["temp"] * 100 >= temp
+    moist = climate["moisture"] * 100 >= moisture
+    return {"features": module.features(), **climate, "temperature suitable": warm,
+            "moisture suitable": moist, "can plant crop": warm and moist}
+
+
+def voice(module: ModuleType, player: str, speed: int) -> dict:
+    played = module.play(player)
+    return {**played, "seconds at speed": played["duration"] * 100 / speed}
+
+
+def world(module: ModuleType, seconds: int, cleared: int) -> dict:
+    area = module.describe()
+    remaining = max(0, area["rooms"] - cleared)
+    return {"spawns": module.spawn_table(), **area, "rooms left": remaining, "estimated seconds left": remaining * seconds}

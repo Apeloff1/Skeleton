@@ -47,6 +47,17 @@ def test_all_suites_use_real_installed_owners_without_external_io(capsys, monkey
     assert checks["worlds"]["reachable_endings"] == 144
     assert checks["worlds"]["dialogue_nodes"] == 96
     assert checks["worlds"]["quests"] == 144
+    assert checks["laptop_controls"] == {
+        "domains": 26, "cases": 364, "accepted": 26, "rejected": 327, "redacted": 11,
+    }
+    assert checks["trust_controls"] == {"domains": 20, "cases": 240, "accepted": 40, "rejected": 200}
+    benchmark = checks["native_benchmark"]
+    assert benchmark["planned_cases"] == 480 and benchmark["planned_turns"] == 504
+    assert benchmark["unique_inputs"] == benchmark["planned_cases"]
+    assert benchmark["minimum_total_passes"] == 456 and benchmark["minimum_passes_per_domain"] == 22
+    assert benchmark["critical_cases"] == 144 and benchmark["all_critical_required"] is True
+    assert benchmark["cases_executed"] == 0 and benchmark["qualification_issued"] is False
+    assert checks["release_requirements"]["independent_evidence_verified"] == 0
 
 
 def test_partial_model_configuration_never_runs_a_model_or_shows_paths(capsys, monkeypatch):
@@ -65,6 +76,137 @@ def test_unavailable_installation_reports_holds_without_creating_state(capsys, t
     assert "installed_source_verification_failed" in checks["model"]["holds"]
     assert "protected_native_state_unavailable" in checks["model"]["holds"]
     assert checks["model"]["actual_native_model_loaded"] is False
+    assert len(checks["model"]["next_steps"]) == len(checks["model"]["holds"])
+    assert any("archive receipt" in step for step in checks["model"]["next_steps"])
+
+
+def test_app_cli_preflight_never_self_qualifies(capsys):
+    from skeleton.app.cli import run_app_cli
+
+    assert run_app_cli(["ai-diagnostics", "--suite", "preflight", "--require-qualified", "--json"]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["release_certified"] is False and result["model_activated"] is False
+    assert result["holds"] == ["Independent release qualification remains unverified by these local checks."]
+    report = result["checks"]["release_requirements"]
+    assert report["status"] == "held"
+    assert report["independent_evidence_required"] == len(report["unverified"]) == 22
+    assert "independent_review" in report["laptop_unverified"]
+    assert "Merge Readiness" in report["required_head_checks"]
+    assert "reasoning" not in result["checks"]
+
+
+def test_require_qualified_lists_release_requirements_without_running_benchmark(capsys):
+    checks = _run(capsys, "--require-qualified", expected=3)
+    assert set(checks) == {"safeguards", "release_requirements"}
+
+
+def test_preflight_detects_changed_corpus_and_incomplete_controls(capsys, monkeypatch):
+    from skeleton.ai.runtime.operational_ai.laptop_runtime.qualification import runner
+    from skeleton.ai.runtime.operational_ai.trust_gates import fixtures
+
+    monkeypatch.setattr(runner, "run_all", lambda: [])
+    monkeypatch.setattr(fixtures, "run_all", lambda: [])
+    monkeypatch.setattr(diagnostics.ai_preflight, "_CORPUS_V1", "0" * 64)
+    checks = _run(capsys, "--suite", "preflight", expected=3)
+    assert set(checks) == {"safeguards", "release_requirements"}
+
+
+def test_preflight_rejects_repeated_benchmark_inputs_even_with_new_ids(monkeypatch):
+    from dataclasses import replace
+    from skeleton.ai.runtime.operational_ai.native_qualification import corpus
+
+    cases = list(corpus.iter_cases())
+    cases[1] = replace(cases[1], steps=cases[0].steps)
+    monkeypatch.setattr(corpus, "iter_cases", lambda: iter(cases))
+    with pytest.raises(ValueError, match="duplicate input"):
+        diagnostics.ai_preflight.native_benchmark()
+
+
+_PROFILE = {
+    "n_ctx": 2048, "max_new_tokens": 256, "threads": 2, "gpu_layers": 0,
+    "capacity_slots": 1, "capacity_budget_bytes": 2 << 30, "inference_ms": 90000,
+}
+
+
+def _profile_input(monkeypatch, raw=None):
+    if raw is None:
+        raw = json.dumps(_PROFILE).encode()
+    monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO(raw)))
+
+
+def test_profile_standalone_does_not_observe_device(monkeypatch, capsys):
+    from skeleton.ai.runtime.operational_ai.laptop_runtime import desktop_capacity_plan as plan
+
+    monkeypatch.setattr(plan, "observe_cgroup", lambda: pytest.fail("unexpected device probe"))
+    _profile_input(monkeypatch)
+    profile = _run(capsys, "--check-profile")["profile"]
+    assert profile["prompt_token_ceiling"] == 1792
+    assert profile["resource_floors_checked"] is False
+    assert profile["limits_applied"] is False and profile["device_certified"] is False
+    assert profile["model_fit_verified"] is False and profile["gpu_memory_verified"] is False
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"private-canary":1}',
+    b'{"threads":1,' + json.dumps(_PROFILE).encode()[1:],
+    json.dumps({**_PROFILE, "max_new_tokens": 2048}).encode(),
+    json.dumps({**_PROFILE, "threads": True}).encode(),
+    json.dumps({**_PROFILE, "gpu_layers": 1}).encode(),
+    json.dumps(_PROFILE).encode().ljust(4097),
+])
+def test_invalid_profile_fails_without_echoing_input(monkeypatch, capsys, raw):
+    _profile_input(monkeypatch, raw)
+    assert set(_run(capsys, "--check-profile", expected=3)) == {"safeguards"}
+
+
+def _observe(monkeypatch, *, memory=4 << 30, cores=2, disk=1 << 30):
+    from skeleton.ai.runtime.operational_ai.laptop_runtime import desktop_capacity_plan as plan, device_observer
+
+    monkeypatch.setattr(device_observer, "inspect_device", lambda _: {
+        "measurement_only": True, "qualified_device": False, "memory_available_bytes": 12 << 30,
+        "state_storage_available_bytes": disk, "cgroup_version_observed": 2,
+        "cgroup_memory_limit_bytes": 8 << 30, "cgroup_memory_used_bytes": 2 << 30,
+        "effective_memory_available_bytes": 6 << 30,
+    })
+    monkeypatch.setattr(plan, "observe_cpu", lambda: 8)
+    monkeypatch.setattr(plan, "observe_cgroup", lambda: plan.CgroupObservation(
+        memory, cores, True, True, "cgroup-v2",
+    ))
+
+
+def test_profile_uses_tighter_controller_and_leaves_system_reserve(monkeypatch, capsys, tmp_path):
+    _observe(monkeypatch)
+    _profile_input(monkeypatch)
+    checks = _run(capsys, "--state-dir", str(tmp_path), "--check-profile")
+    assert checks["device"]["available_ram_bytes"] == 6 << 30
+    profile = checks["profile"]
+    assert profile["effective_available_ram_bytes"] == 4 << 30
+    assert profile["resource_floors_checked"] is True and profile["available_cpu_cores"] == 2
+    assert profile["system_reserve_bytes"] == profile["memory_headroom_bytes"] == 1 << 30
+    assert profile["storage_headroom_bytes"] == 768 << 20
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(("counters", "remedy"), [
+    ({"cores": 1}, "Lower threads"),
+    ({"memory": (3 << 30) - 1}, "Free memory"),
+    ({"disk": (256 << 20) - 1}, "Free space"),
+    ({"cores": False}, "process resource counters"),
+])
+def test_profile_resource_holds_suggest_recovery(monkeypatch, capsys, tmp_path, counters, remedy):
+    from skeleton.app.cli import run_app_cli
+
+    _observe(monkeypatch, **counters)
+    _profile_input(monkeypatch)
+    assert run_app_cli(["ai-diagnostics", "--state-dir", str(tmp_path), "--check-profile"]) == 3
+    text = capsys.readouterr().out
+    assert remedy in text and str(tmp_path) not in text
+
+
+def test_missing_device_is_never_downgraded_to_standalone_profile(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(diagnostics.ai_preflight, "check_profile", lambda *args: pytest.fail("device missing"))
+    checks = _run(capsys, "--state-dir", str(tmp_path / "private-canary"), "--check-profile", expected=3)
+    assert set(checks) == {"safeguards"}
 
 
 def test_metric_calculates_remaining_context_without_echoing_inputs(monkeypatch, capsys):

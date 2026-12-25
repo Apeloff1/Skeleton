@@ -11061,6 +11061,12 @@
       "indexed_capabilities": "skeleton/app/capability_index.py",
       "game_catalog": "skeleton/__main__.py",
       "read_only_diagnostics": "skeleton/app/ai_diagnostics.py",
+      "local_preflight": [
+        "skeleton/app/ai_preflight.py",
+        "skeleton/ai/runtime/operational_ai/laptop_runtime",
+        "skeleton/ai/runtime/operational_ai/trust_gates",
+        "skeleton/ai/runtime/operational_ai/native_qualification"
+      ],
       "local_metric_calculators": "skeleton/ai/runtime/operational_ai/agent_fabric/assurance/measurements/__init__.py",
       "world_contract": "skeleton/ai/runtime/production_fabric/contracts/spec.py",
       "laptop_readiness": "skeleton/jeeves/native_fabric/laptop_doctor.py",
@@ -11110,6 +11116,7 @@
     "interfaces": [
       "python -m skeleton games",
       "python -m skeleton app ai-diagnostics",
+      "python -m skeleton ai-diagnostics",
       "python -m skeleton app inspect-build",
       "GET /api/game-studio-tools/mechanics",
       "POST /api/game-studio-tools/mechanics/preview"
