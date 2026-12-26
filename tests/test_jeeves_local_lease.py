@@ -349,14 +349,23 @@ def test_abrupt_supervisor_death_keeps_lease_held_until_orphan_native_child_exit
     parent_started = tmp_path / "parent-started"
     child_started = tmp_path / "child-started"
     child_finished = tmp_path / "child-finished"
+    allow_finish = tmp_path / "allow-finish"
     root = str(Path(__file__).resolve().parents[1])
     child_script = "\n".join([
         "from pathlib import Path",
         "import sys, time",
         "started, finished = map(Path, sys.argv[1:3])",
-        "started.write_text('executing', encoding='ascii')",
-        "time.sleep(2.5)",
-        "finished.write_text('completed', encoding='ascii')",
+        # Publish only closed markers. Existence must prove the whole write.
+        "pending = started.with_suffix('.pending')",
+        "pending.write_text('executing', encoding='ascii')",
+        "pending.replace(started)",
+        "deadline = time.monotonic() + 25",
+        "while not finished.with_name('allow-finish').exists():",
+        "    if time.monotonic() >= deadline: sys.exit(2)",
+        "    time.sleep(0.01)",
+        "pending = finished.with_suffix('.pending')",
+        "pending.write_text('completed', encoding='ascii')",
+        "pending.replace(finished)",
     ])
     # The admitted GGUF runtime passes the same FD with Popen(close_fds=True).
     # This parent reproduces that exact kernel-level process boundary.
@@ -372,7 +381,9 @@ def test_abrupt_supervisor_death_keeps_lease_held_until_orphan_native_child_exit
         "        pass_fds=gguf_child_pass_fds(), close_fds=True,",
         "        start_new_session=True, stdin=subprocess.DEVNULL,",
         "        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
-        "    parent_ready.write_text('spawned', encoding='ascii')",
+        "    pending = parent_ready.with_suffix('.pending')",
+        "    pending.write_text('spawned', encoding='ascii')",
+        "    pending.replace(parent_ready)",
         "    time.sleep(30)",
     ])
     env = dict(os.environ)
@@ -385,7 +396,7 @@ def test_abrupt_supervisor_death_keeps_lease_held_until_orphan_native_child_exit
     )
     try:
         deadline = time.monotonic() + 8
-        while (not child_started.exists() and parent.poll() is None
+        while (not (parent_started.exists() and child_started.exists()) and parent.poll() is None
                and time.monotonic() < deadline):
             time.sleep(0.02)
         assert parent_started.read_text(encoding="ascii") == "spawned"
@@ -401,6 +412,9 @@ def test_abrupt_supervisor_death_keeps_lease_held_until_orphan_native_child_exit
             with LocalInferenceLease(database).hold():
                 pytest.fail("second model admitted while orphan native child still owns the lease")
 
+        # Release the worker only after proving exclusion. The OS lock, never
+        # this test marker, controls the second model's actual admission.
+        allow_finish.touch()
         deadline = time.monotonic() + 8
         while not child_finished.exists() and time.monotonic() < deadline:
             time.sleep(0.025)
@@ -417,6 +431,7 @@ def test_abrupt_supervisor_death_keeps_lease_held_until_orphan_native_child_exit
                 assert time.monotonic() < deadline, "orphan failed to release kernel lease"
                 time.sleep(0.025)
     finally:
+        allow_finish.touch(exist_ok=True)
         if parent.poll() is None:
             parent.kill()
         parent.communicate(timeout=8)
