@@ -1,10 +1,13 @@
 /** Explicit, project-scoped reads and writes. Note text never enters conversation submissions. */
-import { randomUUID } from 'expo-crypto';
+import { CryptoDigestAlgorithm, digest, randomUUID } from 'expo-crypto';
+import { playableChallengeBytes } from '../skeletonForge/sourceArchive';
 import { getAuthEpoch, getAuthToken } from '../auth/gameforgeAuth';
 import api, { type ApiResult } from '../utils/apiClient';
 import { validPlaytestCatalog, type PlaytestCatalog } from './manualPlaytest';
 import {
-  mechanicInput, validMechanics, validPreview, type MechanicCatalog, type MechanicFamily, type MechanicPreview,
+  buildSelection, matchesChallenge, matchesMechanicGame, mechanicInput, validMechanics, validPreview,
+  type MechanicCatalog, type MechanicFamily, type MechanicGame, type MechanicGameReply,
+  type MechanicGenre, type MechanicPreview, type MechanicRun,
 } from './mechanics';
 
 const MECHANICS = '/api/game-studio-tools/mechanics';
@@ -119,6 +122,42 @@ export function projectNoteClient(project: string, epoch: number, signal: AbortS
         throw new ProjectNoteError('Could not verify this preview. Try again or reopen the lab to reload the library.');
       }
       return { input, preview: response.data };
+    },
+    async buildMechanic(family: MechanicFamily, run: MechanicRun, genre: MechanicGenre): Promise<MechanicGame> {
+      current();
+      const input = buildSelection(family, run, genre);
+      if (!input) throw new ProjectNoteError('Select a genre and run the preview again.');
+      const response = await api.post<MechanicGameReply>(MECHANICS + '/build', input, {
+        ...opts, maxResponseChars: 700 * 1024,
+      });
+      current();
+      if ([401, 403].includes(response.status)) result(response);
+      if (response.status === 429) throw new ProjectNoteError('Both builders are busy. Try again in a few seconds.');
+      if (!response.ok || response.status !== 200 || !response.data) {
+        throw new ProjectNoteError(response.status === 422
+          ? 'The builder could not use these settings. Run a fresh preview.'
+          : 'The local game builder is unavailable. Check the Studio connection and retry.');
+      }
+      const reply = response.data;
+      if (!matchesMechanicGame(reply, run, genre)) {
+        throw new ProjectNoteError('The build did not match this preview. Run a fresh preview before saving.');
+      }
+      let bytes: Uint8Array;
+      try {
+        const raw = atob(reply.archive_base64);
+        bytes = Uint8Array.from(raw, char => char.charCodeAt(0));
+        if (bytes.byteLength !== reply.bytes || btoa(raw) !== reply.archive_base64) throw new Error();
+        const challenge = playableChallengeBytes(bytes);
+        if (!challenge || !matchesChallenge(challenge, run, genre)) throw new Error();
+        const hash = await digest(CryptoDigestAlgorithm.SHA256, bytes as unknown as BufferSource);
+        const sha = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+        if (sha !== reply.archive_sha256) throw new Error();
+      } catch {
+        current();
+        throw new ProjectNoteError('Could not verify the Godot ZIP. Retry the build in a secure Studio session.');
+      }
+      current();
+      return { genre, filename: reply.filename, bytes, sha256: reply.archive_sha256, effect: reply.effect };
     },
     async playtest(): Promise<PlaytestCatalog> {
       current();

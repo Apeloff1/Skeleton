@@ -31,12 +31,24 @@ def cast_patrols(documents: Mapping[str, Any]) -> dict[str,object]:
         if not isinstance(actor,dict):
             raise StudioQuestError("invalid NPC cast entry")
         aid,name,knows=actor.get("id"),actor.get("name"),actor.get("knows")
-        if (not isinstance(aid,str) or not aid or aid in unique
-                or not isinstance(name,str) or not name
-                or not isinstance(knows,str) or not knows
-                or max(len(aid),len(name),len(knows))>1024):
+        if (not isinstance(aid,str) or not aid.strip() or aid in unique
+                or not isinstance(name,str) or not name.strip()
+                or max(len(aid),len(name))>1024):
             raise StudioQuestError("invalid original NPC identity or knowledge")
         unique.add(aid)
+        # The catalog includes rivals with plans but no dialogue knowledge.
+        # They remain in the cast. Never treat a goal as testimony.
+        if "knows" not in actor and set(actor) in (
+            {"id", "name", "role", "organization", "goal", "relationship"},
+            {"id", "name", "role", "wants", "condition"},
+            {"id", "name", "affiliation", "agenda", "trust"},
+        ):
+            if any(type(v) is not str or not v.strip() or len(v)>1024 for v in actor.values()):
+                raise StudioQuestError("invalid non-speaking character")
+            continue
+        if (not isinstance(knows,str) or not knows.strip() or len(knows)>1024
+                or {"goal", "wants", "agenda"}.intersection(actor)):
+            raise StudioQuestError("invalid original NPC identity or knowledge")
         patrols=[]
         for scene_index,rows in enumerate(world["maps"]):
             reachable={spawn}
@@ -63,6 +75,8 @@ def cast_patrols(documents: Mapping[str, Any]) -> dict[str,object]:
             patrols.append([list(start),list(end)])
         actors.append({"id":aid,"name":name,"knows":knows,
                        "patrol":patrols[0],"patrol_by_stage":patrols})
+    if not actors:
+        raise StudioQuestError("missing original NPC knowledge")
     return {"schema":"skeleton.game_builder.source_npc_patrol.v1",
             "project_id":world["project_id"],
             "source_digest":world["source_digest"],

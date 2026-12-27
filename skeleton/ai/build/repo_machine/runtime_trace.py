@@ -359,6 +359,10 @@ class RuntimeTrace:
     issues: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     mirrors: dict[str, str] = field(default_factory=dict)
     mirror_ids: dict[str, str] = field(default_factory=dict)
+    mirror_status: dict[str, str] = field(default_factory=dict)
+    mirror_counts: Counter[str] = field(default_factory=Counter)
+    # Reverse links are derived only from exact, current file or tree pins.
+    verified_copies: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
     source_pins: dict[str, dict[str, str | None]] = field(default_factory=dict)
     roles: Counter[str] = field(default_factory=Counter)
     states: Counter[str] = field(default_factory=Counter)
@@ -386,6 +390,81 @@ class RuntimeTrace:
                 return {"classification": kind, "mapping_id": mapping_id, "source": source}
         return {"classification": "outside-byte-mapping"}
 
+    def complete_path(self, path: str) -> bool:
+        """A direct application path without broken or test-only ancestors."""
+        if not path:
+            return False
+        invalid = self.issues.values()
+        while path:
+            if path not in self.parents or any(path in issue for issue in invalid):
+                return False
+            path = self.parents[path][0]
+        return True
+
+    def implementation(self, path: str) -> str | None:
+        """Resolve only a direct path or a verified copy of a traced source.
+
+        A reachable copy never gives the original a caller. Reversing this
+        direction would hide production imports that bypass the canonical owner.
+        """
+        if self.complete_path(path):
+            return path
+        if self.mirror_status.get(path) == "pinned-source-linked":
+            return self.mirrors[path]
+        return None
+
+    def explain(self, path: str) -> dict[str, object]:
+        """Return direct evidence and source evidence separately, including failed edges."""
+        def chain(name: str) -> list[dict[str, object]]:
+            steps = []
+            while name in self.parents:
+                parent, edge = self.parents[name]
+                steps.append({"path": name, "edge": edge, "issues": sorted(
+                    issue for issue, affected in self.issues.items() if name in affected
+                )})
+                name = parent
+            return steps[::-1]
+
+        result = {
+            "path": path, "direct_route": chain(path), "implementation": self.implementation(path),
+            "pinned_copies": self.verified_copies.get(path, []),
+        }
+        if path in self.mirrors:
+            key = self.mirror_ids.get(path)
+            source = self.mirrors[path]
+            result["mirror"] = {
+                "source": source, "status": self.mirror_status[path], "mapping_id": key,
+                "source_pin": self.source_pins.get(key) if key else None, "source_route": chain(source),
+            }
+        return result
+
+    def bind_mirrors(self, blobs: dict[str, str], modes: dict[str, str]) -> None:
+        """Bind each declared copy to its original independently of other duplicates."""
+        for path, source in sorted(self.mirrors.items()):
+            key = self.mirror_ids.get(path)
+            pin = self.source_pins.get(key) if key else None
+            if source not in blobs:
+                status = "missing-regular-source"
+            elif not pin:
+                status = "separate-review"
+            elif not pin["observed"] or not pin["declared"]:
+                status = "missing-source-pin"
+            elif pin["declared"] != pin["observed"]:
+                status = "stale-source-pin"
+            elif modes[path] != modes[source]:
+                status = "mode-mismatch"
+            elif blobs[path] != blobs[source]:
+                status = "content-mismatch"
+            else:
+                self.verified_copies[source].append(path)
+                if source not in self.parents:
+                    status = "pinned-source-untraced"
+                elif not self.complete_path(source):
+                    status = "pinned-source-incomplete"
+                else:
+                    status = "pinned-source-linked"
+            self.mirror_status[path] = status
+
     def describe(self, path: str, mode: str, zone: str) -> dict[str, object]:
         role = _roles(path, mode)
         self.roles[role] += 1
@@ -394,6 +473,11 @@ class RuntimeTrace:
             detail["package_data"] = self.package_data[path]
         if path in self.mirrors:
             detail["mapped_source"] = self.mirrors[path]
+            detail["mirror_status"] = self.mirror_status[path]
+            if path in self.mirror_ids:
+                detail["mapping_id"] = self.mirror_ids[path]
+        if path in self.verified_copies:
+            detail["pinned_copies"] = self.verified_copies[path]
         if path in self.parents:
             parent, edge = self.parents[path]
             state = "linked" if parent else "entry"
@@ -405,6 +489,7 @@ class RuntimeTrace:
             state = "outside-source-trace"
         elif path in self.mirrors:
             state = "untraced-mirror"
+            self.mirror_counts[self.mirror_status[path]] += 1
         else:
             state = "untraced-source"
             self.gaps[zone] += 1
@@ -421,11 +506,14 @@ class RuntimeTrace:
                 "Imports include conditional and function-local statements, and may include type references.",
                 "Web imports use literal lexical matching. Computed targets and external packages are unresolved.",
                 "A trace does not prove execution or admission. Absence of a trace does not prove dead code.",
-                "Mapped source means an existing declared counterpart. It grants no parity or cutover approval.",
+                "Only pinned-source-linked confirms matching Git bytes and mode plus a clean path to the source.",
+                "A pinned copy has no implied execution, independent caller or cutover approval.",
                 "Python and JavaScript/TypeScript sources are traversed. Other languages, seed data and assets need separate verification.",
                 "Package data declarations describe regular tracked files matching pyproject.toml. They do not prove wheel contents, installation or execution.",
             ],
             "mirror_source_pins": self.source_pins,
+            "all_mapped_paths": dict(Counter(self.mirror_status.values())),
+            "untraced_mirror_resolution": dict(self.mirror_counts),
             "package_data": {
                 "files": len(self.package_data),
                 "patterns": dict(self.package_patterns),
@@ -485,7 +573,7 @@ def trace_runtime(
                 entry = mappings[prefix]
                 suffix = path[len(prefix):]
                 original = entry["source"] + suffix
-                if original in paths and not any(
+                if not any(
                     suffix == "/" + part or suffix.startswith("/" + part + "/")
                     for part in (*entry.get("source_exclusions", ()), *entry.get("overlay_children", ()))
                 ):
@@ -630,4 +718,5 @@ def trace_runtime(
     for marker in (_SURFACES, _ROUTE_REGISTRY):
         if marker not in trace.parents:
             trace.issues["disconnected-registry"].add(marker)
+    trace.bind_mirrors(blobs, {str(r["path"]): str(r["mode"]) for r in records})
     return trace

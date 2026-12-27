@@ -1,4 +1,6 @@
 'use strict';
+/* global __dirname */
+const { Buffer } = require('node:buffer');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
@@ -153,4 +155,64 @@ test('run panel only reveals the local share action for a successful, prepared s
   assert.match(code, /Crypto\.digestStringAsync/);
   assert.match(code, /Sharing\.shareAsync\(/);
   assert.match(code, /owner|stillCurrent/);
+});
+
+test('mechanic exports require valid stored members, exact game paths and bounded challenge data', () => {
+  const files = {
+    'project.godot': 'config_version=5',
+    'scripts/runtime/playable_game.gd': 'extends Node',
+    'data/field_challenge.json': '{"title":"Travel · 山"}',
+    'save.gd': 'extends Node',
+  };
+  const encode = data => Archive.buildGodotSourceArchive(fixture(data)).bytes;
+  const zip = encode(files);
+  assert.equal(Buffer.from(Archive.playableChallengeBytes(zip)).toString('utf8'), files['data/field_challenge.json']);
+  const offset = Buffer.concat([Buffer.alloc(9), zip, Buffer.alloc(11)]).subarray(9, zip.length + 9);
+  assert.deepEqual(Buffer.from(Archive.playableChallengeBytes(offset)), Buffer.from(files['data/field_challenge.json']));
+  for (const altered of [
+    { ...files, 'project.godot': '' },
+    { ...files, 'scripts/runtime/playable_game.gd': '' },
+    { ...files, 'data/field_challenge.json': '' },
+    { ...files, 'data/field_challenge.json': 'x'.repeat(16385) },
+    { ...files, data: 'file' },
+    { ...files, 'data/field_challenge.json/readme': 'file' },
+  ]) assert.equal(Archive.playableChallengeBytes(encode(altered)), null);
+  const path = 'scripts/runtime/playable_game.gd';
+  const missing = { ...files };
+  delete missing[path];
+  assert.equal(Archive.playableChallengeBytes(encode(missing)), null);
+  assert.equal(Archive.playableChallengeBytes(encode({ ...missing, [path.toUpperCase()]: 'extends Node' })), null);
+  assert.equal(Archive.playableChallengeBytes(zip.subarray(0, 20)), null);
+  assert.equal(Archive.playableChallengeBytes(Buffer.concat([zip, Buffer.alloc(1)])), null);
+
+  // Verify that matching names in both headers still undergo portable path checks.
+  for (const replacement of ['../a.gd', 'NUL.gds', 'CON.gds', 'a\\bb.gd', 'a:bb.gd']) {
+    const bad = Buffer.from(zip);
+    const first = bad.indexOf('save.gd');
+    const last = bad.lastIndexOf('save.gd');
+    assert.equal(replacement.length, 'save.gd'.length);
+    bad.write(replacement, first);
+    bad.write(replacement, last);
+    assert.equal(Archive.playableChallengeBytes(bad), null);
+  }
+  const end = zip.length - 22;
+  const central = Buffer.from(zip).readUInt32LE(end + 16);
+  for (const edit of [
+    b => b.writeUInt16LE(1, end + 4), // split archive
+    b => b.writeUInt16LE(257, end + 10),
+    b => b.writeUInt32LE(0xffffffff, end + 16),
+    b => b.writeUInt32LE(0xffffffff, central + 24),
+    b => b.writeUInt16LE(8, central + 10), // compressed
+    b => b.writeUInt32LE(0xa1ff0000, central + 38), // symlink
+    b => b.writeUInt32LE(16, central + 38), // directory
+    b => b.writeUInt32LE(1, central + 42), // wrong local header
+    b => b.writeUInt16LE(1, 6), // encrypted
+    b => b.writeUInt16LE(3, 28), // extra data
+    b => { b[30] ^= 1; }, // inconsistent member names
+    b => { b[30 + b.readUInt16LE(26)] ^= 1; }, // damaged body with unchanged CRC
+  ]) {
+    const bad = Buffer.from(zip);
+    edit(bad);
+    assert.equal(Archive.playableChallengeBytes(bad), null);
+  }
 });

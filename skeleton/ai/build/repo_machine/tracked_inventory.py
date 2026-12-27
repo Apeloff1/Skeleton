@@ -255,6 +255,9 @@ def build_artifacts(
 def build_from_git(
     root: str | Path, *, max_files: int = 250_000, trace: bool = False,
     require_trace: tuple[str, ...] = (),
+    require_implementation: tuple[str, ...] = (),
+    require_mirror: tuple[str, ...] = (),
+    explain: tuple[str, ...] = (),
     require_package_data: tuple[str, ...] = (),
 ) -> dict[str, bytes]:
     """Pin HEAD before scanning and fail if it changes before publication."""
@@ -275,21 +278,33 @@ def build_from_git(
         raise TrackedAtlasError("expected a bounded, regular machine config at HEAD")
     config = parse_machine_config(read([policy])[policy])
     runtime = None
-    if trace or require_trace or require_package_data:
+    if trace or require_trace or require_implementation or require_package_data or require_mirror or explain:
         runtime = trace_runtime(records, read, min(config.max_file_bytes, 2_000_000),
                                 trees=git.tree_objects(commit))
+        for path in require_mirror:
+            reason = runtime.mirror_status.get(path, "outside mirror mappings")
+            if reason != "pinned-source-linked":
+                raise TrackedAtlasError(f"unverified mirror for {path!r} ({reason})")
         for path in require_package_data:
             if path not in runtime.package_data:
                 raise TrackedAtlasError(f"no explicit package-data match for {path!r}")
         for path in require_trace:
             if path not in runtime.parents:
                 raise TrackedAtlasError(f"no static application path to {path!r}")
-            cursor = path
-            while cursor:
-                if any(cursor in issues for issues in runtime.issues.values()):
-                    raise TrackedAtlasError(f"incomplete static path for {path!r}")
-                cursor = runtime.parents[cursor][0]
+            if not runtime.complete_path(path):
+                raise TrackedAtlasError(f"incomplete static path for {path!r}")
+        for path in require_implementation:
+            if runtime.implementation(path) is None:
+                reason = runtime.mirror_status.get(path, "no complete application path")
+                raise TrackedAtlasError(f"unresolved implementation for {path!r} ({reason})")
     result = build_artifacts(records, config, commit=commit, tree=tree, object_format=fmt, trace=runtime)
+    if explain and runtime is not None:
+        paths = {row["path"] for row in records}
+        if any(name not in paths for name in explain):
+            raise TrackedAtlasError("expected tracked repository-relative paths for --explain")
+        result["routes.json"] = _json_bytes({
+            "commit": commit, "paths": [runtime.explain(name) for name in dict.fromkeys(explain)],
+        })
     if git._git(("rev-parse", "--verify", "HEAD")).decode("ascii").strip() != commit:
         raise TrackedAtlasError("HEAD changed during inventory")
     return result
@@ -324,6 +339,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trace-runtime", action="store_true", help="trace app declarations and imports at HEAD")
     parser.add_argument("--require-trace", action="append", default=[], metavar="PATH",
                         help="require static evidence for this tracked path (repeatable, implies --trace-runtime)")
+    parser.add_argument("--require-implementation", action="append", default=[], metavar="PATH",
+                        help="require a clean direct route or a byte- and mode-identical pinned copy of "
+                             "a traced canonical source. Use --require-trace to require the direct route.")
+    parser.add_argument("--require-mirror", action="append", default=[], metavar="PATH",
+                        help="require a pinned, matching copy with a clean route to the original, "
+                             "even when the copy has its own caller")
+    parser.add_argument("--explain", action="append", default=[], metavar="PATH",
+                        help="include direct and source import chains for a tracked path (repeatable, routes.json)")
     parser.add_argument("--require-package-data", action="append", default=[], metavar="PATH",
                         help="require a tracked regular file matching an explicit setuptools package-data "
                              "pattern (repeatable, implies --trace-runtime). Does not check wheel contents.")
@@ -331,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         artifacts = build_from_git(args.root, max_files=args.max_files, trace=args.trace_runtime,
                                    require_trace=tuple(args.require_trace),
+                                   require_implementation=tuple(args.require_implementation),
+                                   require_mirror=tuple(args.require_mirror), explain=tuple(args.explain),
                                    require_package_data=tuple(args.require_package_data))
         publish(artifacts, args.output, check=args.check)
         summary = json.loads(artifacts["manifest.json"])
@@ -340,8 +365,10 @@ def main(argv: list[str] | None = None) -> int:
             "exact_duplicate_groups": summary["exact_duplicate_groups"],
             "groups": summary["groups"],
             "checked": args.check,
+            **({"routes": json.loads(artifacts["routes.json"])["paths"]} if args.explain else {}),
             **({
                 "trace": summary["runtime_trace"]["states"],
+                "untraced_mirror_resolution": summary["runtime_trace"]["untraced_mirror_resolution"],
                 "duplicate_groups": summary["duplicate_group_classifications"],
                 "package_data_files": summary["runtime_trace"]["package_data"]["files"],
                 "unmatched_package_data": summary["runtime_trace"]["package_data"]["unmatched"],

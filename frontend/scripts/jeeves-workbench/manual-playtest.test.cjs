@@ -1,4 +1,7 @@
 'use strict';
+/* global __dirname */
+const { createHash, randomUUID } = require('node:crypto');
+const { Buffer } = require('node:buffer');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -19,6 +22,7 @@ function load(name, imports = {}) {
   return exports;
 }
 
+const archive = load('skeletonForge/sourceArchive.ts');
 const manual = load('product/manualPlaytest.ts');
 const mechanics = load('product/mechanics.ts');
 const root = '/api/game-studio-tools/mechanics';
@@ -45,11 +49,17 @@ const catalog = {
   ] }],
 };
 
-function fixture(api = {}) {
+function digest(algorithm, bytes) {
+  const result = createHash(algorithm).update(bytes).digest();
+  return result.buffer.slice(result.byteOffset, result.byteOffset + result.byteLength);
+}
+
+function fixture(api = {}, hash = digest) {
   let epoch = 4;
   const auth = { getAuthEpoch: () => epoch, getAuthToken: () => 'test' };
   const client = load('product/projectNoteClient.ts', {
-    'expo-crypto': { randomUUID: () => crypto.randomUUID() }, '../utils/apiClient': { default: api },
+    'expo-crypto': { randomUUID, digest: hash, CryptoDigestAlgorithm: { SHA256: 'sha256' } },
+    '../skeletonForge/sourceArchive': archive, '../utils/apiClient': { default: api },
     '../auth/gameforgeAuth': auth, './manualPlaytest': manual, './mechanics': mechanics,
   });
   const signal = new AbortController();
@@ -115,7 +125,7 @@ test('human-readable reports bind the previous build to each exact check and rej
 
 // Run both production components, the note client and worksheet logic. Only the
 // native controls, hook scheduler and HTTP replies are supplied by this harness.
-function panel(role, labPreview) {
+function panel(role, labPreview, builder = {}) {
   const posts = [], copies = [], slots = [], reads = [], previews = [];
   const { auth, client } = fixture({
     get: async url => {
@@ -127,6 +137,7 @@ function panel(role, labPreview) {
         previews.push(body);
         return labPreview ? labPreview(body) : { ok: true, status: 200, data: example(body) };
       }
+      if (url === root + '/build' && builder.build) return builder.build(body);
       posts.push({ url, body });
       return { ok: true, status: 200, data: { ...body, indexed: posts.length > 1,
         timestamp: '2026-12-10T10:00:00Z', session_id: 'a'.repeat(64) } };
@@ -148,6 +159,7 @@ function panel(role, labPreview) {
     '../../product/manualPlaytest': manual, '../../product/projectNoteClient': client,
     '../../auth/gameforgeAuth': auth, '../../auth/StudioLoginGate': { useStudioAuth: () => ({ role }) },
     './ChatWorkspace.styles': { default: {}, colors: {} }, '../../product/mechanics': mechanics,
+    './gameLearningFiles': { saveLearningBinary: builder.save },
   };
   const Panel = load('features/Jeeves/ProjectNotesPanel.tsx', {
     ...dependencies, './MechanicsLab': load('features/Jeeves/MechanicsLab.tsx', dependencies),
@@ -367,4 +379,187 @@ test('preview failure is recoverable, authorization loss clears the lab, cancell
   assert.ok(slow.find('Mechanic lab'));
   assert.doesNotMatch(slow.text(), /Sample output/);
   assert.equal(slow.posts.length, 0);
+});
+
+const selected = { family: 'combat', variant: 1, controls: { attack: 35, defense: 20, power: 90 } };
+const confirmed = { input: selected, preview: example(selected) };
+const sha = body => createHash('sha256').update(body).digest('hex');
+
+// Exercise the production ZIP layout, CRC checks, envelope validation and hash verification together.
+function buildReply({ genre, ...input }, patch = {}) {
+  const preview = example(input);
+  const challenge = { schema_version: 'skeleton.forge.field_challenge.v1', input, genre, preview,
+    title: 'Combat', prompt: 'How much damage?', hint: 'Compare the attack and defense.',
+    explanation: preview.summary, correct: 1, options: ['12', '24', '48'], ...patch };
+  const files = { 'project.godot': 'config_version=5', 'scripts/runtime/playable_game.gd': 'extends Node',
+    'data/field_challenge.json': JSON.stringify(challenge) };
+  const hashes = Object.fromEntries(Object.entries(files).map(([k, v]) => [k, sha(v)]));
+  const index = sha(JSON.stringify(hashes));
+  const { bytes } = archive.buildGodotSourceArchive({
+    files, succeeded: true,
+    source_manifest: { schema: 'skeleton.forge.source_manifest.v1', file_count: 3, sha256: index, files: hashes },
+    source_export: { status: 'ready', file_count: 3, manifest_sha256: index,
+      bytes: Object.values(files).reduce((size, text) => size + Buffer.byteLength(text), 0) },
+  });
+  return { schema_version: 'skeleton.jeeves.mechanic_game.v1', input, genre, preview,
+    filename: 'jeeves-' + input.family + '-' + input.variant + '-' + genre + '.zip', effect: 'Field challenge · +250',
+    bytes: bytes.length, archive_sha256: sha(bytes), archive_base64: Buffer.from(bytes).toString('base64') };
+}
+
+test('build sends only the confirmed preview settings, verifies all four styles and forbids implicit retries', async () => {
+  const calls = [];
+  const h = fixture({ post: async (url, body, opts) => {
+    calls.push({ url, body, opts });
+    return { ok: true, status: 200, data: buildReply(body) };
+  } });
+  for (const genre of ['platformer', 'puzzle', 'roguelike', 'top_down_shooter']) {
+    const game = await h.session.buildMechanic(combat, confirmed, genre);
+    const expected = buildReply({ ...selected, genre });
+    assert.equal(game.sha256, sha(game.bytes));
+    assert.equal(game.filename, expected.filename);
+    assert.equal(Buffer.from(game.bytes).toString('base64'), expected.archive_base64);
+    assert.deepEqual(calls.at(-1), { url: root + '/build', body: { ...selected, genre },
+      opts: { signal: h.signal.signal, rejectRedirects: true, maxResponseChars: 700 * 1024, timeoutMs: 30000, retries: 0 } });
+  }
+  for (const genre of ['unknown', 'constructor', ['puzzle']]) {
+    await assert.rejects(h.session.buildMechanic(combat, confirmed, genre), /select a genre/i);
+  }
+  for (const controls of [null, [], {}, { ...selected.controls, private: 0 }, { ...selected.controls, attack: 251 }]) {
+    await assert.rejects(h.session.buildMechanic(combat, { ...confirmed, input: { ...selected, controls } }, 'puzzle'));
+  }
+  assert.equal(calls.length, 4);
+});
+
+test('build rejects a foreign, damaged or oversized reply including mismatched settings inside a rehashed ZIP', async () => {
+  const input = { ...selected, genre: 'puzzle' };
+  const game = buildReply(input);
+  let data;
+  const h = fixture({ post: async () => ({ ok: true, status: 200, data }) });
+  for (const patch of [
+    { schema_version: '' }, { genre: 'platformer' }, { input: { ...selected, variant: 2 } },
+    { input: { ...selected, controls: { ...selected.controls, power: 91 } } },
+    { preview: { ...game.preview, lines: ['stale result'] } }, { filename: '../unsafe.zip' },
+    { effect: 'x'.repeat(201) }, { archive_sha256: '0'.repeat(64) }, { bytes: game.bytes - 1 },
+    { bytes: 512 * 1024 + 1 }, { archive_base64: 'bad base64' },
+    { bytes: 3, archive_base64: 'YWJj', archive_sha256: sha('abc') },
+  ]) {
+    data = { ...game, ...patch };
+    await assert.rejects(h.session.buildMechanic(combat, confirmed, 'puzzle'), /match this preview|verify the Godot ZIP/);
+  }
+  for (const patch of [
+    { schema_version: 'v2' }, { genre: 'roguelike' }, { input: { ...selected, variant: 2 } },
+    { preview: { ...game.preview, note: 'stale note' } }, { correct: 3 }, { options: ['one', 'one ', 'two'] },
+    { prompt: 'invalid\nnewline' }, { title: '' }, { hint: 'x'.repeat(151) },
+  ]) {
+    data = buildReply(input, patch);
+    await assert.rejects(h.session.buildMechanic(combat, confirmed, 'puzzle'), /verify the Godot ZIP/);
+  }
+});
+
+test('build loses authority during transport, verification or cancellation and never exposes a stale file', async () => {
+  for (const moment of ['before', 'response', 'digest', 'abort']) {
+    const h = fixture({ post: async (_, body) => {
+      if (moment === 'response') h.expire();
+      if (moment === 'abort') h.signal.abort();
+      return { ok: true, status: 200, data: buildReply(body) };
+    } }, (algorithm, bytes) => {
+      if (moment === 'digest') h.expire();
+      return digest(algorithm, bytes);
+    });
+    if (moment === 'before') h.expire();
+    await assert.rejects(h.session.buildMechanic(combat, confirmed, 'puzzle'), { status: 401 });
+  }
+});
+
+async function openLab(ui) {
+  await ui.press('Mechanic lab');
+  await ui.press('Combat damage');
+  await ui.press('Run preview');
+}
+
+test('only editors and administrators can export. Comparison B and a style change require explicit builds and saves', async () => {
+  const viewer = panel('viewer');
+  await openLab(viewer);
+  assert.equal(viewer.find('Build a game'), undefined);
+  const builds = [], saved = [];
+  const ui = panel('editor', undefined, {
+    build: body => { builds.push(body); return { ok: true, status: 200, data: buildReply(body) }; },
+    save: (name, bytes, limit, current) => {
+      assert.ok(current());
+      assert.equal(limit, 512 * 1024);
+      saved.push({ name, hash: sha(bytes) });
+      if (saved.length === 1) throw new Error('private device path');
+    },
+  });
+  await openLab(ui);
+  await ui.press('Compare changes');
+  await ui.press('Increase Attack');
+  await ui.press('Compare results');
+  await ui.press('Build a game');
+  assert.match(ui.text(), /comparison B/);
+  await ui.press('Puzzle');
+  assert.deepEqual(builds, []);
+  await ui.press('Build Godot project');
+  assert.deepEqual(builds, [{ family: 'combat', variant: 2, controls: { ...selected.controls, attack: 36 }, genre: 'puzzle' }]);
+  assert.deepEqual(saved, []);
+  assert.ok(ui.find('Save ZIP'));
+  await ui.press('Top-down shooter');
+  assert.equal(ui.find('Save ZIP'), undefined);
+  await ui.press('Build Godot project');
+  assert.equal(builds[1].genre, 'top_down_shooter');
+  await ui.press('Save ZIP');
+  assert.match(ui.text(), /Could not save/);
+  assert.doesNotMatch(ui.text(), /private device path/);
+  await ui.press('Save ZIP');
+  assert.equal(builds.length, 2);
+  const expected = buildReply(builds[1]);
+  assert.deepEqual(saved[0], { name: expected.filename, hash: expected.archive_sha256 });
+  assert.deepEqual(saved[0], saved[1]);
+  await ui.press('Back to preview');
+  assert.match(ui.text(), /Comparison ready/);
+  assert.deepEqual(ui.posts, []);
+});
+
+test('a busy or unavailable builder can be retried. Revoked editor access and cancelled builds discard the result', async () => {
+  const statuses = [429, 503, 422, 403];
+  const ui = panel('admin', undefined, { build: () => ({ ok: false, status: statuses.shift() }) });
+  await openLab(ui);
+  await ui.press('Build a game');
+  for (const message of [/busy/, /unavailable/, /fresh preview/, /permission/]) {
+    await ui.press('Build Godot project');
+    assert.match(ui.text(), message);
+  }
+  assert.equal(ui.find('Build Godot project'), undefined);
+  let finish;
+  const slow = panel('admin', undefined, { build: body => new Promise(resolve => {
+    finish = () => resolve({ ok: true, status: 200, data: buildReply(body) });
+  }) });
+  await openLab(slow);
+  await slow.press('Build a game');
+  await slow.press('Build Godot project');
+  assert.ok(slow.find('Puzzle').disabled);
+  await slow.press('Cancel build');
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(slow.find('Build a game'));
+  assert.equal(slow.find('Save ZIP'), undefined);
+  assert.deepEqual(slow.posts, []);
+});
+
+test('native ZIP sharing checks session before handoff and removes abandoned temporary files', async () => {
+  let active = true;
+  const writes = [], removed = [], shares = [];
+  const files = load('features/Jeeves/gameLearningFiles.ts', {
+    'react-native': { Platform: { OS: 'ios' } },
+    'expo-file-system/legacy': { cacheDirectory: 'file:///cache/', EncodingType: { Base64: 'base64' },
+      writeAsStringAsync: async uri => { writes.push(uri); active = false; },
+      deleteAsync: async uri => { removed.push(uri); } },
+    'expo-sharing': { isAvailableAsync: async () => true, shareAsync: async uri => shares.push(uri) },
+  });
+  const save = () => files.saveLearningBinary('test.zip', new Uint8Array([1, 2, 3]), 512 * 1024, () => active);
+  await assert.rejects(save(), /session ended/);
+  await assert.rejects(save(), /session ended/);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(removed, writes);
+  assert.deepEqual(shares, []);
 });

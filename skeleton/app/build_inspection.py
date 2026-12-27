@@ -149,7 +149,7 @@ def add_inspection_parser(sub) -> None:
     parser.add_argument("--check-layers", action="store_true",
                         help="probe the installed CS-300 validators for refusal and recovery using project size")
     parser.add_argument("--contracts", action="store_true",
-                        help="check 44 cross-file requirements for current interactive exports")
+                        help="check 44 project requirements plus a field challenge when present")
     parser.add_argument("--json", action="store_true", dest="as_json")
 
 

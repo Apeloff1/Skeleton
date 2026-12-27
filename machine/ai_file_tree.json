@@ -309,7 +309,7 @@
       "source": "skeleton/context",
       "destination": "skeleton/ai/runtime/context",
       "kind": "tree",
-      "source_git_object_sha": "1aa94bb4af8b0a052f03bf1ef688958b556d484b",
+      "source_git_object_sha": "82581aa8227861a9492e8143a9adb5e64b9668e4",
       "role": "context compilation",
       "work_package_refs": [
         "WP-W10"
@@ -1523,7 +1523,7 @@
       "source": "skeleton/forge",
       "destination": "skeleton/ai/forge",
       "kind": "tree",
-      "source_git_object_sha": "04e35239eaf3c3bf81b943b6485a6f76037b8f35",
+      "source_git_object_sha": "b6a72ea12324fbbf0b7e3c485d04636df23bcf50",
       "role": "bounded candidate generation and champion/challenger forge plane",
       "work_package_refs": [
         "WP-W27"
@@ -2306,7 +2306,7 @@
       "source": "skeleton/repo_machine",
       "destination": "skeleton/ai/build/repo_machine",
       "kind": "tree",
-      "source_git_object_sha": "555d756f57eb12d01e441b86fc0edd30091dd921",
+      "source_git_object_sha": "5b4e1201bbf593ea0dc60ad31ae00477aca579e5",
       "role": "Repository model, impact, workgraph, governance, stewardship, ownership-aware maintenance, and bounded cleanup authority for autonomous repository engineering.",
       "work_package_refs": [
         "WP-W11",

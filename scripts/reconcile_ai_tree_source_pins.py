@@ -48,9 +48,10 @@ class PinDrift:
     actual: str
 
 
-def _source_path(raw: object) -> str:
-    if not isinstance(raw, str) or not raw.startswith("skeleton/"):
-        raise SourcePinError("source pin must name a canonical Skeleton path")
+def _source_path(raw: object, *, allow_backend: bool = False) -> str:
+    roots = ("skeleton/", "backend/") if allow_backend else ("skeleton/",)
+    if not isinstance(raw, str) or not raw.startswith(roots) or raw.startswith("skeleton/ai/"):
+        raise SourcePinError("expected a canonical source outside the mirror")
     if len(raw) > 512 or ":" in raw or "\\" in raw or "\x00" in raw:
         raise SourcePinError("invalid source pin path")
     parts = raw.split("/")
@@ -86,7 +87,7 @@ def compare_pins(
     drift: list[PinDrift] = []
     for mapping_id in sorted(ids):
         item = selected[mapping_id]
-        source = _source_path(item.get("source"))
+        source = _source_path(item.get("source"), allow_backend=mapping_id not in INTEGRATED_SOURCE_PIN_IDS)
         declared = item.get("source_git_object_sha")
         if not isinstance(declared, str) or not _SHA.fullmatch(declared):
             raise SourcePinError("invalid recorded source object: " + mapping_id)
@@ -177,6 +178,8 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="read-only exact-index verification (default)")
     mode.add_argument("--write", action="store_true", help="explicitly repair only stale integrated source pins")
+    parser.add_argument("--all-mappings", action="store_true",
+                        help="include declared Skeleton and backend mappings beyond the 28 integrated pins")
     args = parser.parse_args(argv)
     try:
         path = root / MANIFEST
@@ -184,13 +187,24 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
             raise SourcePinError("AI-tree manifest may not be a symlink")
         original = path.read_text(encoding="utf-8")
         manifest = json.loads(original)
+        ids = INTEGRATED_SOURCE_PIN_IDS
+        if args.all_mappings:
+            rows = manifest.get("mappings") if isinstance(manifest, dict) else None
+            if not isinstance(rows, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]
+                for row in rows
+            ):
+                raise SourcePinError("invalid declared mapping IDs")
+            # Keep the independent baseline even if a manifest entry was removed.
+            ids = ids.union(row["id"] for row in rows)
         tree_before = _git(root, "write-tree")
         drifts = compare_pins(
             manifest,
             lambda source: _git(root, "rev-parse", "--verify", tree_before + ":" + source),
+            ids=ids,
         )
         if not drifts:
-            print("AI integration source pins: OK (28 independently resolved objects)")
+            print(f"AI integration source pins: OK ({len(ids)} independently resolved objects)")
             return 0
         for drift in drifts:
             print(

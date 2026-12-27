@@ -78,3 +78,71 @@ export function mechanicNotes(current: MechanicRun, baseline?: MechanicRun) {
     ? ['A · Baseline', baseline.preview.note, '', 'B · Comparison', current.preview.note].join('\n')
     : current.preview.note;
 }
+
+export const mechanicGenres = {
+  platformer: 'Platformer', puzzle: 'Puzzle', top_down_shooter: 'Top-down shooter', roguelike: 'Roguelike',
+} as const;
+export type MechanicGenre = keyof typeof mechanicGenres;
+export type MechanicGameReply = {
+  schema_version: 'skeleton.jeeves.mechanic_game.v1';
+  input: MechanicInput; genre: MechanicGenre; preview: MechanicPreview; effect: string;
+  archive_base64: string; archive_sha256: string; bytes: number; filename: string;
+};
+export type MechanicGame = {
+  genre: MechanicGenre; effect: string; filename: string; bytes: Uint8Array; sha256: string;
+};
+
+/** Rebuild only the displayed selection. The project, notes and comparison A stay on the device. */
+export function buildSelection(family: MechanicFamily, run: MechanicRun, genre: MechanicGenre) {
+  if (typeof genre !== 'string' || !Object.hasOwn(mechanicGenres, genre) || !validFamily(family)
+    || !family.controls.length || family.key !== run?.input?.family
+    || !validPreview(run.preview, run.input)) return null;
+  const { variant, controls } = run.input;
+  if (!within(variant, 1, family.count) || !controls || typeof controls !== 'object' || Array.isArray(controls)
+    || Object.keys(controls).length !== family.controls.length) return null;
+  const selected: Record<string, number> = {};
+  for (const item of family.controls) {
+    if (!Object.hasOwn(controls, item.key) || !within(controls[item.key], item.min, item.max)) return null;
+    selected[item.key] = controls[item.key];
+  }
+  return { family: family.key, variant, controls: selected, genre };
+}
+
+/** Check the HTTP receipt and the actual bundled challenge against the same confirmed preview. */
+function matchesRun(reply: MechanicRun & { genre: MechanicGenre }, run: MechanicRun, genre: MechanicGenre) {
+  const { family, variant, controls } = run.input;
+  const echo = reply?.input;
+  return reply?.genre === genre
+    && echo?.family === family && echo.variant === variant && !!echo.controls
+    && typeof echo.controls === 'object' && !Array.isArray(echo.controls)
+    && Object.keys(echo.controls).length === Object.keys(controls).length
+    && Object.entries(controls).every(([k, v]) => echo.controls[k] === v)
+    && validPreview(reply.preview, run.input)
+    && reply.preview.name === run.preview.name && reply.preview.summary === run.preview.summary
+    && reply.preview.note === run.preview.note && reply.preview.lines.length === run.preview.lines.length
+    && reply.preview.lines.every((value, i) => value === run.preview.lines[i]);
+}
+
+export function matchesChallenge(bytes: Uint8Array, run: MechanicRun, genre: MechanicGenre): boolean {
+  try {
+    const record = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return record?.schema_version === 'skeleton.forge.field_challenge.v1' && matchesRun(record, run, genre)
+      && line(record.title, 64) && line(record.prompt, 140) && line(record.hint, 150)
+      && line(record.explanation, 180) && within(record.correct, 0, 2)
+      && Array.isArray(record.options) && record.options.length === 3
+      && record.options.every((item: unknown) => line(item, 100))
+      && new Set(record.options.map((item: string) => item.trim())).size === 3;
+  } catch {
+    return false;
+  }
+}
+
+export function matchesMechanicGame(reply: MechanicGameReply, run: MechanicRun, genre: MechanicGenre) {
+  const { family, variant } = run.input;
+  return reply?.schema_version === 'skeleton.jeeves.mechanic_game.v1' && matchesRun(reply, run, genre)
+    && reply.filename === 'jeeves-' + family + '-' + variant + '-' + genre + '.zip'
+    && line(reply.effect, 200) && within(reply.bytes, 1, 512 * 1024)
+    && typeof reply.archive_sha256 === 'string' && /^[a-f0-9]{64}$/.test(reply.archive_sha256)
+    && typeof reply.archive_base64 === 'string' && reply.archive_base64.length === 4 * Math.ceil(reply.bytes / 3)
+    && /^[a-zA-Z0-9+/]+={0,2}$/.test(reply.archive_base64);
+}

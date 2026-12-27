@@ -37,6 +37,14 @@ def test_all_suites_use_real_installed_owners_without_external_io(capsys, monkey
     monkeypatch.setattr(diagnostics, "_model", forbidden)
     checks = _run(capsys, "--suite", "all")
     assert checks["safeguards"] == {"domains": 20, "positive_examples": 20, "rejections_checked": 160}
+    assert checks["payloads"] == {
+        "numbered_entries": 200, "receipts_checked": 200, "rejections_checked": 600,
+        "card_cases": 5, "legacy_inference_ready": False,
+    }
+    assert checks["desktop_messages"] == {
+        "maximum_commands": 1024, "maximum_prompt_bytes": 32768,
+        "rejections_checked": 5, "worker_started": False,
+    }
     assert checks["reasoning"] == {
         "families": 64, "profile_cases": 2560, "pure_checks": 2048, "absent_owner_checks": 256,
     }
@@ -58,6 +66,58 @@ def test_all_suites_use_real_installed_owners_without_external_io(capsys, monkey
     assert benchmark["critical_cases"] == 144 and benchmark["all_critical_required"] is True
     assert benchmark["cases_executed"] == 0 and benchmark["qualification_issued"] is False
     assert checks["release_requirements"]["independent_evidence_verified"] == 0
+
+
+def test_payloads_run_without_worker_or_state(capsys, monkeypatch, tmp_path):
+    from skeleton.ai.runtime.operational_ai.laptop_runtime import desktop_host
+    from skeleton.local_ai.model_loader import ModelLoader
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("payload checks cannot start a model or desktop host")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(desktop_host, "activate_checked", forbidden)
+    monkeypatch.setattr(desktop_host.DesktopHost, "__init__", forbidden)
+    monkeypatch.setattr(ModelLoader, "load", forbidden)
+    checks = _run(capsys, "--suite", "payloads")
+    assert set(checks) == {"safeguards", "payloads", "desktop_messages"}
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("defect", ["absent", "digest", "echo", "wrong_index", "unknown_card", "ready"])
+def test_payloads_hold_on_registry_or_receipt_drift(monkeypatch, capsys, defect):
+    from skeleton.local_ai import gap_filler, ops_status
+
+    original = gap_filler.GapFiller.call
+
+    def changed(self, name, data):
+        result = original(self, name, data)
+        if name == "seam_199":
+            if defect == "digest" and result["ok"]:
+                result["digest"] = "0" * 64
+            elif defect == "echo" and not result["ok"]:
+                result["data"] = "private-canary"
+            elif defect == "wrong_index":
+                result["seam"] = 198
+        if defect == "unknown_card" and name == "artifact_plane":
+            result = {"ok": False, "error": "private-canary"}
+        return result
+
+    monkeypatch.setattr(gap_filler.GapFiller, "call", changed)
+    if defect == "absent":
+        monkeypatch.delitem(gap_filler._REGISTERED_SEAM_LOADERS, "seam_123")
+    if defect == "ready":
+        monkeypatch.setattr(ops_status, "status", lambda: {"operational": True})
+    checks = _run(capsys, "--suite", "payloads", expected=3)
+    assert set(checks) == {"safeguards", "desktop_messages"}
+
+
+def test_private_desktop_limit_drift_keeps_payload_results(monkeypatch, capsys):
+    from skeleton.ai.runtime.operational_ai.laptop_runtime.desktop_host import DesktopHostLimits
+
+    monkeypatch.setattr(DesktopHostLimits, "__post_init__", lambda self: None)
+    checks = _run(capsys, "--suite", "payloads", expected=3)
+    assert set(checks) == {"safeguards", "payloads"}
 
 
 def test_partial_model_configuration_never_runs_a_model_or_shows_paths(capsys, monkeypatch):

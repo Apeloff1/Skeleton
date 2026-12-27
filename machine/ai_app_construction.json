@@ -11111,7 +11111,19 @@
       "authenticated_tools": "backend/routes/game_studio_tools.py",
       "project_controls": "frontend/src/features/Jeeves/MechanicsLab.tsx",
       "forge_policy": "skeleton/forge/game_content.py",
-      "game_runtime": "skeleton/forge/playable_runtime.py"
+      "game_runtime": "skeleton/forge/playable_runtime.py",
+      "mechanic_game": "skeleton/forge/mechanic_game.py",
+      "field_challenge": "skeleton/forge/mechanic_challenge.py",
+      "mechanic_cli": "skeleton/app/mechanic_build.py",
+      "offline_story": "skeleton/app/story_tools.py",
+      "source_and_mirror_evidence": "skeleton/repo_machine/tracked_inventory.py",
+      "workspace": "skeleton/ai/game_builder/game_workspace_cli.py",
+      "quest_director": "skeleton/ai/game_builder/quest_director_cli.py",
+      "owner_almanac": "skeleton/ai/game_builder/dragon_almanac_cli.py",
+      "local_payload_validation": "skeleton/local_ai/gap_filler.py",
+      "private_desktop": "skeleton/ai/runtime/operational_ai/laptop_runtime/desktop_app.py",
+      "native_operator": "skeleton/jeeves/agent/native_cli.py",
+      "laptop_operator": "skeleton/ai/runtime/operational_ai/laptop_runtime/cli.py"
     },
     "interfaces": [
       "python -m skeleton games",
@@ -11119,8 +11131,32 @@
       "python -m skeleton ai-diagnostics",
       "python -m skeleton app inspect-build",
       "GET /api/game-studio-tools/mechanics",
-      "POST /api/game-studio-tools/mechanics/preview"
+      "POST /api/game-studio-tools/mechanics/preview",
+      "POST /api/game-studio-tools/mechanics/build",
+      "python -m skeleton app mechanic-game",
+      "python -m skeleton app story",
+      "python -m skeleton app paths",
+      "python -m skeleton app workspace",
+      "python -m skeleton app quest-director",
+      "python -m skeleton app dragon-almanac",
+      "python -m skeleton app jeeves-desktop",
+      "python -m skeleton app jeeves-native",
+      "python -m skeleton app laptop-runtime"
     ],
+    "operator_tools": {
+      "authority": "The app delegates to the original local operators. No implicit operator acknowledgement, account, model, source review, activation or execution of project input. Static file evidence cannot establish activation or grant a mirror execution authority.",
+      "tests": ["tests/test_app_story_tools.py", "tests/test_app_mechanic_build.py", "tests/test_tracked_runtime_trace.py"]
+    },
+    "mechanic_game_export": {
+      "roles": ["editor", "admin"],
+      "limits": "Two HTTP builds per worker at once, exact preview inputs and four game genres. Generate source locally through Forge. Limit each ZIP to 512 KiB. CLI export requires an explicit new file.",
+      "authority": "The challenge and reward use the installed rule and templates only. No model, credential, project mutation, note save, code execution from an archive, or release certification.",
+      "tests": [
+        "backend/tests/test_jeeves_mechanics.py",
+        "tests/test_forge_mechanic_game.py",
+        "tests/test_forge_mechanic_challenge.py"
+      ]
+    },
     "authority": "Only fixed source packages, checked indexes, bounded integer selectors and local module contracts. Use the original audio, cue, facet, scatter and Forge owners. ERA-5120 may tune local sound. GB46 may rank already eligible handles using only tokens and pointers with no fetch or new source authority. Keep the existing project and account fences. Notes require explicit save. No user import paths, provider calls, credential access or execution of inspected project code.",
     "acceptance": "Check all registered package indexes against the shipped bytes, exercise selection and rollback and reject invalid or unavailable data. Prove playability and private owner journeys separately. Legacy confirmation calls require explicit build evidence and check individual source properties only. Missing evidence must hold. Static coverage, previews and local consistency checks confer no release approval."
   }

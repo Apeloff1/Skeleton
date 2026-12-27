@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import { getAuthEpoch } from '../../auth/gameforgeAuth';
+import { getAuthEpoch, getAuthToken } from '../../auth/gameforgeAuth';
 import {
-  mechanicInput, mechanicNotes, parseSetting, type MechanicCatalog, type MechanicFamily, type MechanicRun,
+  mechanicGenres, mechanicInput, mechanicNotes, parseSetting, type MechanicCatalog, type MechanicFamily,
+  type MechanicGame, type MechanicGenre, type MechanicRun,
 } from '../../product/mechanics';
 import { projectNoteClient, ProjectNoteError } from '../../product/projectNoteClient';
+import { saveLearningBinary } from './gameLearningFiles';
 import s, { colors as C } from './ChatWorkspace.styles';
 
 const PAGE_SIZE = 6;
@@ -55,10 +57,94 @@ function Result({ family, run, heading }: { family: MechanicFamily; run: Mechani
   </View>;
 }
 
+function MechanicBuilder({ family, run, comparison, project, epoch, back, close }: {
+  family: MechanicFamily; run: MechanicRun; comparison: boolean; project: string; epoch: number;
+  back: () => void; close: (error?: string) => void;
+}) {
+  const [genre, setGenre] = useState<MechanicGenre>('platformer');
+  const [game, setGame] = useState<MechanicGame>();
+  const [busy, setBusy] = useState<'build' | 'save'>();
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  const act = async (action: 'build' | 'save') => {
+    if (request.current || epoch !== getAuthEpoch()) return;
+    const ctl = new AbortController();
+    request.current = ctl;
+    const current = () => !ctl.signal.aborted && epoch === getAuthEpoch() && !!getAuthToken();
+    setError(''); setStatus(''); setBusy(action);
+    try {
+      if (action === 'build') {
+        const client = projectNoteClient(project, epoch, ctl.signal);
+        const built = await client.buildMechanic(family, run, genre);
+        if (current()) setGame(built);
+      } else if (game && game.genre === genre && current()) {
+        await saveLearningBinary(game.filename, game.bytes, 512 * 1024, current);
+        if (current()) setStatus('ZIP sent to your device’s download or share window.');
+      }
+    } catch (cause) {
+      if (!current()) return;
+      if (cause instanceof ProjectNoteError && [401, 403].includes(cause.status)) {
+        close(cause.message);
+        return;
+      }
+      setError(cause instanceof ProjectNoteError ? cause.message : action === 'save'
+        ? 'Could not save the ZIP. Check device storage and try saving again.'
+        : 'The game build was interrupted. Try again.');
+    } finally {
+      if (current()) { request.current = null; setBusy(undefined); }
+    }
+  };
+
+  return <ScrollView keyboardShouldPersistTaps="handled" style={s.dialogScroll} contentContainerStyle={p.content}>
+    <View style={p.row}>
+      <Text accessibilityRole="header" style={[s.suggestionTitle, p.wrap]}>Build a game</Text>
+      <Button label="Back to preview" disabled={!!busy} action={back} />
+    </View>
+    <Text style={s.muted}>Create a standalone Godot project with a field challenge based on {comparison ? 'comparison B' : 'this preview'}.
+      {' '}Earn a reward in play. Your notes and existing games stay unchanged.</Text>
+    <View style={p.card}>
+      <Text style={p.accent}>{family.title} · Variant {run.input.variant}</Text>
+      <Text style={s.muted}>{family.controls.map(c => c.label + ' ' + run.input.controls[c.key]).join(' · ')}</Text>
+      <Text style={p.summary}>{run.preview.summary}</Text>
+    </View>
+    <Text style={s.suggestionTitle}>Game style</Text>
+    <View style={p.choices} accessibilityRole="radiogroup" accessibilityLabel="Game style">
+      {(Object.keys(mechanicGenres) as MechanicGenre[]).map(key =>
+        <TouchableOpacity key={key} accessibilityRole="radio" accessibilityLabel={mechanicGenres[key]}
+          accessibilityState={{ checked: key === genre, disabled: !!busy }} disabled={!!busy}
+          onPress={() => {
+            if (request.current || key === genre) return;
+            setGame(undefined); setGenre(key); setError(''); setStatus('');
+          }} style={[p.item, p.choice, key === genre && p.chosen]}>
+          <Text style={[s.buttonText, p.wrap, key === genre && p.accent]}>{mechanicGenres[key]}</Text>
+          {key === genre && <Text style={p.accent}>✓</Text>}
+        </TouchableOpacity>)}
+    </View>
+    {game && <View style={p.card}>
+      <Text style={p.accent} accessibilityLiveRegion="polite">Source ZIP verified · {Math.ceil(game.bytes.length / 1024)} KiB</Text>
+      <Text style={p.summary} selectable>{game.effect}</Text>
+      <Text style={s.muted} selectable>{game.filename}</Text>
+      <Text style={s.muted}>Extract the ZIP, import project.godot in Godot 4.7.2 and press F5. Press H for the field guide, then J for the challenge.</Text>
+    </View>}
+    {!!error && <Text accessibilityRole="alert" style={s.errorText}>{error}</Text>}
+    {!!status && <Text accessibilityLiveRegion="polite" style={s.muted}>{status}</Text>}
+    <View style={p.row}>
+      {game
+        ? <Button primary label={busy ? 'Saving…' : 'Save ZIP'} disabled={!!busy} action={() => void act('save')} />
+        : <Button primary label={busy ? 'Building…' : 'Build Godot project'} disabled={!!busy} action={() => void act('build')} />}
+      {busy === 'build' && <Button label="Cancel build" action={() => { request.current?.abort(); back(); }} />}
+    </View>
+  </ScrollView>;
+}
+
 export default function MechanicsLab({ catalog, project, epoch, editor, close, draft }: {
   catalog: MechanicCatalog; project: string; epoch: number; editor: boolean;
   close: (error?: string) => void; draft: (note: string) => void;
 }) {
+  const [building, setBuilding] = useState(false);
   const [filter, setFilter] = useState('');
   const [page, setPage] = useState(0);
   const [family, setFamily] = useState<MechanicFamily | null>(null);
@@ -133,6 +219,9 @@ export default function MechanicsLab({ catalog, project, epoch, editor, close, d
     </ScrollView>;
   }
 
+  if (editor && building && result) return <MechanicBuilder family={family} run={result} comparison={!!baseline}
+    key={epoch + '-' + project} project={project} epoch={epoch} back={() => setBuilding(false)} close={close} />;
+
   const input = mechanicInput(family, variant, values);
   const same = !!baseline && !!input && input.variant === baseline.input.variant
     && family.controls.every(c => input.controls[c.key] === baseline.input.controls[c.key]);
@@ -157,6 +246,7 @@ export default function MechanicsLab({ catalog, project, epoch, editor, close, d
       {baseline && <Result family={family} heading="A · Baseline" run={baseline} />}
       <Result family={family} heading={baseline ? 'B · Comparison' : 'Preview'} run={result} />
       <View style={p.row}>
+        {editor && family.controls.length > 0 && <Button label="Build a game" action={() => setBuilding(true)} />}
         {(family.count > 1 || family.controls.some(c => c.max > c.min)) &&
           <Button primary label={baseline ? 'Use B as baseline' : 'Compare changes'} action={() => {
             setBaseline(result); setResult(undefined);
@@ -193,6 +283,9 @@ export default function MechanicsLab({ catalog, project, epoch, editor, close, d
 const p = StyleSheet.create({
   content: { gap: 10, paddingBottom: 10 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  choice: { flexBasis: '46%', flexGrow: 1, minWidth: 130, gap: 6 },
+  chosen: { backgroundColor: C.primarySoft, borderColor: C.primaryHover },
   caption: { flexGrow: 1, flexShrink: 1, flexBasis: 108 },
   wrap: { flexShrink: 1 },
   button: { maxWidth: '100%', minWidth: 44, paddingHorizontal: 11 },

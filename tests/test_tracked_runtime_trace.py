@@ -170,6 +170,86 @@ class TrackedRuntimeTests(unittest.TestCase):
         self.assertEqual(after["skeleton/lib/x.py"]["classification"], "missing-source-pin")
         self.assertEqual(after["skeleton/tools.py"]["classification"], "multiple-copies")
 
+    def test_implementation_keeps_direct_and_mirror_paths_separate(self):
+        src, dst = "skeleton/lib/x.py", "skeleton/ai/lib/x.py"
+        self.write(dst, self.files[src])
+        self.write("backend/third.py", self.files[src])
+        self.write("skeleton/lib/unused.py", "unused = True")
+        self.write("skeleton/ai/lib/unused.py", "unused = True")
+        self.commit()
+        pin = self.git("rev-parse", "HEAD:skeleton/lib")
+        self.write("machine/ai_file_tree.json", json.dumps({"mappings": [{
+            "id": "lib", "kind": "tree", "source": "skeleton/lib", "destination": "skeleton/ai/lib",
+            "source_git_object_sha": pin, "source_exclusions": ["exclude"],
+        }]}))
+        self.commit()
+        result = build_from_git(self.root, require_implementation=(src, dst))
+        rows = {r["path"]: r["runtime"] for r in map(json.loads, result["files.jsonl"].splitlines())}
+        self.assertEqual(rows[src]["pinned_copies"], [dst])
+        self.assertEqual(rows[dst]["state"], "untraced-mirror")
+        self.assertEqual(rows[dst]["mapping_id"], "lib")
+        self.assertEqual(rows[dst]["mirror_status"], "pinned-source-linked")
+        self.assertEqual(json.loads(result["manifest.json"])["runtime_trace"]["untraced_mirror_resolution"],
+                         {"pinned-source-linked": 1, "pinned-source-untraced": 1})
+        with self.assertRaisesRegex(TrackedAtlasError, "no static application path"):
+            build_from_git(self.root, require_trace=(dst,))
+        for path in ("backend/third.py", "skeleton/ai/lib/unused.py", "skeleton/lib/unused.py", ""):
+            with self.assertRaisesRegex(TrackedAtlasError, "unresolved implementation"):
+                build_from_git(self.root, require_implementation=(path,))
+        self.write(dst, "modified = True")
+        self.commit()
+        with self.assertRaisesRegex(TrackedAtlasError, "content-mismatch"):
+            build_from_git(self.root, require_implementation=(dst,))
+        self.write(dst, self.files[src])
+        self.write("skeleton/lib/elsewhere.py", "new = True")
+        self.commit()
+        with self.assertRaisesRegex(TrackedAtlasError, "stale-source-pin"):
+            build_from_git(self.root, require_implementation=(dst,))
+
+    def test_explain_reports_two_routes_and_strict_mirror_checks_an_imported_copy(self):
+        src, dst = "skeleton/lib/x.py", "skeleton/ai/lib/x.py"
+        self.write("skeleton/__main__.py", "import skeleton.ai.lib.x")
+        self.write(dst, self.files[src])
+        self.commit()
+        self.write("machine/ai_file_tree.json", json.dumps({"mappings": [{
+            "id": "x", "kind": "file", "source": src, "destination": dst,
+            "source_git_object_sha": self.git("rev-parse", "HEAD:" + src),
+        }]}))
+        self.commit()
+        result = build_from_git(self.root, require_mirror=(dst,), explain=(src, dst, dst))
+        plans = json.loads(result["routes.json"])
+        self.assertEqual(plans["commit"], self.git("rev-parse", "HEAD"))
+        source, copy = plans["paths"]
+        self.assertEqual(source["pinned_copies"], [dst])
+        self.assertEqual(copy["mirror"]["source_route"], source["direct_route"])
+        self.assertEqual(copy["direct_route"][0]["path"], "skeleton/__main__.py")
+        self.assertEqual(copy["direct_route"][-1]["path"], dst)
+        self.assertEqual(copy["implementation"], dst)
+        with self.assertRaisesRegex(TrackedAtlasError, "tracked repository-relative"):
+            build_from_git(self.root, explain=("../elsewhere",))
+        self.write(dst, "other = True")
+        self.commit()
+        build_from_git(self.root, require_trace=(dst,))
+        with self.assertRaisesRegex(TrackedAtlasError, "content-mismatch"):
+            build_from_git(self.root, require_mirror=(dst,))
+        (self.root / src).unlink()
+        self.commit()
+        with self.assertRaisesRegex(TrackedAtlasError, "missing-regular-source"):
+            build_from_git(self.root, require_mirror=(dst,))
+
+    def test_mirror_does_not_mask_a_broken_source_path(self):
+        source, target = "skeleton/tools.py", "skeleton/ai/tools.py"
+        self.write(source, "bad syntax!")
+        self.write(target, "bad syntax!")
+        self.commit()
+        self.write("machine/ai_file_tree.json", json.dumps({"mappings": [{
+            "id": "tools", "kind": "file", "source": source, "destination": target,
+            "source_git_object_sha": self.git("rev-parse", "HEAD:" + source),
+        }]}))
+        self.commit()
+        with self.assertRaisesRegex(TrackedAtlasError, "pinned-source-incomplete"):
+            build_from_git(self.root, require_implementation=(target,))
+
     def test_no_mirror_credit_for_facades_exclusions_overlays_or_different_modes(self):
         files = ["exclude/q.py", "child/overlay.py", "facade.py", "mode.py"]
         for name in files:

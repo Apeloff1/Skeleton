@@ -125,5 +125,10 @@ def inspect_contracts(files: dict[str, str]) -> dict:
         evidence[key] = data
     evidence["planned_offer"] = _replay_expedition(evidence["design"])
     checks = [t().confirm(evidence) for t in _CHECKS]
+    if ("data/field_challenge.json" in files or "field_challenge" in evidence["runtime"]
+            or "Field challenge SHA256 " in str(evidence["design"].get("brief", ""))
+            or "res://data/field_challenge.json" in files.get("scripts/runtime/playable_game.gd", "")):
+        from skeleton.forge.mechanic_game import verify_mechanic_game
+        checks.append({"check": "field_challenge", "passed": verify_mechanic_game(files)})
     failed = [item["check"] for item in checks if item["passed"] is not True]
     return {"checked": len(checks), "failed": failed, "passed": not failed}

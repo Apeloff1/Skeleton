@@ -20,8 +20,11 @@ def add_diagnostics_parser(sub) -> None:
         epilog=('For context.available_token_margin, supply a JSON object on stdin with numeric '
                 'context_ceiling, prompt_tokens and output_tokens. A successful check never enables generation.'),
     )
-    parser.add_argument("--suite", choices=("safeguards", "reasoning", "worlds", "preflight", "all"),
-                        default="safeguards", help="preflight checks laptop controls, trust rules and benchmark files")
+    parser.add_argument(
+        "--suite", choices=("safeguards", "payloads", "reasoning", "worlds", "preflight", "all"),
+        default="safeguards", help="Use payloads for local validation and desktop message limits. "
+                                   "Use preflight for laptop controls, trust rules and benchmark files.",
+    )
     parser.add_argument("--require-qualified", action="store_true",
                         help="list independent release requirements and exit 3 when qualification is unproven. "
                              "These local checks alone cannot qualify a release.")
@@ -63,6 +66,89 @@ def _safeguards() -> dict:
                 raise ValueError("incorrect failed stage")
             checked += 1
     return {"domains": len(domains), "positive_examples": len(domains), "rejections_checked": checked}
+
+
+def _payloads() -> dict:
+    """Check every numbered entry to the shared gate, including non-echoing refusals."""
+    from hashlib import sha256
+
+    from skeleton.local_ai.gap_filler import GapFiller
+    from skeleton.local_ai.ops_status import status
+    from skeleton.local_ai.seam_runtime import MAX_SEAM
+
+    def canonical(value: dict) -> bytes:
+        return json.dumps(
+            value, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":"),
+        ).encode("ascii")
+
+    registry = GapFiller()
+    routes = [f"seam_{index:03d}" for index in range(200)]
+    if MAX_SEAM != 199 or sorted(name for name in registry.list() if name.startswith("seam_")) != routes:
+        raise ValueError("payload entry mismatch")
+    refusals = ({"notes": ["token=example"]}, {"label": "x" * 2001}, {"count": 10**12 + 1})
+    for index, name in enumerate(routes):
+        payload = {"scene": "Fjelløy", "flags": [index, False, None]}
+        digest = sha256(canonical(payload)).hexdigest()
+        expected = canonical({"seam": index, "ok": True, "keys": 2, "data": payload, "digest": digest})
+        if canonical(registry.call(name, payload)) != expected:
+            raise ValueError("payload receipt mismatch")
+        denied = canonical({"seam": index, "ok": False, "error": "payload refused"})
+        for invalid in refusals:
+            if canonical(registry.call(name, invalid.copy())) != denied:
+                raise ValueError("unsafe payload refusal")
+
+    cases = (
+        ("gameforge_workflow", {"step": "export"}, {"index": 6, "next": "vision"}),
+        ("artifact_plane", {"path": "notes/readme.md"}, {"path": "notes/readme.md"}),
+        ("artifact_plane", {"path": "../engine.dll"}, {"error": "binary stays off the plane"}),
+        ("security_ace", {"path": "secrets.env"}, {"error": "path is forbidden"}),
+        ("mobile_bank_card", {"sse": True}, {"error": "mobile flag stays dark"}),
+    )
+    for card, data, fields in cases:
+        accepted = "error" not in fields
+        receipt = registry.call(card, data)
+        if (receipt.get("card") != card or receipt.get("ok") is not accepted
+                or any(receipt.get(key) != value for key, value in fields.items())):
+            raise ValueError("local card mismatch")
+    legacy = status()
+    if (legacy["operational"] is not False or legacy["health"]["inference_ready"] is not False
+            or legacy["seams"] != len(registry.list())):
+        raise ValueError("unexpected legacy readiness or registry drift")
+    return {"numbered_entries": len(routes), "receipts_checked": len(routes),
+            "rejections_checked": len(routes) * len(refusals), "card_cases": len(cases),
+            "legacy_inference_ready": False}
+
+
+def _desktop_messages() -> dict:
+    """Exercise private command framing entirely in memory, without a host or worker."""
+    from io import BytesIO
+
+    from skeleton.ai.runtime.operational_ai.laptop_runtime.contracts import ContractViolation
+    from skeleton.ai.runtime.operational_ai.laptop_runtime.desktop_host import DesktopHostHold, DesktopHostLimits
+    from skeleton.ai.runtime.operational_ai.laptop_runtime import desktop_protocol as protocol
+
+    limits = DesktopHostLimits()
+    # Test the UTF-8 byte limit with two-byte characters at and over the ceiling.
+    prompt = "ø" * (32768 // 2)
+    request = protocol.command("turn", request_id="check", prompt=prompt, context=False)
+    frame = protocol.encoded(request, limit=protocol.MAX_INBOUND)
+    if protocol.require_command(protocol.read_frame(BytesIO(frame))) != request:
+        raise ValueError("desktop command changed")
+    invalid = (
+        (DesktopHostHold, lambda: DesktopHostLimits(maximum_commands=0)),
+        (DesktopHostHold, lambda: DesktopHostLimits(maximum_history_messages=True)),
+        (protocol.DesktopProtocolHold, lambda: protocol.read_frame(BytesIO(frame[:-1]))),
+        (protocol.DesktopProtocolHold, lambda: protocol.command("status", prompt="unexpected")),
+        (ContractViolation, lambda: protocol.command("turn", request_id="check", prompt=prompt + "x")),
+    )
+    for refusal, check in invalid:
+        try:
+            check()
+        except refusal:
+            continue
+        raise ValueError("invalid desktop input admitted")
+    return {"maximum_commands": limits.maximum_commands, "maximum_prompt_bytes": protocol.MAX_PROMPT,
+            "rejections_checked": len(invalid), "worker_started": False}
 
 
 def _check_refusal(operation, module, scope) -> None:
@@ -408,6 +494,11 @@ def run_diagnostics(args) -> int:
     report = {"schema": "skeleton.app.ai_diagnostics.v1", "checks": {}, "holds": [],
               "model_activated": False, "release_certified": False}
     checks = [("safeguards", _safeguards, "Check the bundled laptop safeguards.")]
+    if args.suite in ("payloads", "all"):
+        checks.extend([
+            ("payloads", _payloads, "Check the installed local payload validators and legacy readiness checks."),
+            ("desktop_messages", _desktop_messages, "Check private desktop command framing and limits."),
+        ])
     if args.suite in ("reasoning", "all"):
         checks.extend([
             ("reasoning", _reasoning, "Check the installed reasoning profiles and cases."),

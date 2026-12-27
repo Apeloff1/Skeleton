@@ -10,6 +10,7 @@ run and are already on the chain.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 from skeleton.context.cockpit import Cockpit
@@ -58,11 +59,18 @@ def apply_operator_axes(tensor: ContextTensor, raw: Optional[Mapping[str, float]
 
 class GameForgeRun:
     def __init__(self, *, bus: Optional[EventBus] = None, cockpit: Optional[Cockpit] = None,
-                 jeeves: Optional[Jeeves] = None, live: bool = False) -> None:
+                 jeeves: Optional[Jeeves] = None, live: bool = False,
+                 ephemeral_root: Optional[Path] = None) -> None:
+        # Isolate preview-build quality logs without changing a worker's CWD
+        # or process environment. The caller owns this temporary directory.
+        if ephemeral_root is not None:
+            if live or not ephemeral_root.is_absolute() or not ephemeral_root.is_dir():
+                raise ValueError("An isolated Forge run needs a local temporary directory and non-live mode")
+        self._ephemeral = ephemeral_root is not None
         self.bus = bus or EventBus()
         self.cockpit = cockpit or Cockpit()
         self.composer = PipelineComposer(bus=self.bus)
-        self.forge = Forge(bus=self.bus)
+        self.forge = Forge(bus=self.bus, root=ephemeral_root)
         if live:
             from skeleton.cortex.live import live_jeeves
             self.jeeves = live_jeeves()
@@ -108,6 +116,8 @@ class GameForgeRun:
         """
         from skeleton.forge.playtest import normalise_mode
         from skeleton.forge.repair import REPAIR_MODES
+        if self._ephemeral and project_root is not None:
+            raise ValueError("An isolated Forge run cannot publish to a project")
         playtest_mode = normalise_mode(playtest)
         if target in {"json", "yaml"} and (project_root is not None or galaxy_profile is not None):
             raise ValueError("Godot project publication and galaxy files require the Godot target")
@@ -344,6 +354,11 @@ class GameForgeRun:
             "era": payload["era"],
             "mass": payload["mass"],
         })
+        # The ten build stages and their ordinary verification have finished.
+        # Optional postprocessing writes Galaxy memory even for non-live runs.
+        if self._ephemeral:
+            payload["postprocessed"] = False
+            return payload
         if self._persist:
             from skeleton.cortex.live import persist
             saved = persist()

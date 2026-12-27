@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -28,10 +29,25 @@ def _parser() -> argparse.ArgumentParser:
     )
     from skeleton.app.ai_diagnostics import add_diagnostics_parser
     from skeleton.app.build_inspection import add_inspection_parser
+    from skeleton.app.mechanic_build import add_mechanic_parser
+    from skeleton.app.story_tools import add_story_parser
 
     sub = parser.add_subparsers(dest="command")
     add_inspection_parser(sub)
     add_diagnostics_parser(sub)
+    add_mechanic_parser(sub)
+    add_story_parser(sub)
+    # These installed tools parse their own arguments before the assembly parser.
+    for name, help_text in (
+        ("paths", "trace pinned source files and verify their declared mirrors"),
+        ("workspace", "manage original projects, review edits and archive demos"),
+        ("quest-director", "author scenes and test alternative quest routes"),
+        ("dragon-almanac", "work with owner-scoped local research and reviewed evidence"),
+        ("jeeves-desktop", "open the private Jeeves desktop UI without starting a model"),
+        ("jeeves-native", "use the existing guarded GGUF chat or agent operator"),
+        ("laptop-runtime", "run the installed native model or test cold reopen"),
+    ):
+        sub.add_parser(name, help=help_text)
 
     status = sub.add_parser("status", help="show the canonical application topology")
     status.add_argument("--json", action="store_true", dest="as_json")
@@ -434,6 +450,32 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
     """Run the application assembly CLI and return a process-style exit code."""
 
     arguments = list(argv or ())
+    if arguments:
+        name, rest = arguments[0], arguments[1:]
+        if name == "paths":
+            from skeleton.repo_machine.tracked_inventory import main as paths
+            return paths(["--trace-runtime", *rest])
+        if name == "workspace":
+            from skeleton.ai.game_builder.game_workspace_cli import main as workspace
+            return workspace(rest)
+        if name == "quest-director":
+            from skeleton.ai.game_builder.quest_director_cli import main as director
+            return director(rest)
+        if name == "dragon-almanac":
+            from skeleton.ai.game_builder.dragon_almanac_cli import main as almanac
+            return almanac(rest) or 0
+        if name == "jeeves-desktop" and rest not in (["--help"], ["-h"]):
+            if rest:
+                print("Jeeves desktop accepts no arguments.", file=sys.stderr)
+                return 2
+            from skeleton.ai.runtime.operational_ai.laptop_runtime.desktop_app import main as desktop
+            return desktop([])
+        if name == "jeeves-native":
+            from skeleton.jeeves.agent.native_cli import main as jeeves
+            return jeeves(rest)
+        if name == "laptop-runtime":
+            from skeleton.ai.runtime.operational_ai.laptop_runtime.cli import main as laptop
+            return laptop(rest)
     # The original-game authoring CLI owns its own strict argument validation,
     # source-bound replay and exclusive save-custody rules. Do not duplicate
     # those operations in the assembly shell's argument parser.
@@ -617,6 +659,12 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
     if command == "ai-diagnostics":
         from skeleton.app.ai_diagnostics import run_diagnostics
         return run_diagnostics(args)
+    if command == "story":
+        from skeleton.app.story_tools import run_story
+        return run_story(args)
+    if command == "mechanic-game":
+        from skeleton.app.mechanic_build import run_mechanic
+        return run_mechanic(args)
     if command == "inspect-build":
         from skeleton.app.build_inspection import run_inspection
         return run_inspection(args)

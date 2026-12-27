@@ -2,18 +2,23 @@
 
 import hashlib
 import json
-from typing import Any
+import logging
+from threading import BoundedSemaphore
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import Field, StrictInt, model_validator
 
 from core.game_studio_tools import execute_studio_command
-from routes.game_learning import Request, _call, _scope
+from routes.game_learning import Request, _call, _scope, _write_scope
 from routes.gameforge_auth import get_current_user
 from skeleton.jeeves.game_studio_tools import MAX_RESULT, StudioCommand, studio_command_catalog
 
 router = APIRouter(prefix="/game-studio-tools", tags=["Jeeves studio commands"])
+log = logging.getLogger(__name__)
+_build_slots = BoundedSemaphore(2)
 
 
 class StudioToolRequest(Request):
@@ -48,6 +53,16 @@ class MechanicPreviewRequest(Request):
     controls: dict[str, StrictInt] = Field(max_length=3)
 
 
+class MechanicBuildRequest(MechanicPreviewRequest):
+    genre: Literal["platformer", "puzzle", "top_down_shooter", "roguelike"]
+    # Building requires explicit settings, including families that still accept
+    # an empty preset for legacy previews. Jeeves checks each family's ranges.
+    controls: dict[
+        Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,29}$")],
+        Annotated[StrictInt, Field(ge=-100, le=10000)],
+    ] = Field(min_length=1, max_length=3)
+
+
 @router.get("/mechanics")
 def mechanics(user=Depends(get_current_user)):
     """Read-only design options. Import the registry on demand on a worker."""
@@ -69,6 +84,36 @@ def preview_mechanic(body: MechanicPreviewRequest, user=Depends(get_current_user
         raise HTTPException(422, detail=str(exc)) from None
     except (ImportError, AttributeError, RuntimeError) as exc:
         raise HTTPException(503, detail="This mechanic is unavailable in this installation.") from exc
+
+
+@router.post("/mechanics/build")
+def build_mechanic(body: MechanicBuildRequest, user=Depends(get_current_user)):
+    """Generate a new, unsaved Godot ZIP from one explicit mechanic selection."""
+    _write_scope(user)
+    # FastAPI runs this synchronous endpoint on a worker. Hold its permit until
+    # the actual build finishes, even if the client disconnects.
+    if not _build_slots.acquire(blocking=False):
+        raise HTTPException(429, "All game builders are busy. Try again shortly.", headers={"Retry-After": "3"})
+    try:
+        from skeleton.forge.mechanic_game import build_mechanic_game
+        from skeleton.jeeves.ecosystem.mechanics import InvalidMechanic
+
+        try:
+            game = build_mechanic_game(body.family, body.variant, body.controls, body.genre)
+        except InvalidMechanic:
+            return JSONResponse({"detail": "Check the mechanic, variant and settings."}, status_code=422)
+        if not 0 < game["bytes"] <= 512 * 1024:
+            raise ValueError("Mechanic archive exceeds the transfer limit")
+        response = JSONResponse(game, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        # The envelope includes base64-encoded bytes and a bounded preview.
+        if len(response.body) > 700 * 1024:
+            raise ValueError("Mechanic response exceeds the transfer limit")
+        return response
+    except Exception as exc:
+        log.warning("Mechanic game export failed (%s)", type(exc).__name__)
+        raise HTTPException(503, "Could not build this game. Check the Forge installation and retry.") from None
+    finally:
+        _build_slots.release()
 
 
 @router.post("/execute")

@@ -66,7 +66,14 @@ verified until the relevant tests and Godot smoke pass.
 In Studio, sign in, open the project notes and select **Mechanic lab**. Pick a
 rule, run a preview and use **Compare changes** to test another input. **Draft
 note** copies both results into an editable note. Save it to keep the comparison.
-The calculation previews the selected rule. The game still needs its own playtest.
+Editors and admins can select **Build a game**, choose a game style and press
+**Build Godot project**. Use **Save ZIP** to download the project. When two
+previews are visible the build uses comparison B. Your notes stay unchanged.
+
+The game includes a field challenge based on the selected calculation. Press
+H, then J, read the clue and press 1, 2 or 3. A correct answer awards 250
+points once per run. The underlying combat, movement and level rules belong
+to the chosen game style. Playtest the exported project before sharing it.
 
 In Dragon, reviewed references can flag shared documents, repeated quotations
 and years mentioned only in a note. Check the cited passage before reusing a
@@ -104,7 +111,63 @@ behavior under invalid inputs and recovery. They do not run the game or
 approve a release. The diagnostics use bounded local examples and never
 activate inference or approve a reviewer.
 
+### Build locally without a server
+
+Use a new output filename in an existing writable folder. The exporter uses
+a hard link to publish a fully written ZIP and refuses to replace a file.
+
+```sh
+python -m skeleton app mechanic-game combat --list
+python -m skeleton app mechanic-game combat --variant 2 --set attack=40 --genre puzzle --out tides.zip
+python -m skeleton app inspect-build tides.zip --contracts --json
+python -m skeleton app story --list
+python -m skeleton app story studio_investigative_journalism_copper_mesa --campaign --maze --trusted-local-operator --out ledger.zip
+```
+
+Omit `--out` on a mechanic to preview it. Save that preview with `--json`
+and pass it on stdin to `mechanic-game --sample --out second.zip` to rebuild
+from its inputs. Jeeves recalculates the answer from installed rules.
+The inspector checks the challenge, answer, reward, runtime and design identity.
+
+For an offline story, extract the ZIP and open `index.html` in your browser.
+The campaign option creates a separate version with eight choice routes and
+a route guide. The original story remains available. The maze is optional.
+Use `--trusted-local-operator` only for local actions you intend to authorize.
+
+Run `python -m skeleton app workspace --help` to manage projects and reviewed
+edits, `quest-director --help` to author quests, or `dragon-almanac --help`
+to work with owner-scoped evidence. The existing model operators are available
+under `jeeves-desktop`, `jeeves-native` and `laptop-runtime`. Their regular
+model and state requirements still apply.
+
+### Trace source files and mirrors
+
+From a Git checkout, run the following command after committing your changes.
+The trace reads the committed tree and writes to `.machine/tracked-inventory`.
+Use `--output` to choose another folder.
+
+```sh
+python -m skeleton app paths --require-trace skeleton/forge/mechanic_game.py --require-mirror skeleton/ai/forge/mechanic_game.py --explain skeleton/ai/forge/mechanic_game.py
+```
+
+`routes.json` shows the direct caller chain separately from the mapped source
+chain. The mirror check requires a current Git file or tree pin, matching
+content and mode, and a complete static route to the original. Use
+`--require-implementation PATH` when either a direct route or this mirror
+check is sufficient. Facades and overlays need separate review. The trace
+records declarations and imports. Confirm execution with a real workflow.
+
+When maintaining a declared mirror, stage the reviewed source and copy first.
+Run `python scripts/reconcile_ai_tree_source_pins.py --check --all-mappings`
+to compare the index against all declared Git objects. After reviewing any
+drift, use `--write --all-mappings` to refresh pins and review the manifest
+diff before staging it. Refreshing a pin cannot fix a divergent copy.
+
 ### Check Jeeves before starting a model
+
+Use `python -m skeleton app ai-diagnostics --suite payloads` to check the
+200 numbered handlers for the shared input validator, local tool responses
+and desktop message limits without starting a worker.
 
 Run `python -m skeleton app ai-diagnostics --suite preflight` to check 364
 laptop scenarios and 240 trust rules and examples. It also verifies the
