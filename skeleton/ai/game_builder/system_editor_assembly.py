@@ -15,7 +15,9 @@ from .system_editors import (
     CATALOG, PREVIEW_ACTIONS, ADVANCED_ENGINE_IDS, MINIMUM_PROGRESSION,
     SystemEditorError, validate_editor_document, preview_editor,
 )
-from .advanced_gameplay_runtime import run_advanced_session
+from .advanced_gameplay_runtime import (
+    ACTION_HELP, ENGINES, run_advanced_session, verify_advanced_session,
+)
 from .advanced_level_scenes import validate_advanced_scene, scene_path
 
 GROUP_ORDER = ("Product", "World", "Simulation", "Strategy", "Action", "Vehicle", "Creative")
@@ -68,7 +70,7 @@ def compile_system_assembly(project_id: str,
                             documents: Sequence[object], *,
                             authorized: bool,
                             scenes: Sequence[object] = ()) -> dict:
-    if not authorized:
+    if authorized is not True:
         raise PermissionError("system-assembly review requires explicit local authority")
     if type(project_id) is not str or not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", project_id):
         raise AssemblyError("invalid bounded original project identity")
@@ -136,7 +138,30 @@ def compile_system_assembly(project_id: str,
             name, configs[name]["settings"])["digest"]}
         for name in ordered if name in PREVIEW_ACTIONS
     ]
+    # Device, presentation and world controls use their respective local
+    # simulations. These inputs are also legal on authored starting layouts.
+    bound_steps = {
+        "procedural_world": ("inspect",),
+        "voxel": ("wait",),
+        "parkour": ("run",),
+        "ecosystem": ("inspect",),
+        "sports": ("rest",),
+        "npc_society": ("wait",),
+        "dialogue": ("wait",),
+        "economy": ("survey",),
+        "narrative": ("wait",),
+        "cinematics": ("tick",),
+        "networking": ("tick",),
+        "save_system": ("advance", "save:0", "load:0"),
+        "animation": ("tick",),
+        "audio": ("tick",),
+        "ui_hud": ("right",),
+        "accessibility": ("trigger:jump",),
+        "localization": ("show:welcome",),
+        "platform_profile": ("frame",),
+    }
     advanced_smoke = {
+        **bound_steps,
         # Maze/RPG are playable bounded references now; require the same
         # independent source-bound assembly proof as every other engine.
         "maze": ("survey",),
@@ -165,12 +190,25 @@ def compile_system_assembly(project_id: str,
         "sailing": ("coast",),
         "physics": ("inspect",),
     }
-    if set(advanced_smoke) != set(ADVANCED_ENGINE_IDS):
+    if (set(advanced_smoke) != ADVANCED_ENGINE_IDS or set(ENGINES) != ADVANCED_ENGINE_IDS
+            or any(not steps or not set(steps).issubset(ACTION_HELP.get(name, ()))
+                   for name, steps in advanced_smoke.items())):
         raise AssemblyError("every playable editor needs an explicit assembly gameplay proof")
+    def checked_session(name, steps, scene=None):
+        rules = configs[name]["settings"]
+        report = run_advanced_session(name, rules, steps, seed=scene["seed"] if scene else 0, scene=scene)
+        if (report["configuration_digest"] != configs[name]["digest"]
+                or report["scene_digest"] != (scene["digest"] if scene else None)
+                or report["actions"] != list(steps)
+                or report["validated_turn_count"] != len(steps)
+                or not verify_advanced_session(report, rules)):
+            raise AssemblyError("gameplay evidence does not replay against the reviewed input")
+        return report["digest"]
+
     advanced_evidence = [
         {"editor": name,
-         "gameplay_session_digest": run_advanced_session(
-             name, configs[name]["settings"], advanced_smoke[name])["digest"],
+         "gameplay_session_digest": checked_session(name, advanced_smoke[name]),
+         "actions": list(advanced_smoke[name]),
          "advanced_floor_met_in_reference_runtime": True,
          "native_game_engine_certified": False}
         for name in ordered if name in ADVANCED_ENGINE_IDS
@@ -196,6 +234,7 @@ def compile_system_assembly(project_id: str,
         # tactical placement and resource availability; gameplay quality
         # still requires separate player/mirror review.
         scene_smoke={
+            **bound_steps,
             "platformer":("wait",),"tactics":("end_turn",),
             "tower_defense":("tick",),"racing":("coast",),
             "survival":("rest",),
@@ -223,13 +262,11 @@ def compile_system_assembly(project_id: str,
         # every independently supported authored-scene reference engine.
         if set(scene_smoke) != set(ADVANCED_ENGINE_IDS) - {"maze", "rpg"}:
             raise AssemblyError("every authored-scene engine needs a source-bound scene proof")
-        proof=run_advanced_session(editor,configs[editor]["settings"],
-                                   scene_smoke[editor],
-                                   seed=source["seed"],scene=source)
+        proof = checked_session(editor, scene_smoke[editor], source)
         scene_evidence.append({
             "path":path,"editor":editor,"scene_digest":source["digest"],
             "settings_digest":source["settings_digest"],
-            "gameplay_session_digest":proof["digest"],
+            "gameplay_session_digest": proof, "actions": list(scene_smoke[editor]),
             "release_certified":False,
         })
     scene_evidence.sort(key=lambda row:row["path"])
@@ -254,7 +291,7 @@ def assemble_workspace_systems(workspace: object, project: str, *,
                                authorized: bool) -> dict:
     """Compile ONLY the active, human-reviewed current workbench sources."""
     from .game_project_workspace import GameWorkspace
-    if not authorized:
+    if authorized is not True:
         raise PermissionError("assembly requires local designer authorization")
     if not isinstance(workspace, GameWorkspace) or workspace.active() != project:
         raise AssemblyError("system assembly must target the active reviewed current project")

@@ -4366,6 +4366,8 @@
       "offline_story": "skeleton/app/story_tools.py",
       "source_and_mirror_evidence": "skeleton/repo_machine/tracked_inventory.py",
       "workspace": "skeleton/ai/game_builder/game_workspace_cli.py",
+      "editor": "skeleton/ai/game_builder/system_editor_cli.py",
+      "editor_assembly": "skeleton/ai/game_builder/system_editor_assembly.py",
       "quest_director": "skeleton/ai/game_builder/quest_director_cli.py",
       "owner_almanac": "skeleton/ai/game_builder/dragon_almanac_cli.py",
       "local_payload_validation": "skeleton/local_ai/gap_filler.py",
@@ -4385,6 +4387,7 @@
       "python -m skeleton app story",
       "python -m skeleton app paths",
       "python -m skeleton app workspace",
+      "python -m skeleton app editor",
       "python -m skeleton app quest-director",
       "python -m skeleton app dragon-almanac",
       "python -m skeleton app jeeves-desktop",
@@ -4393,7 +4396,7 @@
     ],
     "operator_tools": {
       "authority": "The app delegates to the original local operators. No implicit operator acknowledgement, account, model, source review, activation or execution of project input. Static file evidence cannot establish activation or grant a mirror execution authority.",
-      "tests": ["tests/test_app_story_tools.py", "tests/test_app_mechanic_build.py", "tests/test_tracked_runtime_trace.py"]
+      "tests": ["tests/test_app_story_tools.py", "tests/test_app_mechanic_build.py", "tests/test_game_builder_system_editor_assembly.py", "tests/test_tracked_runtime_trace.py"]
     },
     "mechanic_game_export": {
       "roles": ["editor", "admin"],

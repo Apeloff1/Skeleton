@@ -6365,6 +6365,11 @@
     "policy": "Every concrete masterplan skeleton/* implementation root must be migrated, intentionally external with an architecture owner, covered by a migrated alias, or absent. A planned-but-absent engine root appearing later fails validation until classified.",
     "intentionally_external": [
       {
+        "path": "skeleton/local_ai",
+        "owner": "Standalone local AI package",
+        "reason": "The app checks the existing payload validators and compatibility health here. The package retains its separate ownership and its inference gate remains closed pending independent qualification."
+      },
+      {
         "path": "backend/core",
         "owner": "product/backend core namespace",
         "reason": "backend core remains product integration authority; only explicitly named legacy AI recovery files are governed by AIFT-V2 compatibility mappings"

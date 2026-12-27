@@ -18,6 +18,13 @@ from skeleton.ai.game_builder.reviewed_knowledge import ReviewedKnowledgeStore, 
 
 NOW = 1791647564
 TEXT = "Jump buffering can improve control responsiveness in the tested platform game."
+CATALOG = (
+    "# Games\n"
+    "## Controls\n[One](https://example.com/one)\n"
+    "## Audio\n[Two](https://example.com/two)\n"
+)
+# git hash-object --stdin over the exact UTF-8 fixture, including the final LF.
+CATALOG_BLOB = "6cee6751fccda997cc3c57384095f4eac1eedc69"
 
 
 @pytest.fixture
@@ -26,9 +33,9 @@ def library(tmp_path):
         yield store
 
 
-def registry():
-    return merge_catalogs([extract_catalog("# Games\n## Controls\n[One](https://example.com/one)\n## Audio\n[Two](https://example.com/two)\n",
-        catalog_url="https://github.com/example/catalog/blob/main/README.md", blob_sha="a"*40,
+def registry(content=CATALOG):
+    return merge_catalogs([extract_catalog(content,
+        catalog_url="https://github.com/example/catalog/blob/main/README.md", blob_sha=CATALOG_BLOB,
         observed_at="2026-10-10T15:52:44Z")])
 
 
@@ -68,6 +75,12 @@ def test_source_import_idempotent_and_every_heading_is_an_almanac(library):
     assert any(r["headers"][-1] == "Controls" and r["discovered_sources"] == 1 for r in report["almanacs"])
     assert a.report("other", authorized=True)["total_almanacs"] == 0
     assert library._rows("owner") == []
+
+
+def test_catalog_blob_must_match_exact_fixture_bytes():
+    assert registry()["catalogs"][0]["git_blob_sha"] == CATALOG_BLOB
+    with pytest.raises(ValueError, match="Git blob identity"):
+        registry(CATALOG.rstrip("\n"))
 
 
 def test_source_import_rolls_back_on_bad_late_row(library):

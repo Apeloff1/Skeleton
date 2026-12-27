@@ -140,6 +140,23 @@ to work with owner-scoped evidence. The existing model operators are available
 under `jeeves-desktop`, `jeeves-native` and `laptop-runtime`. Their regular
 model and state requirements still apply.
 
+### Edit and replay game systems
+
+```sh
+python -m skeleton app editor list
+python -m skeleton app editor template --editor sports
+python -m skeleton app editor play --editor parkour --actions moves.json
+python -m skeleton app editor upgrade --document previous.json
+```
+
+For the parkour example, put `["run"]` in `moves.json`. All 43 editors
+support bounded local simulations. Maze and RPG use their reference layouts.
+For a previous five-setting document from sports, parkour, procedural world,
+voxel, ecosystem, NPC society or dialogue, review the proposed defaults.
+Repeat with `--accept-defaults` to print the replacement document. Save it
+under a new name and review dependent scenes and saves against its new checksum.
+The command leaves your original project untouched.
+
 ### Trace source files and mirrors
 
 From a Git checkout, run the following command after committing your changes.

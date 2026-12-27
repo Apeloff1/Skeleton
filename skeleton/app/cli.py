@@ -41,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("paths", "trace pinned source files and verify their declared mirrors"),
         ("workspace", "manage original projects, review edits and archive demos"),
+        ("editor", "configure game systems, rehearse actions and replay reviewed scenes"),
         ("quest-director", "author scenes and test alternative quest routes"),
         ("dragon-almanac", "work with owner-scoped local research and reviewed evidence"),
         ("jeeves-desktop", "open the private Jeeves desktop UI without starting a model"),
@@ -458,6 +459,9 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
         if name == "workspace":
             from skeleton.ai.game_builder.game_workspace_cli import main as workspace
             return workspace(rest)
+        if name == "editor":
+            from skeleton.ai.game_builder.system_editor_cli import main as editor
+            return editor(rest)
         if name == "quest-director":
             from skeleton.ai.game_builder.quest_director_cli import main as director
             return director(rest)
