@@ -116,8 +116,6 @@ class GameForgeRun:
         """
         from skeleton.forge.playtest import normalise_mode
         from skeleton.forge.repair import REPAIR_MODES
-        if self._ephemeral and project_root is not None:
-            raise ValueError("An isolated Forge run cannot publish to a project")
         playtest_mode = normalise_mode(playtest)
         if target in {"json", "yaml"} and (project_root is not None or galaxy_profile is not None):
             raise ValueError("Godot project publication and galaxy files require the Godot target")
@@ -154,6 +152,9 @@ class GameForgeRun:
         axis_overrides = normalise_operator_axes(operator_axes)
         full_profile = normalise_galaxy_profile(galaxy_profile)
         profile_receipt = galaxy_profile_receipt(full_profile) if full_profile is not None else None
+        # Invalid requests must be rejected before consulting any run state.
+        if self._ephemeral and project_root is not None:
+            raise ValueError("An isolated Forge run cannot publish to a project")
         cockpit = self.cockpit
         # Freeze operator intent before stage execution. Implicit cockpit
         # blending applies only when neither an explicit era nor questionnaire
