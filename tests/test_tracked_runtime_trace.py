@@ -131,6 +131,91 @@ class TrackedRuntimeTests(unittest.TestCase):
             "frontend/app/(account)/forge/index.tsx", "frontend/src/product/surfaceAtlas.ts", "frontend/app/product.tsx",
         ])
 
+    def test_facade_is_a_pinned_import_relationship_never_a_byte_copy(self):
+        dest = "skeleton/ai/lib/x.py"
+        source = "skeleton/lib/x.py"
+        self.write(dest, "from skeleton.lib import x as _canonical\n")
+        self.write("machine/ai_file_tree.json", json.dumps({"mappings": [{
+            "id": "owner", "source": "skeleton/lib", "destination": "skeleton/ai/lib", "kind": "tree",
+            "source_git_object_sha": self.git("rev-parse", "HEAD:skeleton/lib"),
+            "parity_exceptions": [{"path": "x.py", "mode": "compatibility_facade",
+                                   "facade_required_import": "from skeleton.lib import x as _canonical"}],
+        }]}))
+        self.commit()
+        self.write(dest, "# Local edits cannot substitute for HEAD\n")
+        result = build_from_git(self.root, require_facade=(dest,), explain=(source, dest))
+        original, wrapper = json.loads(result["routes.json"])["paths"]
+        self.assertEqual(original["compatibility_paths"], [dest])
+        self.assertEqual(wrapper["facade"]["status"], "owner-linked")
+        self.assertEqual(wrapper["mirror"]["status"], "separate-review")
+        self.assertEqual(wrapper["direct_route"], [])
+        self.assertIsNone(wrapper["implementation"])
+        self.assertTrue(wrapper["mirror"]["source_route"])
+        for option in ("require_implementation", "require_trace", "require_mirror"):
+            with self.assertRaises(TrackedAtlasError):
+                build_from_git(self.root, **{option: (dest,)})
+        self.write(source, "# Source pin no longer matches\n")
+        self.commit()
+        with self.assertRaisesRegex(TrackedAtlasError, "stale-source-pin"):
+            build_from_git(self.root, require_facade=(dest,))
+
+    def test_facade_rejects_nested_text_and_incorrect_imports(self):
+        dest = "skeleton/ai/compat.py"
+        req = "from skeleton.tools import"
+        self.write("machine/ai_file_tree.json", json.dumps({"mappings": [{
+            "id": "compat", "source": "skeleton/tools.py", "destination": dest, "kind": "file",
+            "source_git_object_sha": self.git("rev-parse", "HEAD:skeleton/tools.py"),
+            "parity_mode": "compatibility_facade", "facade_required_import": req,
+        }]}))
+        for body in (f"# {req} x", f'"""{req} x"""', f"if False:\n    {req} x",
+                     f"from skeleton.tools_shadow import x  # {req} x", "from .tools import x", "a = "):
+            with self.subTest(body=body):
+                self.write(dest, body)
+                self.commit()
+                with self.assertRaisesRegex(TrackedAtlasError, "missing-owner-import"):
+                    build_from_git(self.root, require_facade=(dest,))
+        self.write(dest, req + " (\n    x,\n)\n")
+        self.commit()
+        self.assertTrue(build_from_git(self.root, require_facade=(dest,)))
+        self.write("skeleton/__main__.py", "")
+        self.commit()
+        with self.assertRaisesRegex(TrackedAtlasError, "owner-unresolved"):
+            build_from_git(self.root, require_facade=(dest,))
+
+    def test_review_components_are_separate_from_production_routes(self):
+        first, second, third = ("skeleton/" + key + ".py" for key in ("first", "second", "third"))
+        self.write(first, 'import skeleton.second\nif __name__ == "__main__":\n    raise SystemExit(1)\n')
+        self.write(second, "import skeleton.third\nimport skeleton.tools\n")
+        self.write(third, 'import skeleton.second\n# if __name__ == "__main__":\n')
+        self.write("skeleton/broken.py", "if !!!")
+        self.write("skeleton/tools.py", "import tests.test_unused")
+        self.commit()
+        base = build_from_git(self.root, trace=True)
+        result = build_from_git(self.root, review_gaps=True, explain=(first,))
+        for key in ("files.jsonl", "groups.json", "exact-duplicates.json"):
+            self.assertEqual(base[key], result[key])
+        self.assertNotIn("review.jsonl", base)
+        review = {r["path"]: r for r in map(json.loads, result["review.jsonl"].splitlines())}
+        meta = json.loads(result["manifest.json"])
+        self.assertEqual(meta["runtime_trace"], json.loads(base["manifest.json"])["runtime_trace"])
+        self.assertEqual(meta["review"]["paths"], len(review))
+        self.assertEqual(meta["review"]["main_candidates"], 1)
+        self.assertEqual(review[first]["component_size"], 3)
+        self.assertEqual(review[first]["kind"], "root")
+        self.assertEqual(review[third]["component"], first)
+        self.assertTrue(review[first]["main_candidate"])
+        self.assertNotIn("main_candidate", review[third])
+        self.assertEqual(review[second]["callers"], [first, third])
+        self.assertEqual(review[second]["linked_dependencies"], ["skeleton/tools.py"])
+        self.assertEqual(review["skeleton/broken.py"]["kind"], "unparsed-input")
+        self.assertEqual(review["tests/test_unused.py"]["kind"], "incomplete")
+        self.assertEqual(review["skeleton/ai/lib/x.py"]["source"], "skeleton/lib/x.py")
+        self.assertEqual(review["frontend/src/dead.ts"]["kind"], "isolated")
+        self.assertNotIn("skeleton/tools.py", review)
+        self.assertEqual(json.loads(result["routes.json"])["paths"][0]["review"]["kind"], "root")
+        with self.assertRaisesRegex(TrackedAtlasError, "no static application path"):
+            build_from_git(self.root, review_gaps=True, require_trace=(first,))
+
     def test_mirror_evidence_binds_each_exact_pair_to_the_source_tree_at_head(self):
         self.write("skeleton/ai/lib/x.py", self.files["skeleton/lib/x.py"])
         self.write("skeleton/ai/lib/y.py", self.files["skeleton/lib/y.py"])

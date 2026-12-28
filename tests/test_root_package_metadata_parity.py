@@ -73,7 +73,7 @@ class RootPackageRequirementsParity(unittest.TestCase):
 
     def test_missing_optional_extra_fails_closed(self) -> None:
         changed = self.setup.replace(
-            "jeeves-production-training =\n\ttorch>=2.5,<3\n", "", 1,
+            "jeeves-production-training =\n\ttorch>=2.13.0,<3\n", "", 1,
         )
         self.assertNotEqual(changed, self.setup)
         self.assertTrue(any("missing optional extra: jeeves-production-training" in issue
@@ -81,8 +81,8 @@ class RootPackageRequirementsParity(unittest.TestCase):
 
     def test_duplicate_optional_extra_requirement_fails_closed(self) -> None:
         changed = self.setup.replace(
-            "\ttorch>=2.5,<3",
-            "\ttorch>=2.5,<3\n\ttorch>=2.5,<3", 1,
+            "\ttorch>=2.13.0,<3",
+            "\ttorch>=2.13.0,<3\n\ttorch>=2.13.0,<3", 1,
         )
         self.assertNotEqual(changed, self.setup)
         self.assertTrue(any("extra has duplicate" in issue

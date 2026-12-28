@@ -182,6 +182,8 @@
     "**/react-native/glob": "14.0.6",
     "**/rimraf/glob": "14.0.6",
     "**/test-exclude/glob": "14.0.6",
-    "**/css-select/css-what": "8.1.0"
+    "**/react-native-svg/css-select": "7.0.0",
+    "**/css-select/css-what": "8.1.0",
+    "**/css-select/domutils": "4.1.2"
   }
 }

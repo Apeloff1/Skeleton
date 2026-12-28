@@ -351,6 +351,46 @@ def _roles(path: str, mode: str) -> str:
     return kind
 
 
+def _imports_owner(data: bytes, required: str, owner: str, path: str, paths: set[str]) -> bool:
+    """Match a declared absolute import in a module body, never text in a comment or branch."""
+    if not required or not owner.endswith(".py") or not path.endswith(".py"):
+        return False
+    try:
+        text = data.decode("utf-8-sig")
+        tree = ast.parse(text)
+    except (SyntaxError, UnicodeError, ValueError, RecursionError):
+        return False
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom) or node.level or not node.module:
+            continue
+        prefix = f"from {node.module} import"
+        if required == prefix or required == prefix + " (":
+            if _python_target(node.module, path, paths) != owner:
+                continue
+            if required == prefix or (ast.get_source_segment(text, node) or "").startswith(required):
+                return True
+        elif required == ast.unparse(node) and len(node.names) == 1:
+            member = node.names[0].name
+            if _python_target(node.module, path, paths) == owner:
+                return True
+            if member != "*" and _python_target(f"{node.module}.{member}", path, paths) == owner:
+                return True
+    return False
+
+
+def _main_guard(tree: ast.Module) -> bool:
+    for node in tree.body:
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
+            test = node.test
+            if len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
+                left, right = test.left, test.comparators[0]
+                if isinstance(right, ast.Name):
+                    left, right = right, left
+                if isinstance(left, ast.Name) and left.id == "__name__" and _literal(right) == "__main__":
+                    return True
+    return False
+
+
 @dataclass
 class RuntimeTrace:
     """Retain one deterministic shortest path from an entry point to each file."""
@@ -360,6 +400,9 @@ class RuntimeTrace:
     mirrors: dict[str, str] = field(default_factory=dict)
     mirror_ids: dict[str, str] = field(default_factory=dict)
     mirror_status: dict[str, str] = field(default_factory=dict)
+    facades: dict[str, dict[str, str]] = field(default_factory=dict)
+    compatibility_paths: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    review: dict[str, dict[str, object]] | None = None
     mirror_counts: Counter[str] = field(default_factory=Counter)
     # Reverse links are derived only from exact, current file or tree pins.
     verified_copies: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
@@ -429,8 +472,16 @@ class RuntimeTrace:
             "path": path, "direct_route": chain(path), "implementation": self.implementation(path),
             "pinned_copies": self.verified_copies.get(path, []),
         }
+        if self.review and path in self.review:
+            result["review"] = self.review[path]
+        if path in self.facades:
+            result["facade"] = self.facades[path]
+        if path in self.compatibility_paths:
+            result["compatibility_paths"] = self.compatibility_paths[path]
         if path in self.mirrors:
             key = self.mirror_ids.get(path)
+            if path in self.facades:
+                key = self.facades[path]["mapping_id"]
             source = self.mirrors[path]
             result["mirror"] = {
                 "source": source, "status": self.mirror_status[path], "mapping_id": key,
@@ -476,6 +527,10 @@ class RuntimeTrace:
             detail["mirror_status"] = self.mirror_status[path]
             if path in self.mirror_ids:
                 detail["mapping_id"] = self.mirror_ids[path]
+        if path in self.facades:
+            detail["facade"] = self.facades[path]
+        if path in self.compatibility_paths:
+            detail["compatibility_paths"] = self.compatibility_paths[path]
         if path in self.verified_copies:
             detail["pinned_copies"] = self.verified_copies[path]
         if path in self.parents:
@@ -507,10 +562,12 @@ class RuntimeTrace:
                 "Web imports use literal lexical matching. Computed targets and external packages are unresolved.",
                 "A trace does not prove execution or admission. Absence of a trace does not prove dead code.",
                 "Only pinned-source-linked confirms matching Git bytes and mode plus a clean path to the source.",
+                "Facade evidence checks a top-level owner import and current pin only. It gives no byte, caller or behavior equivalence.",
                 "A pinned copy has no implied execution, independent caller or cutover approval.",
                 "Python and JavaScript/TypeScript sources are traversed. Other languages, seed data and assets need separate verification.",
                 "Package data declarations describe regular tracked files matching pyproject.toml. They do not prove wheel contents, installation or execution.",
             ],
+            "facade_imports": dict(Counter(item["status"] for item in self.facades.values())),
             "mirror_source_pins": self.source_pins,
             "all_mapped_paths": dict(Counter(self.mirror_status.values())),
             "untraced_mirror_resolution": dict(self.mirror_counts),
@@ -534,9 +591,9 @@ def trace_runtime(
     records: list[dict[str, object]],
     read: Callable[[Iterable[str]], dict[str, bytes]],
     max_bytes: int,
-    *, trees: dict[str, str],
+    *, trees: dict[str, str], review_gaps: bool = False,
 ) -> RuntimeTrace:
-    """Traverse only reachable source blobs. No tracked file is opened by path."""
+    """Traverse app dependencies, then optionally inspect unresolved sources. No tracked file is opened by path."""
     trace = RuntimeTrace()
     sizes = {str(r["path"]): int(r["size"]) for r in records if r["mode"] in ("100644", "100755")}
     paths = set(sizes)
@@ -580,11 +637,18 @@ def trace_runtime(
                     trace.mirrors[path] = original
                     # Facades and historical overlays are declarations of ownership,
                     # never a requirement to copy a module byte for byte.
+                    exceptions = [exc for exc in entry.get("parity_exceptions", ()) if exc["path"] == suffix[1:]]
+                    if len(exceptions) > 1:
+                        raise ValueError("ambiguous parity exception")
+                    declaration = exceptions[0] if exceptions else entry
                     if (entry.get("id") and entry.get("kind") == ("tree" if suffix else "file")
-                            and not original.startswith("skeleton/ai/")
-                            and not entry.get("parity_mode")
-                            and not any(exc["path"] == suffix[1:] for exc in entry.get("parity_exceptions", ()))):
-                        trace.mirror_ids[path] = entry["id"]
+                            and not original.startswith("skeleton/ai/")):
+                        if not entry.get("parity_mode") and not exceptions:
+                            trace.mirror_ids[path] = entry["id"]
+                        elif declaration.get("mode" if exceptions else "parity_mode") == "compatibility_facade":
+                            trace.facades[path] = {
+                                "mapping_id": entry["id"], "required_import": declaration.get("facade_required_import", ""),
+                            }
                 break
 
     routes: dict[str, str] = {}
@@ -628,21 +692,21 @@ def trace_runtime(
     trace.parents = {path: ("", role) for path, role in trace.entries.items()}
     aliases = ts["compilerOptions"]["paths"]
 
-    def edges(path: str, data: bytes) -> Iterator[tuple[str, str]]:
+    def edges(path: str, data: bytes, issues: dict[str, set[str]]) -> Iterator[tuple[str, str]]:
         if path.endswith(".py"):
             for name, kind in _python_imports(path, data):
                 if kind == "package-resource":
                     if name in paths and not name.endswith(_SOURCE):
                         yield name, kind
                     elif name not in paths and name.startswith("skeleton/"):
-                        trace.issues["missing-resource"].add(name)
+                        issues["missing-resource"].add(name)
                     continue
                 target = _python_target(name, path, paths)
                 if target:
                     yield target, kind
                 elif kind in ("backend-registry", "studio-optional-loader"):
                     problem = "missing-router" if kind == "backend-registry" else "missing-optional-loader"
-                    trace.issues[problem].add("backend/" + name.replace(".", "/") + ".py")
+                    issues[problem].add("backend/" + name.replace(".", "/") + ".py")
             for parent in PurePosixPath(path).parents:
                 init = str(parent / "__init__.py")
                 if init in paths and init != path:
@@ -653,14 +717,14 @@ def trace_runtime(
             hrefs = _HREF.findall(text)
             declared = set(hrefs)
             if not declared or len(hrefs) != len(declared):
-                trace.issues["invalid-atlas"].add(path)
+                issues["invalid-atlas"].add(path)
             for href in declared:
                 if href in routes:
                     yield routes[href], "surface-atlas"
                 else:
-                    trace.issues["unknown-surface"].add(path)
+                    issues["unknown-surface"].add(path)
             for url in routes.keys() - declared:
-                trace.issues["unlisted-page"].add(routes[url])
+                issues["unlisted-page"].add(routes[url])
         for match in _WEB_IMPORT.finditer(text):
             name = match["dependency"]
             if not name:
@@ -675,14 +739,14 @@ def trace_runtime(
             if target:
                 yield target, "web-import"
 
-    def batches(frontier: list[str]) -> Iterator[list[str]]:
+    def batches(frontier: list[str], issues: dict[str, set[str]]) -> Iterator[list[str]]:
         batch: list[str] = []
         size = 0
         for path in frontier:
             if not path.endswith(_SOURCE):
                 continue
             if sizes[path] > max_bytes:
-                trace.issues["oversized-input"].add(path)
+                issues["oversized-input"].add(path)
             else:
                 if batch and (len(batch) >= _BATCH_FILES or size + sizes[path] > _BATCH_BYTES):
                     yield batch
@@ -700,9 +764,9 @@ def trace_runtime(
         if depth > _MAX_LAYERS:
             raise ValueError("static trace exceeds the dependency depth budget")
         current, frontier = frontier, []
-        for path, blob in (item for batch in batches(current) for item in read(batch).items()):
+        for path, blob in (item for batch in batches(current, trace.issues) for item in read(batch).items()):
             try:
-                deps = sorted(set(edges(path, blob)))
+                deps = sorted(set(edges(path, blob, trace.issues)))
             except (SyntaxError, UnicodeError, ValueError, RecursionError):
                 trace.issues["unparsed-input"].add(path)
                 continue
@@ -718,5 +782,90 @@ def trace_runtime(
     for marker in (_SURFACES, _ROUTE_REGISTRY):
         if marker not in trace.parents:
             trace.issues["disconnected-registry"].add(marker)
-    trace.bind_mirrors(blobs, {str(r["path"]): str(r["mode"]) for r in records})
+    modes = {str(r["path"]): str(r["mode"]) for r in records}
+    trace.bind_mirrors(blobs, modes)
+    for path in sorted(trace.facades):
+        facade = trace.facades[path]
+        source = trace.mirrors[path]
+        pin = trace.source_pins[facade["mapping_id"]]
+        if source not in paths or not pin["observed"] or not pin["declared"]:
+            status = "missing-source-or-pin"
+        elif pin["declared"] != pin["observed"]:
+            status = "stale-source-pin"
+        elif modes[path] != modes[source]:
+            status = "mode-mismatch"
+        elif sizes[path] > max_bytes:
+            status = "oversized-input"
+        elif not _imports_owner(read([path])[path], facade["required_import"], source, path, paths):
+            status = "missing-owner-import"
+        else:
+            trace.compatibility_paths[source].append(path)
+            status = "owner-linked" if trace.complete_path(source) else "owner-unresolved"
+        facade["status"] = status
+    if review_gaps:
+        # The review graph must never add an app edge or change a strict gate.
+        separate: dict[str, set[str]] = defaultdict(set)
+        unresolved = sorted(path for path in paths if (
+            (path in trace.parents and not trace.complete_path(path)) or
+            (path not in trace.parents and _roles(path, modes[path]) == "source"
+             and trace.implementation(path) is None)
+        ))
+        review: dict[str, dict[str, object]] = {}
+        sources = []
+        for path in unresolved:
+            row: dict[str, object] = {"oid": blobs[path]}
+            review[path] = row
+            if path in trace.parents:
+                row.update(kind="incomplete", issues=sorted(k for k, v in trace.issues.items() if path in v))
+            elif path in trace.mirrors:
+                row.update(kind="facade" if path in trace.facades else "mirror",
+                           source=trace.mirrors[path], status=trace.mirror_status[path])
+                if path in trace.facades:
+                    row["facade"] = trace.facades[path]
+            elif not path.endswith(_SOURCE):
+                row["kind"] = "unsupported-source"
+            elif sizes[path] > max_bytes:
+                row["kind"] = "oversized-input"
+            else:
+                sources.append(path)
+        graph = {path: set() for path in sources}
+        incoming: dict[str, set[str]] = defaultdict(set)
+        for batch in batches(sources, separate):
+            for path, data in read(batch).items():
+                row = review[path]
+                try:
+                    targets = {p for p, kind in edges(path, data, separate) if p != path and kind != "python-package"}
+                    if path.endswith(".py") and (path.endswith("/__main__.py") or
+                            (b"__main__" in data and _main_guard(ast.parse(data.decode("utf-8-sig"))))):
+                        row["main_candidate"] = True
+                except (SyntaxError, UnicodeError, ValueError, RecursionError):
+                    row["kind"] = "unparsed-input"
+                    continue
+                graph[path] = targets.intersection(graph)
+                row["linked_dependencies"] = sorted(p for p in targets if trace.complete_path(p))
+                row["other_dependencies"] = sorted(targets.difference(graph[path], row["linked_dependencies"]))
+                for target in graph[path]:
+                    incoming[target].add(path)
+
+        # Weak components are a work queue, not additional entrypoints.
+        seen: set[str] = set()
+        for root in sources:
+            if root in seen:
+                continue
+            component = set()
+            pending = [root]
+            while pending:
+                node = pending.pop()
+                if node in component:
+                    continue
+                component.add(node)
+                pending.extend((graph[node] | incoming[node]) - component)
+            seen.update(component)
+            for node in component:
+                row = review[node]
+                row.update(component=root, component_size=len(component), callers=sorted(incoming[node]),
+                           dependencies=sorted(graph[node]), pinned_copies=trace.verified_copies.get(node, []))
+                row.setdefault("kind", "isolated" if len(component) == 1 else
+                               "dependency" if incoming[node] else "root")
+        trace.review = review
     return trace

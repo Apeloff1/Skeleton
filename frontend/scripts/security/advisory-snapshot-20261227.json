@@ -1,0 +1,22 @@
+{
+  "schema": "skeleton.frontend.dependency-review.v1",
+  "reviewed_on": "2026-12-27",
+  "scope": "SVG selector traversal via react-native-svg and css-select. The reviewed domutils archive covers the six listed advisories.",
+  "reviewed_artifacts": {
+    "domutils@4.1.2": {
+      "registry_metadata": "https://registry.npmjs.org/domutils/4.1.2",
+      "tarball": "https://registry.npmjs.org/domutils/-/domutils-4.1.2.tgz",
+      "integrity": "sha512-oSgrKh9KaGyxAsJSThQksmgAExC1H+pns6jiR63KYshmOIO96L5mt77RwcjsVT9SyRH/AyjLOVqORK49HQ+XAg==",
+      "sha1": "c94960cf772574b1013b6f73054be59046722fe2",
+      "sha256": "dd94ffcc4ca6c168f7003293a2728f23a6ad1bd449e3abf32a4bd2f47ceece0b",
+      "advisories": [
+        "GHSA-42h4-gpjh-8xhf",
+        "GHSA-5pwf-qwq7-cwxj",
+        "GHSA-67qx-9g9r-35qr",
+        "GHSA-f3vc-4w2g-4762",
+        "GHSA-pvqx-4ghw-x6gp",
+        "GHSA-qx47-vpjg-465w"
+      ]
+    }
+  }
+}

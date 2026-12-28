@@ -10,6 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from skeleton.app import creator_cli
 from skeleton.app.assembly import (
     CHROMA_FULL_PROFILE_BLOCKED,
     checks_ok,
@@ -28,17 +29,13 @@ def _parser() -> argparse.ArgumentParser:
         description="Validate and operate the repository as one assembled application.",
     )
     from skeleton.app.ai_diagnostics import add_diagnostics_parser
-    from skeleton.app.build_inspection import add_inspection_parser
-    from skeleton.app.mechanic_build import add_mechanic_parser
-    from skeleton.app.story_tools import add_story_parser
 
     sub = parser.add_subparsers(dest="command")
-    add_inspection_parser(sub)
     add_diagnostics_parser(sub)
-    add_mechanic_parser(sub)
-    add_story_parser(sub)
+    creator_cli.add_creator_parsers(sub)
     # These installed tools parse their own arguments before the assembly parser.
     for name, help_text in (
+        ("model-lab", "check AI policies and measure or train offline model candidates"),
         ("paths", "trace pinned source files and verify their declared mirrors"),
         ("workspace", "manage original projects, review edits and archive demos"),
         ("editor", "configure game systems, rehearse actions and replay reviewed scenes"),
@@ -453,6 +450,9 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
     arguments = list(argv or ())
     if arguments:
         name, rest = arguments[0], arguments[1:]
+        if name == "model-lab":
+            from skeleton.app.local_operators import model_lab
+            return model_lab(rest)
         if name == "paths":
             from skeleton.repo_machine.tracked_inventory import main as paths
             return paths(["--trace-runtime", *rest])
@@ -663,15 +663,8 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
     if command == "ai-diagnostics":
         from skeleton.app.ai_diagnostics import run_diagnostics
         return run_diagnostics(args)
-    if command == "story":
-        from skeleton.app.story_tools import run_story
-        return run_story(args)
-    if command == "mechanic-game":
-        from skeleton.app.mechanic_build import run_mechanic
-        return run_mechanic(args)
-    if command == "inspect-build":
-        from skeleton.app.build_inspection import run_inspection
-        return run_inspection(args)
+    if command in creator_cli.COMMANDS:
+        return creator_cli.run_creator(args)
     if command == "guard-preflight":
         from skeleton.app.compose_mongo_first_run_status import operator_main
 

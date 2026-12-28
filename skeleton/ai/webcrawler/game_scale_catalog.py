@@ -103,7 +103,7 @@ def game_milestone_by_number(number:int):
     if not isinstance(number,int) or isinstance(number,bool) or not 1<=number<=100:
         raise ValueError("invalid implemented milestone number")
     milestone=MILESTONES[number-1]
-    function=getattr(_load_game_scale_module(milestone.module),milestone.operation)
+    function=getattr(_load_game_scale_module(milestone.module.removeprefix(".")),milestone.operation)
     if not callable(function):
         raise RuntimeError("registered milestone is not executable")
     return function

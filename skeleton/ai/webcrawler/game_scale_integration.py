@@ -5,6 +5,7 @@ live event sounds and enriched game rendering, plus game balancing reports.
 No third-party assets or downloaded executable code.
 """
 from __future__ import annotations
+from base64 import b64encode
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -100,6 +101,28 @@ function sprite(kind,x,y,w,h){
         html=html.replace(before,after)
     return html
 
+def standalone_game_html(html: str, assets: tuple[tuple[str, bytes], ...]) -> str:
+    """Make the editor's sandbox and downloaded HTML independent of the ZIP."""
+    sources = {}
+    for path, payload in assets:
+        if path in ("assets/hero.svg", "assets/enemy.svg", "assets/collectible.svg", "assets/portal.svg"):
+            mime = "image/svg+xml"
+        elif path in {f"assets/{name}.wav" for name in _SOUNDS}:
+            mime = "audio/wav"
+        else:
+            continue
+        sources[path] = f"data:{mime};base64," + b64encode(payload).decode("ascii")
+    if len(sources) != 4 + len(_SOUNDS):
+        raise ValueError("incomplete standalone game assets")
+    html = html.replace("const art={};", "const embeddedAssets=" + json.dumps(sources) + ";const art={};", 1)
+    for ext in ("svg", "wav"):
+        key = f'"assets/"+kind+".{ext}"'
+        if key not in html:
+            raise ValueError("missing asset loader")
+        html = html.replace(key, f"embeddedAssets[{key}]", 1)
+    return html
+
+
 # Real enriched build: alternative to the baseline HTML5 ZIP.
 def build_enhanced_game(blueprint:GameBlueprint, *,
                         theme:str="fantasy")->EnhancedGame:
@@ -113,7 +136,7 @@ def build_enhanced_game(blueprint:GameBlueprint, *,
     )
     report=evaluate_game_balance(blueprint)
     # Studio map edits must not retain the original level's telemetry ID.
-    studio=generate_level_studio(blueprint,game_html=html)
+    studio=generate_level_studio(blueprint,game_html=standalone_game_html(html, assets))
     html=instrument_playable_telemetry(html,blueprint)
     html=html.replace(
         '<script>',
@@ -130,6 +153,9 @@ def build_enhanced_game(blueprint:GameBlueprint, *,
         "theme":theme,
         "schema":"skeleton.game.expanded_project.v1",
     }
+    controls = "WASD move" if blueprint.genre=="exploration" else "A/D move, Space jump"
+    if "dash" in blueprint.mechanics:
+        controls += ", Shift dash"
     files=[
         ("index.html",html.encode()),
         ("studio.html",studio.encode()),
@@ -139,7 +165,7 @@ def build_enhanced_game(blueprint:GameBlueprint, *,
             f"# {blueprint.title}\nOriginal 2D game with procedurally generated SVGs "
             "and synthesized WAV sounds.\n"
             "Unpack all files, then open index.html.\n"
-            "A/D move, Space jump, Shift dash, J attack, P pause, R restart.\n"
+            f"{controls}, J attack, F shoot, H heal, P pause, R restart.\n"
             "Research source identifiers are in scene.json.\n"
         ).encode()),
         *assets,

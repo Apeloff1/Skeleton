@@ -539,7 +539,7 @@
       "source": "skeleton/jeeves",
       "destination": "skeleton/ai/agents/jeeves",
       "kind": "tree",
-      "source_git_object_sha": "09b5675397282a3497e918b008e934a0bbcd04a5",
+      "source_git_object_sha": "cf522e0ea07dda84b42b340e9eacd24d546f267f",
       "role": "Jeeves reasoning planning semantics verification and agent runtime",
       "work_package_refs": [
         "WP-W11",
@@ -2306,7 +2306,7 @@
       "source": "skeleton/repo_machine",
       "destination": "skeleton/ai/build/repo_machine",
       "kind": "tree",
-      "source_git_object_sha": "5b4e1201bbf593ea0dc60ad31ae00477aca579e5",
+      "source_git_object_sha": "0948f18350c12b210033d4e3a71fdddebd696f85",
       "role": "Repository model, impact, workgraph, governance, stewardship, ownership-aware maintenance, and bounded cleanup authority for autonomous repository engineering.",
       "work_package_refs": [
         "WP-W11",

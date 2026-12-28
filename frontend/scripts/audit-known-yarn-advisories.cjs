@@ -1,7 +1,7 @@
 'use strict';
 
 /** Scoped, offline Yarn v1 security custody; does not suppress Dependabot.
- * The 2026-12-11 snapshot includes supplemental reviews through 2026-12-19.
+ * The 2026-12-11 snapshot includes supplemental reviews through 2026-12-27.
  * This check covers listed versions only. It cannot certify a full release.
  * It fails on affected or unreviewed versions. Use --report-only for evidence.
  */
@@ -26,6 +26,7 @@ const PATCHES = Object.freeze({
 const RANGES = Object.freeze({
   'follow-redirects': { affectedFrom: '1.16.0', affectedUpTo: '1.16.1', fixed: { 1: '1.16.2' }, reviewedOutside: [], severity: 'high', advisory: 'GHSA-mrwp-f3q8-3g9p' },
   'glob': { affectedUpTo: '14.0.5', fixed: { 14: '14.0.6' }, reviewedFixed: ['14.0.6'], reviewedOutside: [], severity: 'moderate', advisory: 'GHSA-3g3m-2fjr-6pw4 / GHSA-qxr8-q827-836c / GHSA-c6wh-w8c3-cv3g' },
+  'domutils': { affectedFrom: '1.0.0', affectedBefore: '4.1.0', fixed: { 4: '4.1.0' }, reviewedFixed: ['4.1.2'], reviewedOutside: [], severity: 'high', advisory: 'GHSA-42h4-gpjh-8xhf / GHSA-5pwf-qwq7-cwxj / GHSA-67qx-9g9r-35qr / GHSA-f3vc-4w2g-4762 / GHSA-pvqx-4ghw-x6gp / GHSA-qx47-vpjg-465w' },
   'css-what': { affectedFrom: '2.0.0', affectedBefore: '8.1.0', fixed: { 8: '8.1.0' }, reviewedFixed: ['8.1.0'], reviewedOutside: [], severity: 'moderate', advisory: 'GHSA-4x64-245j-54h4 / GHSA-2xp8-p559-r942 / GHSA-9j36-46c5-8qff' },
   'minimatch': { affectedFrom: '7.0.0', affectedUpTo: '11.0.9', fixed: { 11: '11.0.10' }, reviewedOutside: ['3.1.5'], severity: 'high', advisory: 'GHSA-g3hv-75wg-m249 / GHSA-cf2h-pxjq-68xw / GHSA-c859-jr93-m5j4 / GHSA-3924-r96c-gp9w' },
   'http-cache-semantics': { affectedUpTo: '4.2.0', reviewedOutside: ['4.3.0'], advisory: 'GHSA-ch52-4w7c-c8xp' },
@@ -159,7 +160,7 @@ function auditLock(source) {
   const outstanding = findings.filter(x => !['patched_in_lock', 'not_in_lock', 'advisory_withdrawn', 'outside_published_range'].includes(x.status));
   return {
     schema: 'skeleton.frontend.yarn.security-custody.v1',
-    advisory_snapshot: '2026-12-19',
+    advisory_snapshot: '2026-12-27',
     scope: TRACKED.length + ' explicitly tracked packages and listed advisories only; not complete Dependabot, live audit, production bundle inventory, or release certification',
     lockfile_entries: entries.length,
     findings, outstanding: outstanding.map(x => x.name),

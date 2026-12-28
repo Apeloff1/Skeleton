@@ -1,0 +1,55 @@
+"""Shared offline game tools for the application and frozen console."""
+from __future__ import annotations
+
+import argparse
+
+COMMANDS = ("creator", "expedition", "dragon-game", "story", "mechanic-game", "inspect-build", "godot-check")
+
+
+def add_creator_parsers(sub) -> None:
+    from skeleton.app.build_inspection import add_inspection_parser
+    from skeleton.app.dragon_tools import add_dragon_parser
+    from skeleton.app.jeeves_studio_tools import add_expedition_parser
+    from skeleton.app.local_operators import add_godot_parser
+    from skeleton.app.mechanic_build import add_mechanic_parser
+    from skeleton.app.story_tools import add_story_parser
+
+    desktop = sub.add_parser("creator", allow_abbrev=False, help="open the offline desktop game builder")
+    desktop.add_argument("--check", action="store_true", help="construct and close the desktop without opening a game")
+    add_expedition_parser(sub)
+    add_dragon_parser(sub)
+    add_story_parser(sub)
+    add_mechanic_parser(sub)
+    add_inspection_parser(sub)
+    add_godot_parser(sub)
+
+
+def run_creator(args: argparse.Namespace) -> int:
+    if args.command == "creator":
+        from skeleton.app import creator_desktop
+        return creator_desktop.smoke() if args.check else creator_desktop.main()
+    if args.command == "godot-check":
+        from skeleton.app.local_operators import godot_check
+        return godot_check(args)
+    if args.command == "expedition":
+        from skeleton.app.jeeves_studio_tools import run_expedition
+        return run_expedition(args)
+    if args.command == "dragon-game":
+        from skeleton.app.dragon_tools import run_dragon
+        return run_dragon(args)
+    if args.command == "story":
+        from skeleton.app.story_tools import run_story
+        return run_story(args)
+    if args.command == "mechanic-game":
+        from skeleton.app.mechanic_build import run_mechanic
+        return run_mechanic(args)
+    if args.command == "inspect-build":
+        from skeleton.app.build_inspection import run_inspection
+        return run_inspection(args)
+    raise ValueError("unknown creator command")
+
+
+def console(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="SkeletonOffline", allow_abbrev=False)
+    add_creator_parsers(parser.add_subparsers(dest="command", required=True))
+    return run_creator(parser.parse_args(argv))

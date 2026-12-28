@@ -57,6 +57,7 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 [Icons]
 Name: "{group}\Skeleton"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Name: "{group}\Skeleton Local AI (offline)"; Filename: "{app}\{#AppExeName}"; Parameters: "--local-ai"; WorkingDir: "{app}"
+Name: "{group}\Skeleton Game Builder"; Filename: "{app}\SkeletonOffline.exe"; Parameters: "creator"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"
 Name: "{group}\Skeleton Offline CLI"; Filename: "{app}\SkeletonOffline.exe"; WorkingDir: "{app}"
 Name: "{group}\Jeeves training modules"; Filename: "{app}\{#AppExeName}"; Parameters: "--studio-tool modules"; WorkingDir: "{app}"
 Name: "{group}\Jeeves Adaptive Sim"; Filename: "{app}\{#AppExeName}"; Parameters: "--studio-tool adaptive"; WorkingDir: "{app}"

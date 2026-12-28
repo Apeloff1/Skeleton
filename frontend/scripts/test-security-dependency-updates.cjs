@@ -42,6 +42,7 @@ test('December advisory policy rejects every affected major and mixed vulnerable
     ['minimatch', ['11.0.1', '11.0.5', '11.0.6', '11.0.7', '11.0.8', '11.0.9'], ['3.1.5', '11.0.10']],
     ['semver', ['7.6.3', '7.7.3', '7.8.5'], ['6.3.2', '7.8.6']],
     ['glob', ['7.2.3', '13.0.5', '14.0.2', '14.0.5'], ['14.0.6']],
+    ['domutils', ['1.0.0', '2.8.0', '3.2.2', '4.0.2'], ['4.1.2']],
     ['css-what', ['2.0.0', '6.2.2', '7.0.0', '8.0.0', '8.0.1'], ['8.1.0']],
     ['tar', ['7.5.21', '7.5.24', '8.0.0', '8.0.1'], ['8.0.2']],
   ]) {
@@ -59,17 +60,18 @@ test('frozen pins cover all ws majors and minimatch copies; unused tar is absent
   assert.equal(manifest.resolutions.tar, undefined);
   for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) assert.equal(manifest[field]?.tar, undefined);
   assert.deepEqual(entries.filter(x => x.name === 'tar' || x.dependencies.includes('tar')), []);
-  assert.equal(auditLock(lock).advisory_snapshot, '2026-12-19');
+  assert.equal(auditLock(lock).advisory_snapshot, '2026-12-27');
   assert.deepEqual(auditLock(lock).outstanding, []);
   assert.equal(snapshot.reviewed_on, '2026-12-11');
   const previous = require('./security/advisory-snapshot-20261218.json');
-  const current = require('./security/advisory-snapshot-20261219.json');
+  const selectors = require('./security/advisory-snapshot-20261219.json');
+  const current = require('./security/advisory-snapshot-20261227.json');
   assert.equal(current.reviewed_on, auditLock(lock).advisory_snapshot);
-  const reviewed = { ...snapshot.reviewed_artifacts, ...previous.reviewed_artifacts, ...current.reviewed_artifacts };
-  for (const [name, version] of [['glob', '14.0.7'], ['css-what', '8.1.1']]) {
+  const reviewed = { ...snapshot.reviewed_artifacts, ...previous.reviewed_artifacts, ...selectors.reviewed_artifacts, ...current.reviewed_artifacts };
+  for (const [name, version] of [['glob', '14.0.7'], ['css-what', '8.1.1'], ['domutils', '4.1.3']]) {
     assert.deepEqual(auditLock(smallLock(name, [version])).outstanding, [name]);
   }
-  for (const id of ['node-forge@1.4.5', 'minimatch@11.0.10', 'glob@14.0.6', 'css-what@8.1.0', 'semver@7.8.6', 'ws@6.2.7', 'ws@7.5.14', 'ws@8.23.0']) {
+  for (const id of ['node-forge@1.4.5', 'minimatch@11.0.10', 'glob@14.0.6', 'css-what@8.1.0', 'domutils@4.1.2', 'semver@7.8.6', 'ws@6.2.7', 'ws@7.5.14', 'ws@8.23.0']) {
     const artifact = reviewed[id];
     const [name, version] = id.split('@');
     const matching = lock.split(/\n\s*\n/).find(s => s.startsWith(name + '@') && s.includes('  version "' + version + '"'));
@@ -293,6 +295,12 @@ test('SVG selectors resolve through css-select and preserve class, attribute and
   path1.next = path2;
   path2.prev = path1;
   assert.deepEqual(select('g#icons > path.tile[fill="#fff"]:not(.disabled)', group), [path1]);
+  assert.equal(manifest.resolutions['**/css-select/domutils'], '4.1.2');
+  assert.deepEqual(entries.filter(x => x.name === 'domutils').map(x => x.version), ['4.1.2']);
+  const { findOne, existsOne, removeSubsets } = from('domutils');
+  assert.equal(findOne(node => node === path2, [group]), path2);
+  assert.ok(existsOne(node => node === path1, [group]));
+  assert.deepEqual(removeSubsets([path1, group, path2]), [group]);
   const { parse, stringify } = from('css-what');
   assert.throws(() => parse('.icon{display:block}'), /Unmatched selector/);
   const literal = String.raw`.icon\{hot\}`;

@@ -288,6 +288,10 @@ $PyInstallerArgs = @(
     "--paths", $PayloadDir,
     "--additional-hooks-dir", (Join-Path $PayloadDir "packaging\windows\hooks"),
     "--collect-data", "skeleton.app",
+    "--collect-data", "skeleton.ai.game_builder",
+    "--hidden-import", "skeleton.app.creator_desktop",
+    # Jeeves save support resolves its snapshot serializers via import_module.
+    "--hidden-import", "skeleton.persistence.snapshots",
     "--collect-data", "skeleton.forge",
     "--hidden-import", "skeleton.forge.expedition_profiles",
     "--collect-data", "skeleton.audio.eras.caps",
@@ -378,6 +382,27 @@ $ConsoleExe = Join-Path $LauncherDist "SkeletonOffline.exe"
 if (-not (Test-Path -LiteralPath $ConsoleExe)) {
     throw "Expected offline console not found: $ConsoleExe"
 }
+# Check that the frozen build can actually reach both generator graphs.
+# All commands run without a model, project input or web connection.
+& $ConsoleExe creator --check
+if ($LASTEXITCODE -ne 0) { throw "Frozen desktop game builder could not open" }
+$ExpeditionZip = Join-Path $BuildRoot "jeeves-sample.zip"
+& $ConsoleExe expedition --seed 84 --rooms 5 --out $ExpeditionZip --json | Out-Null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ExpeditionZip -PathType Leaf)) {
+    throw "Frozen Jeeves expedition replay or ZIP publication failed"
+}
+$DragonArgs = @("dragon-game", "--trusted-local-operator", "--original", "--genre", "exploration", "--rooms", "4", "--json")
+$DragonPreview = & $ConsoleExe @DragonArgs
+if ($LASTEXITCODE -ne 0) { throw "Frozen Dragon original preview failed" }
+$Plan = ($DragonPreview | ConvertFrom-Json).plan_digest
+if ($Plan -notmatch '^[a-f0-9]{64}$') { throw "Unexpected Dragon preview digest" }
+$DragonZip = Join-Path $BuildRoot "dragon-sample.zip"
+& $ConsoleExe @DragonArgs --accept-plan $Plan --out $DragonZip | Out-Null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $DragonZip -PathType Leaf)) {
+    throw "Frozen Dragon plan replay or ZIP publication failed"
+}
+& $ConsoleExe story --list --json | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Frozen story catalog could not be opened" }
 Copy-Item -LiteralPath $ConsoleExe -Destination (Join-Path $PayloadDir "SkeletonOffline.exe") -Force
 } finally {
     Pop-Location

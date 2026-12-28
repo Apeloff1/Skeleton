@@ -111,6 +111,42 @@ behavior under invalid inputs and recovery. They do not run the game or
 approve a release. The diagnostics use bounded local examples and never
 activate inference or approve a reviewer.
 
+### Open the game builder
+
+On Windows, open **Skeleton Game Builder** from the Start menu. From a
+Python installation run `python -m skeleton app creator`. Choose a game,
+set the controls, review the preview and play or save a new ZIP. The desktop
+uses your local browser for play. No account or running model is required.
+
+- **Jeeves Expedition** offers 108 combinations of era, starting kit, map size
+  and difficulty. Set the room count, signal and seed. Preview replays a
+  route before export. Use the arrow keys or WASD to move.
+- **Dragon Original** builds a platformer, action game or exploration map.
+  Save the archive and open `studio.html` to edit the level. Press T in a
+  playtest to save the feedback log.
+- **Studio Story** lets you browse the installed genre and biome catalog
+  and add a route challenge or maze to the story.
+
+The Windows console also accepts the following creator commands. Replace
+`python -m skeleton app` with the path to `SkeletonOffline.exe` in the install
+folder. Choose a writable output folder outside Program Files.
+
+```sh
+python -m skeleton app creator --check
+python -m skeleton app expedition --seed 84 --rooms 5 --era crystal --kit runner --out lighthouse.zip
+python -m skeleton app dragon-game --trusted-local-operator --original --genre exploration --rooms 6 --json
+python -m skeleton app godot-check --cases
+```
+
+Review the Dragon preview, then repeat the same command with
+`--accept-plan DIGEST --out island.zip`, replacing DIGEST with the displayed
+`plan_digest`. To tune a build, include `--feedback playtest.json` in both
+preview and export. For a reviewed local library use `--database LIBRARY
+--owner OWNER --query QUERY` in place of `--original`. The operator checks the
+review evidence again before saving. To inspect your own Godot project,
+use `godot-check --trusted-local-operator PATH --json`. This runs static
+checks only. Engine testing and release approval are separate steps.
+
 ### Build locally without a server
 
 Use a new output filename in an existing writable folder. The exporter uses
@@ -171,7 +207,15 @@ python -m skeleton app paths --require-trace skeleton/forge/mechanic_game.py --r
 chain. The mirror check requires a current Git file or tree pin, matching
 content and mode, and a complete static route to the original. Use
 `--require-implementation PATH` when either a direct route or this mirror
-check is sufficient. Facades and overlays need separate review. The trace
+check is sufficient. Use `--require-facade PATH` for a declared compatibility
+wrapper. It checks the source pin and a top-level import of the linked owner.
+The wrapper still needs separate behavioral testing.
+
+Add `--review-gaps` to write `review.jsonl`. Each row carries a Git blob ID.
+Follow a mirror's `source` to the original. For unresolved originals, start
+with `kind=root` and follow `dependencies` or inspect a whole `component`.
+A cycle may have no root. An isolated file can still depend on linked code.
+This second graph never supplies evidence for the strict checks. The trace
 records declarations and imports. Confirm execution with a real workflow.
 
 When maintaining a declared mirror, stage the reviewed source and copy first.
@@ -181,6 +225,16 @@ drift, use `--write --all-mappings` to refresh pins and review the manifest
 diff before staging it. Refreshing a pin cannot fix a divergent copy.
 
 ### Check Jeeves before starting a model
+
+In a Python installation run `python -m skeleton app model-lab guards` for
+the request policy scenarios. Use `genesis` for policy vectors, `candidate`
+or `supervised` for training inventories, and `qualification` for the benchmark
+inventory. None of those defaults starts inference or trains weights. For
+example, `python -m skeleton app model-lab qualification --help` explains the
+native measurement inputs. Put `--trusted-local-operator` before the owner
+for operator actions. Measurement requires a checkpoint and tokenizer pin.
+Training requires separate candidate approval. A passing policy check gives
+no model or reviewer release approval.
 
 Use `python -m skeleton app ai-diagnostics --suite payloads` to check the
 200 numbered handlers for the shared input validator, local tool responses

@@ -244,6 +244,19 @@ def build_artifacts(
     if trace is not None:
         manifest["runtime_trace"] = trace.report()
         manifest["duplicate_group_classifications"] = dict(classifications)
+        if trace.review is not None:
+            manifest["review"] = {
+                "scope": "Static review only. Components connect unresolved originals via explicit references. "
+                         "A root has no caller in this graph. A main candidate is not a registered command.",
+                "paths": len(trace.review),
+                "kinds": dict(Counter(row["kind"] for row in trace.review.values())),
+                "components": len({r["component"] for r in trace.review.values() if "component" in r}),
+                "main_candidates": sum(bool(row.get("main_candidate")) for row in trace.review.values()),
+            }
+            outputs["review.jsonl"] = b"".join(
+                _json_bytes({"path": path, **row})
+                for path, row in trace.review.items()
+            )
     manifest["artifacts"] = {
         name: {"sha256": sha256(content).hexdigest(), "size": len(content)}
         for name, content in sorted(outputs.items())
@@ -257,6 +270,8 @@ def build_from_git(
     require_trace: tuple[str, ...] = (),
     require_implementation: tuple[str, ...] = (),
     require_mirror: tuple[str, ...] = (),
+    require_facade: tuple[str, ...] = (),
+    review_gaps: bool = False,
     explain: tuple[str, ...] = (),
     require_package_data: tuple[str, ...] = (),
 ) -> dict[str, bytes]:
@@ -278,9 +293,14 @@ def build_from_git(
         raise TrackedAtlasError("expected a bounded, regular machine config at HEAD")
     config = parse_machine_config(read([policy])[policy])
     runtime = None
-    if trace or require_trace or require_implementation or require_package_data or require_mirror or explain:
+    if any((trace, require_trace, require_implementation, require_package_data,
+            require_mirror, require_facade, explain, review_gaps)):
         runtime = trace_runtime(records, read, min(config.max_file_bytes, 2_000_000),
-                                trees=git.tree_objects(commit))
+                                trees=git.tree_objects(commit), review_gaps=review_gaps)
+        for path in require_facade:
+            reason = runtime.facades.get(path, {}).get("status", "outside facade mappings")
+            if reason != "owner-linked":
+                raise TrackedAtlasError(f"unverified facade for {path!r} ({reason})")
         for path in require_mirror:
             reason = runtime.mirror_status.get(path, "outside mirror mappings")
             if reason != "pinned-source-linked":
@@ -342,6 +362,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--require-implementation", action="append", default=[], metavar="PATH",
                         help="require a clean direct route or a byte- and mode-identical pinned copy of "
                              "a traced canonical source. Use --require-trace to require the direct route.")
+    parser.add_argument("--review-gaps", action="store_true",
+                        help="map unresolved sources, references and declared copies to review.jsonl without granting coverage")
+    parser.add_argument("--require-facade", action="append", default=[], metavar="PATH",
+                        help="check a declared wrapper for a top-level import of its pinned, linked source. "
+                             "Does not prove byte equality or a direct route to the wrapper.")
     parser.add_argument("--require-mirror", action="append", default=[], metavar="PATH",
                         help="require a pinned, matching copy with a clean route to the original, "
                              "even when the copy has its own caller")
@@ -355,6 +380,7 @@ def main(argv: list[str] | None = None) -> int:
         artifacts = build_from_git(args.root, max_files=args.max_files, trace=args.trace_runtime,
                                    require_trace=tuple(args.require_trace),
                                    require_implementation=tuple(args.require_implementation),
+                                   require_facade=tuple(args.require_facade), review_gaps=args.review_gaps,
                                    require_mirror=tuple(args.require_mirror), explain=tuple(args.explain),
                                    require_package_data=tuple(args.require_package_data))
         publish(artifacts, args.output, check=args.check)
@@ -368,6 +394,8 @@ def main(argv: list[str] | None = None) -> int:
             **({"routes": json.loads(artifacts["routes.json"])["paths"]} if args.explain else {}),
             **({
                 "trace": summary["runtime_trace"]["states"],
+                "facade_imports": summary["runtime_trace"]["facade_imports"],
+                **({"review": summary["review"]} if "review" in summary else {}),
                 "untraced_mirror_resolution": summary["runtime_trace"]["untraced_mirror_resolution"],
                 "duplicate_groups": summary["duplicate_group_classifications"],
                 "package_data_files": summary["runtime_trace"]["package_data"]["files"],
