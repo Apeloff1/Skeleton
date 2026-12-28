@@ -156,3 +156,47 @@ def test_offline_rehearsal_matches_installed_schedule(project, capsys):
         assert "rehearsal.html" in archive.read("index.html").decode()
     assert run_app_cli(["scene-schedule", TRUST, "--project", project, "--example"]) == 0
     assert json.loads(capsys.readouterr().out) == receipt
+
+
+def test_rehearsal_reset_after_invalid_timing_and_export():
+    """A real click must recompute after the form has restored its controls."""
+    import shutil
+    from skeleton.ai.game_builder.studio_ecosystem_scene_schedule import compile_scene_schedule
+    from skeleton.app.scene_editor import render_rehearsal
+
+    browser_api = pytest.importorskip("playwright.sync_api")
+    executable = shutil.which("chromium") or shutil.which("google-chrome")
+    if not executable:
+        pytest.skip("local Chromium required")
+    documents = read_blueprint(ORIGINAL)
+    page_data, receipt = render_rehearsal(documents, authorized=True)
+    assert b"script-src 'sha256-" in page_data
+    with browser_api.sync_playwright() as api:
+        browser = api.chromium.launch(executable_path=executable, headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 840}, offline=True)
+            page.set_default_timeout(5000)
+            page.set_content(page_data.decode())
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            initial = str(receipt["critical_path_ticks"]) + " seconds"
+            assert page.inner_text("#length") == initial
+            page.locator("section input").nth(1).fill("1000000")
+            assert page.locator("#save").is_disabled()
+            page.locator("#reset-timing").click()
+            assert page.inner_text("#length") == initial and page.locator("#save").is_enabled()
+            page.locator("#gap").fill("200")
+            page.locator("section input").nth(3).fill("70")
+            with page.expect_download() as download:
+                page.locator("#save").click()
+            schedule = json.loads(download.value.path().read_bytes())
+            replay = compile_scene_schedule(
+                documents, [], schedule, authorized=True,
+                expected_source_digest=receipt["source_digest"],
+                expected_session_digest=receipt["session_digest"])
+            assert replay["critical_path_ticks"] > 200
+            assert page.inner_text("#length") == str(replay["critical_path_ticks"]) + " seconds"
+            assert page.locator("output").all_inner_texts() == [
+                f"{row['start_tick']} – {row['end_tick']} s" for row in replay["timeline"]
+            ]
+        finally:
+            browser.close()

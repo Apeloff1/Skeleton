@@ -1,6 +1,8 @@
 """Self-contained rehearsal editor for a compiled offline story."""
 from __future__ import annotations
 
+from base64 import b64encode
+from hashlib import sha256
 from html import escape
 import json
 
@@ -32,10 +34,12 @@ def render_rehearsal(documents: dict, *, authorized: bool) -> tuple[bytes, dict]
 <label>Earliest start<input type="number" min="0" max="{MAX_TOTAL_TICKS}" value="0" required></label></div>
 <div class="track"><div class="bar"></div></div><output></output></section>""")
     config = json.dumps(receipt, ensure_ascii=True, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")
+    script = f'"use strict";const maxTicks = {MAX_TOTAL_TICKS};' + _SCRIPT
+    pin = b64encode(sha256(script.encode()).digest()).decode("ascii")
     title = escape(documents["intent"]["title"])
     return (f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{pin}'; object-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Rehearsal · {title}</title><style>{_STYLE}</style></head>
 <body><main><a href="index.html">← Story activities</a><header>
 <div><p class="tag">SCENE REHEARSAL</p><h1>{title}</h1></div>
@@ -45,7 +49,7 @@ These estimates affect this rehearsal only.</p>
 <form id="planner"><div class="tools">
 <label>Actor break<input type="number" min="0" max="{MAX_DURATION}" required
  value="{receipt["schedule_request"]["npc_turnaround_ticks"]}" id="gap"></label>
-<button type="reset">Reset</button><button id="save" type="button">Save timing JSON</button>
+<button id="reset-timing" type="button">Reset</button><button id="save" type="button">Save timing JSON</button>
 </div>{''.join(items)}</form>
 <details class="review"><summary>Verify your changes in Skeleton</summary>
 <p>Save the timing file, then run this command in PowerShell from its folder.
@@ -53,7 +57,7 @@ The command uses the default all-users installation. Adjust the executable path 
 <code>Get-Content -Raw .\\{escape(receipt["project_id"])}-timing.json | &amp; "$env:ProgramFiles\\Skeleton\\SkeletonOffline.exe" scene-schedule --trusted-local-operator --project {escape(receipt["project_id"])} --expected-source {receipt["source_digest"]} --expected-session {receipt["session_digest"]} --schedule -</code>
 </details></main>
 <script type="application/json" id="initial">{config}</script>
-<script>const maxTicks = {MAX_TOTAL_TICKS};{_SCRIPT}</script></body></html>""".encode(), receipt)
+<script>{script}</script></body></html>""".encode(), receipt)
 
 
 _STYLE = """
@@ -78,7 +82,6 @@ button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{o
 """
 
 _SCRIPT = """
-'use strict';
 const proof = JSON.parse(document.querySelector('#initial').textContent);
 const form = document.querySelector('#planner'), save = document.querySelector('#save');
 const rows = [...form.querySelectorAll('section')], label = document.querySelector('#length');
@@ -121,7 +124,10 @@ function calculate() {
 }
 form.addEventListener('submit', e => e.preventDefault());
 form.addEventListener('input', calculate);
-form.addEventListener('reset', () => queueMicrotask(calculate));
+form.querySelector('#reset-timing').addEventListener('click', () => {
+  form.reset();
+  calculate();
+});
 save.addEventListener('click', () => {
   const request = calculate();
   if (!request) return;
