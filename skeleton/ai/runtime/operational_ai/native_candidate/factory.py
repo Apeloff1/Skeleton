@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
+from ..model.gguf.file_guard import is_artifact_path
 
 from skeleton.ai.model_runtime.native_llm_runtime import NativeLLMRuntime
 from .candidate_receipt import CandidateReceipt
@@ -48,9 +49,9 @@ def train_native(
     *, code_sha256: str, output_directory: Path, state_directory: Path,
 ) -> FactoryResult:
     sha(code_sha256, "code")
-    if type(output_directory) is not Path or not output_directory.is_absolute():
+    if not is_artifact_path(output_directory):
         deny("output-root")
-    if type(state_directory) is not Path or not state_directory.is_absolute():
+    if not is_artifact_path(state_directory):
         deny("state-root-required")
     with model_training_fence(state_directory, plan.expected_base_model_sha256):
         engine = CandidateTrainer(champion, plan, trainer_code_digest=code_sha256)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import stat
+from ..model.gguf.file_guard import is_artifact_path, open_private_artifact_root
 
 from .errors import deny
 from .strict import bytes_sha
@@ -15,18 +15,12 @@ from .trainer import CandidateTrainingResult
 
 
 def _root(directory: Path) -> int:
-    from ..model.gguf.file_guard import open_trusted_root
-    if type(directory) is not Path or not directory.is_absolute():
+    if not is_artifact_path(directory):
         deny("candidate-root")
     try:
-        fd = open_trusted_root(directory)
+        return open_private_artifact_root(directory, create=True)
     except (OSError, ValueError):
         deny("candidate-parent-unsafe")
-    mode = os.fstat(fd)
-    if not stat.S_ISDIR(mode.st_mode) or mode.st_mode & 0o077 or mode.st_uid != os.geteuid():
-        os.close(fd)
-        deny("candidate-root-private")
-    return fd
 
 
 def _write_new(fd: int, name: str, data: bytes) -> None:
@@ -69,7 +63,6 @@ def publish(result: CandidateTrainingResult, directory: Path) -> dict:
         deny("candidate-checkpoint-model-mismatch")
     digest = bytes_sha(raw)
     leaf = digest + ".native.json"
-    directory.mkdir(mode=0o700, parents=False, exist_ok=True)
     root_fd = _root(directory)
     try:
         # Do not silently accept a different artifact at an existing name.

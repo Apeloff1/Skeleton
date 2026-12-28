@@ -11117,6 +11117,9 @@
       "mechanic_cli": "skeleton/app/mechanic_build.py",
       "jeeves_expedition": "skeleton/app/jeeves_studio_tools.py",
       "dragon_game": "skeleton/app/dragon_tools.py",
+      "world_tools": "skeleton/app/world_tools.py",
+      "scene_schedule": "skeleton/app/scene_schedule.py",
+      "scene_editor": "skeleton/app/scene_editor.py",
       "local_operators": "skeleton/app/local_operators.py",
       "creator_commands": "skeleton/app/creator_cli.py",
       "creator_desktop": "skeleton/app/creator_desktop.py",
@@ -11141,6 +11144,8 @@
       "POST /api/game-studio-tools/mechanics/preview",
       "POST /api/game-studio-tools/mechanics/build",
       "python -m skeleton app mechanic-game",
+      "python -m skeleton app world-tools",
+      "python -m skeleton app scene-schedule",
       "python -m skeleton app model-lab",
       "python -m skeleton app godot-check",
       "python -m skeleton app creator",
@@ -11159,7 +11164,7 @@
     ],
     "operator_tools": {
       "authority": "The app delegates to the original local operators. No implicit operator acknowledgement, account, model, source review, activation or execution of project input. Static file evidence cannot establish activation or grant a mirror execution authority.",
-      "tests": ["tests/test_app_creator_desktop.py", "tests/test_app_local_operators.py", "tests/test_app_jeeves_studio_tools.py", "tests/test_app_dragon_tools.py", "tests/test_app_story_tools.py", "tests/test_app_mechanic_build.py", "tests/test_game_builder_system_editor_assembly.py", "tests/test_tracked_runtime_trace.py"]
+      "tests": ["tests/test_app_scene_schedule.py", "tests/test_offline_world_commands.py", "tests/test_installed_native_custody.py", "tests/test_studio_world_dependency_editor.py", "tests/test_app_creator_desktop.py", "tests/test_app_local_operators.py", "tests/test_app_jeeves_studio_tools.py", "tests/test_app_dragon_tools.py", "tests/test_app_story_tools.py", "tests/test_app_mechanic_build.py", "tests/test_game_builder_system_editor_assembly.py", "tests/test_tracked_runtime_trace.py"]
     },
     "mechanic_game_export": {
       "roles": ["editor", "admin"],

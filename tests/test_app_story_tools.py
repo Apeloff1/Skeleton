@@ -62,7 +62,7 @@ def test_export_and_replay_complete_story_with_derived_challenge(tmp_path, capsy
             assert sha256(archive.read(name)).hexdigest() == digest
         assert archive.read("captions.vtt").startswith(b"WEBVTT")
         assert json.loads(archive.read("maze.json"))["html_sha256"] == report["files"]["maze.html"]
-        for page in ("walk", "story", "maze", "campaign", "routes"):
+        for page in ("walk", "story", "maze", "campaign", "routes", "rehearsal"):
             assert f'href="{page}.html"'.encode() in archive.read("index.html")
         assert b"Content-Security-Policy" in archive.read("story.html")
         assert b"patrol_by_stage" in archive.read("walk.html")
@@ -137,3 +137,22 @@ def test_disagreement_between_walk_and_transcript_refuses_export(monkeypatch, tm
                         lambda *a, **kw: {**execute(*a, **kw), "source_digest": "0" * 64})
     assert run_app_cli(["story", CURRENT, TRUST, "--out", str(tmp_path / "failed.zip")]) == 2
     assert not list(tmp_path.iterdir())
+
+@pytest.mark.parametrize("project", [ORIGINAL, CURRENT, "studio_aerial_traversal_amber_highlands"])
+def test_offline_rehearsal_matches_installed_schedule(project, capsys):
+    from io import BytesIO
+    from skeleton.app.scene_editor import render_rehearsal
+
+    with pytest.raises(PermissionError):
+        render_rehearsal(read_blueprint(project), authorized=1)
+    payload, report = _build(project, campaign=False, maze=False, authorized=True)
+    with ZipFile(BytesIO(payload)) as archive:
+        receipt = json.loads(archive.read("rehearsal.json"))
+        page = archive.read("rehearsal.html").decode()
+        assert page.count("<section>") == receipt["scene_count"] == report["stages"]
+        assert receipt["quest_source_digest"] == report["source_digest"]
+        assert receipt["source_digest"] in page and receipt["session_digest"] in page
+        assert "Content-Security-Policy" in page and "Save timing JSON" in page
+        assert "rehearsal.html" in archive.read("index.html").decode()
+    assert run_app_cli(["scene-schedule", TRUST, "--project", project, "--example"]) == 0
+    assert json.loads(capsys.readouterr().out) == receipt

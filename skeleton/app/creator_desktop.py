@@ -98,7 +98,7 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
         summary = (
             f"{result['title']}\n{result['project_id']}\n\n"
             f"{result['stages']} story stages   /   {result['walk_moves']} replayed steps\n\n"
-            f"Play opens the interactive story. Save ZIP to keep the walkable world and all additions.\n\n"
+            f"Play opens the interactive story. Save ZIP to edit scene timing and explore the world.\n\n"
             "Included files\n" + "\n".join(sorted(result["files"]))
         )
     else:
@@ -223,7 +223,7 @@ _HELP = {
     STORY: (
         "Interactive story\n\nChoose a genre and biome to explore the installed collection. "
         "Preview checks the authored stages and replays a walk through the world.\n\n"
-        "Play opens the branching story. The ZIP also includes the walkable world, transcripts "
+        "Play opens the branching story. The ZIP also includes the walkable world, scene timing editor, transcripts "
         "and any compatible route challenge or maze you add."
     ),
 }

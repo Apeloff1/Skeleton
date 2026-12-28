@@ -403,6 +403,23 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $DragonZip -PathType Le
 }
 & $ConsoleExe story --list --json | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Frozen story catalog could not be opened" }
+$WorldProject = "studio_arena_fighting_glacial_fjord"
+$WorldPreview = & $ConsoleExe world-tools --trusted-local-operator --example $WorldProject
+if ($LASTEXITCODE -ne 0) { throw "Frozen Jeeves world preview failed" }
+$WorldProof = $WorldPreview | ConvertFrom-Json
+if ($WorldProof.proof_digest -cnotmatch '^[a-f0-9]{64}$' -or
+    $WorldProof.file_write_performed -ne $false -or
+    $WorldProof.graph.steps[0].request.arguments.project_id -cne $WorldProject) {
+    throw "Frozen Jeeves world preview did not verify the requested project"
+}
+$ScenePreview = & $ConsoleExe scene-schedule --trusted-local-operator --project $WorldProject --example
+if ($LASTEXITCODE -ne 0) { throw "Frozen scene schedule preview failed" }
+$SceneProof = $ScenePreview | ConvertFrom-Json
+if ($SceneProof.schedule_digest -cnotmatch '^[a-f0-9]{64}$' -or
+    $SceneProof.file_write_performed -ne $false -or $SceneProof.replay_verified -ne $true -or
+    $SceneProof.project_id -cne $WorldProject -or $SceneProof.scene_count -lt 1) {
+    throw "Frozen scene schedule did not replay the requested project"
+}
 Copy-Item -LiteralPath $ConsoleExe -Destination (Join-Path $PayloadDir "SkeletonOffline.exe") -Force
 } finally {
     Pop-Location

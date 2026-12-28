@@ -1,6 +1,7 @@
 """Trusted immutable checkpoint -> actual native challenge segment -> score."""
 from __future__ import annotations
 from pathlib import Path
+from ..model.gguf.file_guard import is_artifact_path
 from .private_checkpoint import restore
 from .challenge_runner import evaluate_segment
 from .challenge_score import score
@@ -13,7 +14,7 @@ def probe(
     directory:Path,checkpoint_sha256:str,*,model_sha256:str,
     tokenizer_sha256:str,start:int=0,count:int=24,max_new_tokens:int=32,
 )->dict:
-    if type(directory) is not Path or not directory.is_absolute():
+    if not is_artifact_path(directory):
         reject("probe-trusted-directory")
     for label,value in (
         ("checkpoint",checkpoint_sha256),("model",model_sha256),

@@ -5,9 +5,9 @@ The live serving model is still protected by immutable cloning.
 """
 from __future__ import annotations
 from contextlib import contextmanager
-import fcntl
 import os
 from pathlib import Path
+from ..model.gguf.file_guard import is_artifact_path, open_private_artifact_root
 import stat
 import time
 
@@ -20,16 +20,15 @@ def model_training_fence(
     state_directory: Path, model_sha256: str, *,
     deadline_ms: int = 20000,
 ):
-    from ..model.gguf.file_guard import open_trusted_root
     sha(model_sha256, "lock-model")
     number(deadline_ms, "lock-deadline", 1, 60000)
-    if type(state_directory) is not Path or not state_directory.is_absolute():
+    if not is_artifact_path(state_directory):
         deny("lock-root")
-    root = open_trusted_root(state_directory)
+    if os.name != "posix":
+        deny("lock-posix-required")
+    import fcntl
+    root = open_private_artifact_root(state_directory)
     try:
-        info = os.fstat(root)
-        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.geteuid():
-            deny("lock-private-root")
         leaf = "model_training_" + model_sha256[:32] + ".lock"
         fd = os.open(leaf, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=root)

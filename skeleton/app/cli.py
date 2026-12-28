@@ -35,6 +35,8 @@ def _parser() -> argparse.ArgumentParser:
     creator_cli.add_creator_parsers(sub)
     # These installed tools parse their own arguments before the assembly parser.
     for name, help_text in (
+        ("world-tools", "preview, execute and replay reviewed Jeeves world graphs"),
+        ("scene-schedule", "compile and verify private story scene schedules"),
         ("model-lab", "check AI policies and measure or train offline model candidates"),
         ("paths", "trace pinned source files and verify their declared mirrors"),
         ("workspace", "manage original projects, review edits and archive demos"),
@@ -450,6 +452,12 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
     arguments = list(argv or ())
     if arguments:
         name, rest = arguments[0], arguments[1:]
+        if name == "world-tools":
+            from skeleton.app.world_tools import main as worlds
+            return worlds(rest)
+        if name == "scene-schedule":
+            from skeleton.app.scene_schedule import main as scene
+            return scene(rest)
         if name == "model-lab":
             from skeleton.app.local_operators import model_lab
             return model_lab(rest)

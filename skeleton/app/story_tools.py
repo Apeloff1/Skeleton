@@ -82,6 +82,7 @@ def _index(title: str, premise: str, files: dict[str, bytes]) -> bytes:
          "adds an A or B to your ending. Its checkpoints belong to this challenge alone."),
         ("maze.html", "Collect and escape", "Try the standalone maze built from this setting."),
         ("routes.html", "Read the route report", "Inspect the ending checks for the challenge."),
+        ("rehearsal.html", "Rehearse the scenes", "Read cast cues, adjust scene timing and save your edits."),
         ("reading.md", "Read the story script", "The accompanying captions.vtt uses estimated reading times."),
     ]
     cards = "".join(
@@ -139,6 +140,9 @@ def _build(project: str, *, campaign: bool, maze: bool, authorized: bool) -> tup
         "setting.svg": render_environment_svg(documents),
         "playthrough.json": _json({"walk": walk, "health": health, "transcript": transcript}),
     }
+    from skeleton.app.scene_editor import render_rehearsal
+    files["rehearsal.html"], timetable = render_rehearsal(documents, authorized=authorized)
+    files["rehearsal.json"] = _json(timetable)
     # The canon proof required for captions supports only goal/decision acts.
     if "goal" in documents["narrative"]["plot_beats"][0]:
         captions = compile_story_accessibility(documents, authorized=True)

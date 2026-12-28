@@ -170,6 +170,35 @@ The campaign option creates a separate version with eight choice routes and
 a route guide. The original story remains available. The maze is optional.
 Use `--trusted-local-operator` only for local actions you intend to authorize.
 
+Choose **Rehearse the scenes** in the exported story to see the cast and
+adjust the reading time, earliest start and actor break. The editor keeps
+the quest order intact. It saves a timing JSON file and shows the exact
+PowerShell command to check it against the installed story. On older
+three-act projects, the guide or witness leads the first and last scenes.
+The opposing character leads the middle one. These assignments leave the
+original story and existing saves unchanged.
+
+### Preview a world graph and its scene schedule
+
+These commands print JSON without writing files. The Windows console
+accepts the same arguments after `SkeletonOffline.exe` in place of
+`python -m skeleton app`.
+
+```sh
+python -m skeleton app world-tools --trusted-local-operator --catalog
+python -m skeleton app world-tools --trusted-local-operator --example studio_arena_fighting_glacial_fjord
+python -m skeleton app scene-schedule --trusted-local-operator --project studio_arena_fighting_glacial_fjord --example
+```
+
+Review the example first. Run `world-tools` with its `graph` JSON as
+`--graph` and its `catalog_digest` as `--expected-catalog`. For a rehearsal,
+pass the example's `source_digest` and `session_digest` as `--expected-source`
+and `--expected-session` and pipe the edited timing JSON to `--schedule -`.
+The result includes the timeline in seconds when using the story editor.
+Publishing and restoring private receipts through these commands requires
+a POSIX filesystem with directory descriptor support. Use a fresh private
+directory for each publication.
+
 Run `python -m skeleton app workspace --help` to manage projects and reviewed
 edits, `quest-director --help` to author quests, or `dragon-almanac --help`
 to work with owner-scoped evidence. The existing model operators are available

@@ -55,15 +55,31 @@ def regular_beneath(root_fd:int, relative:str, expected_size:int)->Iterator[int]
         os.close(fd)
 
 
+def is_artifact_path(path: object) -> bool:
+    """Accept concrete native pathlib objects, never wrappers or traversal."""
+    # Path() constructs a platform-specific class, e.g. PosixPath on Linux.
+    return (type(path) is type(Path()) and path.is_absolute()
+            and path != path.parent and ".." not in path.parts
+            and not str(path).startswith(("//", "\\\\")))
+
+
+@contextmanager
+def private_artifact_file(root_fd: int, leaf: str, expected_size: int) -> Iterator[int]:
+    """Require owner-private files in addition to the ordinary shard checks."""
+    with regular_beneath(root_fd, leaf, expected_size) as fd:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise GGUFManifestError("artifact file must be owner-private")
+        yield fd
+
+
 def open_private_artifact_root(directory: Path, *, create: bool = False) -> int:
     """Open an owner-private artifact directory, optionally creating one leaf.
 
     Reuse trusted ancestor traversal; creation/open both anchor to the same
     parent descriptor. No path-based mkdir before custody validation.
     """
-    if not isinstance(directory, Path) or not directory.is_absolute():
-        raise GGUFManifestError("artifact directory must be an absolute path")
-    if ".." in directory.parts or directory == directory.parent:
+    if not is_artifact_path(directory):
         raise GGUFManifestError("unsafe artifact directory")
     parent_fd = open_trusted_root(directory.parent)
     child_fd = None

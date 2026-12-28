@@ -36,7 +36,8 @@ def _parser() -> argparse.ArgumentParser:
         prog="SkeletonOffline",
         description="Build games offline or run Skeleton AI using a trusted local checkpoint or GGUF deployment.",
         epilog="Run SkeletonOffline creator for the desktop builder. Other standalone commands include "
-               "expedition, dragon-game, story, mechanic-game, inspect-build and godot-check. "
+               "expedition, dragon-game, story, world-tools, scene-schedule, mechanic-game, "
+               "inspect-build and godot-check. "
                "Use a command followed by --help for its options.",
     )
     source = parser.add_mutually_exclusive_group()
@@ -102,8 +103,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     from . import creator_cli
     arguments = list(sys.argv[1:] if argv is None else argv)
     # Keep generated games entirely separate from model and workspace options.
-    if arguments and arguments[0] in creator_cli.COMMANDS:
-        return creator_cli.console(arguments)
+    if arguments:
+        command, rest = arguments[0], arguments[1:]
+        if command == "world-tools":
+            from .world_tools import main as worlds
+            return worlds(rest)
+        if command == "scene-schedule":
+            from .scene_schedule import main as scene
+            return scene(rest)
+        if command in creator_cli.COMMANDS:
+            return creator_cli.console(arguments)
     args = _parser().parse_args(arguments)
     library_mode = args.index_dir is not None or args.search is not None
     snapshot_mode = bool(
