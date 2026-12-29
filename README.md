@@ -118,14 +118,28 @@ Python installation run `python -m skeleton app creator`. Choose a game,
 set the controls, review the preview and play or save a new ZIP. The desktop
 uses your local browser for play. No account or running model is required.
 
-- **Jeeves Expedition** offers 108 combinations of era, starting kit, map size
-  and difficulty. Set the room count, signal and seed. Preview replays a
-  route before export. Use the arrow keys or WASD to move.
+- **Jeeves Expedition** has 108 combinations of era, starting kit, map size
+  and difficulty. Select a contract for extra goals. Try a speedrun, avoid
+  damage, pursue salvage, collect signal shards or take on sentinels.
+  Seeded contracts mix objectives. Each preview replays a winning route.
 - **Dragon Original** builds a platformer, action game or exploration map.
-  Save the archive and open `studio.html` to edit the level. Press T in a
-  playtest to save the feedback log.
-- **Studio Story** lets you browse the installed genre and biome catalog
-  and add a route challenge or maze to the story.
+  Select **Level editor** under **Open**. Paint tiles, play the result
+  and choose **Export Map**. Use **Edited map** in the desktop app to
+  reopen that JSON file with the same base settings. Preview it again
+  before saving. The ZIP includes a browser game and `godot/project.godot`.
+- **Studio Story** opens the story, walkable world or rehearsal directly.
+  Enable the route challenge for eight routes and their guide. Select the
+  maze for a separate collectible game.
+- **Mechanic Lab** offers 7,248 variants across 144 families. Choose a
+  family, adjust the inputs and preview the results alongside the defaults.
+  **Try challenge** plays the field question in your browser. To play the
+  full platformer, puzzle, shooter or roguelike, extract the saved ZIP,
+  import `project.godot` into Godot 4 and press F5. Press H and then J
+  to open the challenge in the game.
+
+Switching tabs preserves your settings until you close the window. A change
+to the design clears your acceptance. The **Open** menu selects an activity
+from the same reviewed ZIP without changing the design.
 
 The Windows console also accepts the following creator commands. Replace
 `python -m skeleton app` with the path to `SkeletonOffline.exe` in the install
@@ -133,7 +147,7 @@ folder. Choose a writable output folder outside Program Files.
 
 ```sh
 python -m skeleton app creator --check
-python -m skeleton app expedition --seed 84 --rooms 5 --era crystal --kit runner --out lighthouse.zip
+python -m skeleton app expedition --contract seeded --seed 84 --rooms 5 --era crystal --kit runner --out lighthouse.zip
 python -m skeleton app dragon-game --trusted-local-operator --original --genre exploration --rooms 6 --json
 python -m skeleton app godot-check --cases
 ```

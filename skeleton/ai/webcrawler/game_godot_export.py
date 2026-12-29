@@ -37,11 +37,21 @@ var coyote := 0.0
 var air_jumps := 1
 var can_double_jump := false
 var can_dash := false
+var top_down := false
+var extent := Vector2.ZERO
 var dash_time := 0.0
 var dash_cooldown := 0.0
 
 func _physics_process(delta):
     var direction = Input.get_axis("move_left", "move_right")
+    if direction != 0:
+        facing = signf(direction)
+    if top_down:
+        var axis = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+        velocity = velocity.move_toward(axis * move_speed, acceleration * delta)
+        move_and_slide()
+        position = position.clamp(Vector2(11, 14), extent - Vector2(11, 14))
+        return
     var target = direction * move_speed
     if dash_time <= 0.0:
         velocity.x = move_toward(velocity.x, target, (acceleration if direction else friction) * delta)
@@ -67,6 +77,7 @@ func _physics_process(delta):
         coyote = 0.0
     velocity.y = minf(650.0, velocity.y + gravity * delta)
     move_and_slide()
+    position.x = clampf(position.x, 11, extent.x - 11)
 
 func _draw():
     draw_rect(Rect2(Vector2(-11, -14), Vector2(22, 28)), Color("#7cc5ff"))
@@ -78,7 +89,7 @@ extends Node2D
 
 const TILE := 32.0
 var data: Dictionary = {}
-var solids: Array = []
+var hazards: Array[Rect2] = []
 var pickups: Array = []
 var foes: Array = []
 var player
@@ -90,6 +101,11 @@ var paused := false
 var won := false
 var invincible := 0.0
 var hud: Label
+var top_down := false
+var collected := 0
+var defeated := 0
+var need_tokens := 0
+var need_defeats := 0
 
 func _ready():
     var raw = FileAccess.get_file_as_string("res://level.json")
@@ -98,6 +114,7 @@ func _ready():
         push_error("Invalid original level configuration")
         return
     data = parsed
+    top_down = data["genre"] == "exploration"
     _install_actions()
     var physics = data["physics"]
     lives = int(physics["max_lives"])
@@ -114,12 +131,23 @@ func _ready():
                 goal = Rect2(pos + Vector2(8, 2), Vector2(16, 30))
             "collectible":
                 pickups.append({"pos": pos + Vector2(8, 8), "active":true})
+            "hazard":
+                hazards.append(Rect2(pos, Vector2(TILE, TILE)))
             "enemy":
                 foes.append({"pos":pos + Vector2(4,6),
                     "home":pos.x+4.0,"dir":1.0,"active":true})
+    if data["genre"] == "action":
+        need_tokens = mini(4, pickups.size())
+        need_defeats = mini(2, foes.size())
+    elif data["genre"] == "puzzle":
+        need_tokens = pickups.size()
     player = CharacterBody2D.new()
     player.set_script(load("res://player.gd"))
     player.position = spawn
+    player.top_down = top_down
+    player.extent = Vector2(data["width"], data["height"]) * TILE
+    if top_down:
+        player.motion_mode = CharacterBody2D.MOTION_MODE_FLOATING
     var col = CollisionShape2D.new()
     var shape = RectangleShape2D.new()
     shape.size = Vector2(22, 28)
@@ -151,6 +179,8 @@ func _install_actions():
     var bindings = {
         "move_left": [KEY_A, KEY_LEFT],
         "move_right": [KEY_D, KEY_RIGHT],
+        "move_up": [KEY_W, KEY_UP],
+        "move_down": [KEY_S, KEY_DOWN],
         "jump": [KEY_SPACE, KEY_W, KEY_UP],
         "dash": [KEY_SHIFT],
         "attack": [KEY_J, KEY_K],
@@ -163,7 +193,8 @@ func _install_actions():
         for key in bindings[action]:
             var ev = InputEventKey.new()
             ev.physical_keycode = key
-            InputMap.action_add_event(action, ev)
+            if not InputMap.action_has_event(action, ev):
+                InputMap.action_add_event(action, ev)
 
 func _solid(pos: Vector2):
     var body = StaticBody2D.new()
@@ -176,10 +207,11 @@ func _solid(pos: Vector2):
     add_child(body)
 
 func _unhandled_input(event):
-    if event.is_action_pressed("pause"):
+    if event.is_action_pressed("pause") and not won and lives > 0:
         paused = not paused
         if is_instance_valid(player):
             player.set_physics_process(not paused)
+            _update_hud()
     if event.is_action_pressed("restart"):
         get_tree().reload_current_scene()
 
@@ -192,50 +224,74 @@ func _physics_process(delta):
     var player_box = Rect2(player.position - Vector2(11,14), Vector2(22,28))
     var striking = Input.is_action_just_pressed("attack")
     var attack_box = Rect2(player.position + Vector2(12,-11), Vector2(27,23))
-    if player.velocity.x < 0:
+    if player.facing < 0:
         attack_box.position.x = player.position.x - 39
+    for hazard in hazards:
+        if hazard.intersects(player_box) and invincible <= 0.0:
+            _damage()
+            _update_hud()
+            return
     for item in pickups:
         if item["active"] and player_box.intersects(Rect2(item["pos"], Vector2(16,16))):
             item["active"] = false
             score += 10
+            collected += 1
     for foe in foes:
         if not foe["active"]:
             continue
         var pos: Vector2 = foe["pos"]
-        var direction: float = foe["dir"]
-        var proposal = pos + Vector2(direction * 42.0 * delta, 0)
-        var next_cell = Vector2i(int((proposal.x + (20 if direction>0 else 0))/TILE),
-            int((proposal.y+30)/TILE))
-        if absf(proposal.x - float(foe["home"])) > 64.0 or not _is_floor(next_cell):
-            foe["dir"] = -direction
+        var speed = float(data["physics"]["enemy_speed"]) * TILE
+        if top_down:
+            var towards: Vector2 = player.position - pos - Vector2(12,13)
+            if towards.length() < TILE * 8:
+                var step = towards.normalized() * speed * delta
+                if _open_box(pos + Vector2(step.x,0)):
+                    pos.x += step.x
+                if _open_box(pos + Vector2(0,step.y)):
+                    pos.y += step.y
+                foe["pos"] = pos
         else:
-            foe["pos"] = proposal
+            var direction: float = foe["dir"]
+            var proposal = pos + Vector2(direction * speed * delta, 0)
+            var next_cell = Vector2i(int((proposal.x + (23 if direction>0 else 0))/TILE),
+                int((proposal.y+30)/TILE))
+            if (absf(proposal.x - float(foe["home"])) > 64.0
+                    or not _is_floor(next_cell) or not _open_box(proposal)):
+                foe["dir"] = -direction
+            else:
+                foe["pos"] = proposal
         var hitbox = Rect2(foe["pos"], Vector2(24,26))
-        if striking and hitbox.intersects(attack_box):
+        if striking and (hitbox.intersects(attack_box) or hitbox.intersects(player_box)):
             foe["active"] = false
+            defeated += 1
             score += 50
             continue
         if hitbox.intersects(player_box) and invincible<=0.0:
-            if player.velocity.y>0 and player.position.y<foe["pos"].y:
+            if not top_down and player.velocity.y>0 and player.position.y<foe["pos"].y:
                 foe["active"] = false
+                defeated += 1
                 score += 100
                 player.velocity.y = -220
             else:
                 _damage()
+                _update_hud()
+                return
     if player.position.y > float(data["height"])*TILE+TILE:
         _damage()
-    if player_box.intersects(goal):
-        var locked = false
-        if data.get("genre","") == "puzzle":
-            for item in pickups:
-                if item["active"]:
-                    locked = true
-                    break
-        if not locked:
-            won = true
-            score += 250
+    if player_box.intersects(goal) and collected >= need_tokens and defeated >= need_defeats:
+        won = true
+        player.set_physics_process(false)
+        score += 250
     _update_hud()
     queue_redraw()
+
+func _open_box(pos: Vector2) -> bool:
+    if (pos.x < 0 or pos.y < 0 or pos.x+24 > data["width"]*TILE or pos.y+26 > data["height"]*TILE):
+        return false
+    for corner in [Vector2.ZERO, Vector2(23,0), Vector2(0,25), Vector2(23,25)]:
+        if _is_floor(Vector2i((pos + corner) / TILE)):
+            return false
+    return true
 
 func _is_floor(cell: Vector2i) -> bool:
     if cell.x < 0 or cell.x >= int(data["width"]) or cell.y < 0 or cell.y >= int(data["height"]):
@@ -261,12 +317,12 @@ func _update_hud():
         status = "  |  Game Over! Press R"
     elif paused:
         status = "  |  Paused"
-    var pending = 0
-    for item in pickups:
-        if item["active"]:
-            pending += 1
-    var puzzle_hint = ("  Tokens: %s" % pending) if data.get("genre","") == "puzzle" else ""
-    hud.text = "Score: %s  Lives: %s  J: Attack%s%s" % [score, lives, puzzle_hint, status]
+    var objective = ""
+    if need_tokens > 0:
+        objective += "  Tokens %s/%s" % [mini(need_tokens,collected),need_tokens]
+    if need_defeats > 0:
+        objective += "  Defeat %s/%s" % [mini(need_defeats,defeated),need_defeats]
+    hud.text = "Score: %s  Lives: %s  J: Attack%s%s" % [score, lives, objective, status]
 
 func _draw():
     if data.is_empty():
@@ -278,13 +334,18 @@ func _draw():
             if data["collision"][y][x] == 1:
                 draw_rect(Rect2(x*TILE,y*TILE,TILE,TILE), Color("#344765"))
                 draw_rect(Rect2(x*TILE,y*TILE,TILE,4), Color("#78b1c8"))
+    for hazard in hazards:
+        draw_rect(hazard, Color("#a03c5b"))
+        draw_line(hazard.position, hazard.end, Color("#ffcc98"), 3)
+        draw_line(hazard.position + Vector2(TILE,0), hazard.position + Vector2(0,TILE), Color("#ffcc98"), 3)
     for item in pickups:
         if item["active"]:
             draw_circle(item["pos"]+Vector2(8,8),8,Color("#f8ca55"))
     for foe in foes:
         if foe["active"]:
             draw_rect(Rect2(foe["pos"], Vector2(24,26)), Color("#e66d77"))
-    draw_rect(goal, Color("#7ce4b2"))
+    var unlocked = collected >= need_tokens and defeated >= need_defeats
+    draw_rect(goal, Color("#7ce4b2") if unlocked else Color("#cb9261"))
 '''
 
 
@@ -318,6 +379,10 @@ def compile_godot_project(blueprint: GameBlueprint) -> GodotProject:
         '[rendering]\nrenderer/rendering_method="gl_compatibility"\n'
         'renderer/rendering_method.mobile="gl_compatibility"\n'
     ).encode()
+    movement = ("WASD or arrow keys to explore." if blueprint.genre == "exploration"
+                else "A/D or left/right arrows to move. Space/W jumps.")
+    if "dash" in blueprint.mechanics:
+        movement += " Shift to dash."
     files=(
         ("project.godot",project),
         ("main.tscn",_MAIN_SCENE.encode()),
@@ -326,7 +391,8 @@ def compile_godot_project(blueprint: GameBlueprint) -> GodotProject:
         ("level.json",json.dumps(scene,sort_keys=True,indent=2).encode()),
         ("README.md",(
             "# Original game project\nOpen project.godot with Godot 4.\n"
-            "Arrow keys or A/D move, Space/W jumps, P pauses, R restarts.\n"
+            f"{movement} J attacks, P pauses, R restarts.\n"
+            "Finish any listed objectives, then reach the green goal. Crossed tiles cause damage.\n"
             "All graphics are drawn procedurally; no third-party game assets.\n"
             f"Blueprint: {blueprint.fingerprint}\n"
         ).encode()),

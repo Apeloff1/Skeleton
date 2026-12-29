@@ -14,6 +14,8 @@ from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import sqlite3
@@ -41,6 +43,8 @@ def add_dragon_parser(sub) -> None:
     parser.add_argument("--rooms", type=int, help="2–20 connected exploration rooms (default 8)")
     parser.add_argument("--pickups", default=8, type=int, help="0–40 tokens")
     parser.add_argument("--enemies", default=3, type=int, help="0–12 opponents")
+    parser.add_argument("--map", type=Path, dest="level_map", metavar="game-level.json",
+                        help="apply tile changes exported from this exact Dragon template")
     parser.add_argument("--feedback", type=Path, help="tune this level with its local T-key playtest log")
     parser.add_argument("--accept-plan", metavar="DIGEST", help="confirm the exact preview digest")
     parser.add_argument("--out", type=Path, help="new ZIP destination, only with --accept-plan")
@@ -149,6 +153,34 @@ def _level(args, guidance):
     return populate_game_level(base, pickups=args.pickups, enemies=args.enemies), extra
 
 
+def _import_map(level, path):
+    from skeleton.ai.webcrawler.game_scale_studio import MAP_LIMIT, apply_studio_map
+
+    def snapshot(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    try:
+        before = path.lstat()
+        if (not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAP_LIMIT
+                or getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("invalid map file")
+        flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or snapshot(before) != snapshot(opened):
+                raise ValueError("map changed")
+            payload = stream.read(MAP_LIMIT + 1)
+            if (len(payload) != before.st_size or snapshot(os.fstat(stream.fileno())) != snapshot(before)
+                    or snapshot(path.lstat()) != snapshot(before)):
+                raise ValueError("map changed")
+        edited = apply_studio_map(level, payload)
+    except (ValueError, OSError) as exc:
+        raise _InputError("Use an unmodified editor export from this template with reachable objectives.") from exc
+    return edited, {"source_blueprint": level.fingerprint, "sha256": sha256(payload).hexdigest(),
+                    "changed_tiles": sum(a != b for a, b in zip("".join(level.grid), "".join(edited.grid)))}
+
+
 def _tune(level, path):
     from skeleton.ai.webcrawler.game_scale_feedback import (
         analyze_player_feedback, decode_play_sessions, tune_game_from_feedback,
@@ -174,20 +206,27 @@ def _build(args):
     _validate(args)
     guidance = _guidance(args)
     level, control = _level(args, guidance)
+    source = level.fingerprint
+    edited = None
+    if getattr(args, "level_map", None) is not None:
+        level, edited = _import_map(level, args.level_map)
+    pickups = sum(row.count("C") for row in level.grid) if edited else args.pickups
+    enemies = sum(row.count("E") for row in level.grid) if edited else args.enemies
     feedback = None
     if args.feedback:
         level, feedback = _tune(level, args.feedback)
-    game = build_enhanced_game(level, theme=args.theme)
+    game = build_enhanced_game(level, theme=args.theme, source_blueprint=source, include_godot=True)
     if (game.balancing.missing_reachability or game.balancing.route_tiles < 2
-            or game.balancing.collectibles != args.pickups
-            or sum(row.count("E") for row in level.grid) != args.enemies
+            or game.balancing.collectibles != pickups
+            or sum(row.count("E") for row in level.grid) != enemies
             or sha256(game.archive).hexdigest() != game.fingerprint):
         raise _InputError("The generated map failed verification. Choose another seed.")
     plan = {
         "schema": "skeleton.app.dragon_game.v1", "title": level.title, "genre": level.genre,
         "seed": level.seed, "theme": args.theme, "blueprint": level.fingerprint,
         "rooms": (args.rooms or 8) if args.genre == "exploration" else None,
-        "pickups": args.pickups, "enemies": args.enemies, "route_tiles": game.balancing.route_tiles,
+        "map": edited, "godot_project": "godot/project.godot",
+        "pickups": pickups, "enemies": enemies, "route_tiles": game.balancing.route_tiles,
         "estimated_seconds": game.balancing.estimated_seconds, "recommendations": game.balancing.recommendations,
         "guidance": guidance, "suggested_control": control, "feedback": feedback,
         "archive_sha256": game.fingerprint, "bytes": len(game.archive),
@@ -228,10 +267,14 @@ def run_dragon(args) -> int:
                 for ref in result["guidance"]["references"]:
                     print(ref["mechanic"], ref["source_id"], ref["note_id"], "score", ref["score"])
                 print("Suggested control", result["suggested_control"] or "none, guidance only")
+            if result["map"]:
+                print("Edited tiles", result["map"]["changed_tiles"], "Map SHA-256", result["map"]["sha256"])
+            print("Pickups", result["pickups"], "Enemies", result["enemies"])
             if result["feedback"]:
                 print("Playtest adjustments", ", ".join(result["feedback"]["changes"]) or "none")
             if result["exported"]:
                 print("Extract the ZIP. Open index.html to play or studio.html to edit. Press T to save a playtest.")
+                print("Open godot/project.godot in Godot 4 to edit the native project.")
                 print("SHA-256", result["archive_sha256"])
             else:
                 print("After review, repeat with --accept-plan", result["plan_digest"], "--out NEW.zip")

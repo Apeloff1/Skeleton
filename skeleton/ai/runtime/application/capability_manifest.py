@@ -107,8 +107,8 @@ CAPABILITIES: Final[tuple[Capability, ...]] = (
     ),
     Capability(
         id="testing",
-        module="skeleton.testing",
-        description="In-tree test framework, scaffolds, and contract runners.",
+        module="skeleton.developer.contract_runner",
+        description="Developer scaffolds and local contract checks.",
     ),
     Capability(
         id="pipelines",

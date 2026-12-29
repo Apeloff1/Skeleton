@@ -31,7 +31,7 @@ _CAPABILITY_IMPORTERS = {
     "api": ("skeleton.api", lambda: import_module("skeleton.api")),
     "developer": ("skeleton.developer", lambda: import_module("skeleton.developer")),
     "deploy": ("skeleton.deploy", lambda: import_module("skeleton.deploy")),
-    "testing": ("skeleton.testing", lambda: import_module("skeleton.testing")),
+    "testing": ("skeleton.developer.contract_runner", lambda: import_module("skeleton.developer.contract_runner")),
     "pipelines": ("skeleton.forge.pipelines", lambda: import_module("skeleton.forge.pipelines")),
     "vault": ("skeleton.vault", lambda: import_module("skeleton.vault")),
     "retrieval": ("skeleton.retrieval", lambda: import_module("skeleton.retrieval")),

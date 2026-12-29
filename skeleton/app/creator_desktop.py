@@ -17,6 +17,11 @@ from skeleton.app import jeeves_studio_tools as expedition
 JEEVES = "Jeeves Expedition"
 DRAGON = "Dragon Original"
 STORY = "Studio Story"
+LAB = "Mechanic Lab"
+_STORY_PAGES = {
+    "Story": "story.html", "Walk the world": "walk.html", "Rehearse scenes": "rehearsal.html",
+    "Route challenge": "campaign.html", "Route guide": "routes.html", "Maze": "maze.html",
+}
 MAX_ZIP = 512 * 1024
 MAX_MEMBER = 1024 * 1024
 
@@ -29,6 +34,7 @@ class Review:
     payload: bytes | None = None
     dragon_options: tuple = ()
     plan: str = ""
+    activities: tuple[str, ...] = ("Game",)
 
 
 def _number(fields, name, low, high):
@@ -61,6 +67,12 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
         if (options["genre"] not in ("platformer", "action", "exploration")
                 or options["theme"] not in ("fantasy", "cyber", "desert", "ice", "forest", "space")):
             raise ValueError("invalid template")
+        if fields.get("level_map"):
+            path = Path(fields["level_map"])
+            if (not path.is_absolute() or str(path).startswith(("\\\\", "//"))
+                    or path.suffix.lower() != ".json" or ".." in path.parts):
+                raise ValueError("choose a local map")
+            options["level_map"] = path
         request = tuple(options.items())
         result = _dragon(request, authorized=authorized)
         rooms = f"   /   {result['rooms']} rooms" if result["rooms"] else ""
@@ -69,16 +81,29 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
             f"Seed {result['seed']}   /   {result['pickups']} pickups   /   {result['enemies']} enemies\n\n"
             f"{result['route_tiles']} route tiles   /   {result['estimated_seconds']} estimated seconds\n"
             + "\n".join(result["recommendations"]) + "\n\n"
-            "Original template only. The ZIP includes the level editor, assets and gameplay feedback controls.\n\n"
+            + ("Edited map verified. " if result["map"] else "")
+            + "The ZIP includes the level editor, game assets and a Godot 4 project in godot/.\n\n"
             "Plan digest\n" + result["plan_digest"]
         )
-        return Review(mode, summary, result["archive_sha256"], dragon_options=request, plan=result["plan_digest"])
-    if mode == JEEVES:
+        return Review(mode, summary, result["archive_sha256"], dragon_options=request, plan=result["plan_digest"],
+                      activities=("Game", "Level editor"))
+    activities = ("Game",)
+    if mode == LAB:
+        from skeleton.app.creator_mechanics import build
+
+        payload, summary = build(fields)
+        activities = ("Field challenge",)
+    elif mode == JEEVES:
         settings = {k: fields[k] for k in ("size", "era", "difficulty", "kit")}
         if settings["difficulty"] not in expedition.DIFFICULTIES:
             raise ValueError("invalid difficulty")
         settings.update(seed=_number(fields, "seed", 0, 2147483647), rooms=_number(fields, "rooms", 1, 10),
                         signal=_number(fields, "signal", 80, 100))
+        contract = fields.get("contract", "classic")
+        if contract not in expedition.CONTRACTS:
+            raise ValueError("invalid contract")
+        if contract != "classic":
+            settings["contract"] = contract
         game = expedition._build(settings)
         payload = expedition._archive(game)
         moves = sum(len(room["route"]) for room in game["rooms"])
@@ -88,6 +113,9 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
             f"Safe route replayed in {moves} moves\n{game['replay']['salvage']} salvage points\n\n"
             + "\n".join(f"{i:02}   {room['name']}   /   {room['turns']} moves   /   {len(room['loot'])} loot"
                         for i, room in enumerate(game["rooms"], 1))
+            + f"\n\n{contract.replace('_', ' ').title()} contract"
+            + "".join(f"\n{i:02}   {r['contract']['goal']}  +{r['contract']['bonus']} pts"
+                      for i, r in enumerate(game["rooms"], 1) if "contract" in r)
             + "\n\nCollect the rune and reach the exit. Use arrows or WASD. Trail reveals a safe route."
         )
     elif mode == STORY:
@@ -95,15 +123,16 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
 
         payload, result = _build(fields["project"], campaign=fields["campaign"] == "Include",
                                  maze=fields["maze"] == "Include", authorized=authorized)
+        activities = tuple(name for name, page in _STORY_PAGES.items() if page in result["files"])
         summary = (
             f"{result['title']}\n{result['project_id']}\n\n"
             f"{result['stages']} story stages   /   {result['walk_moves']} replayed steps\n\n"
-            f"Play opens the interactive story. Save ZIP to edit scene timing and explore the world.\n\n"
+            f"Select an activity to play, explore or edit scene timing.\n\n"
             "Included files\n" + "\n".join(sorted(result["files"]))
         )
     else:
         raise ValueError("unknown project")
-    return Review(mode, summary, hashlib.sha256(payload).hexdigest(), payload)
+    return Review(mode, summary, hashlib.sha256(payload).hexdigest(), payload, activities=activities)
 
 
 def _approved(review, authorized, accepted):
@@ -121,7 +150,7 @@ def _approved(review, authorized, accepted):
     return payload
 
 
-def _standalone(mode, payload):
+def _standalone(mode, payload, activity=None):
     """Only read fixed, bounded members of a freshly built, digest-checked archive."""
     with ZipFile(io.BytesIO(payload)) as bundle:
         def read(name):
@@ -135,11 +164,22 @@ def _standalone(mode, payload):
             return data
 
         if mode == STORY:
-            return read("story.html")
+            if activity is not None and activity not in _STORY_PAGES:
+                raise ValueError("unknown story activity")
+            content = read(_STORY_PAGES[activity or "Story"])
+            # An isolated rehearsal has no adjacent story index.
+            return content.replace('<a href="index.html">← Story activities</a>'.encode(), b"")
+        if mode == LAB:
+            from skeleton.app.creator_mechanics import challenge_page
+            from skeleton.forge.mechanic_game import CHALLENGE_PATH
+
+            return challenge_page(read(CHALLENGE_PATH))
         if mode == JEEVES:
             return read("index.html")
         if mode != DRAGON:
             raise ValueError("unknown project")
+        if activity == "Level editor":
+            return read("studio.html")
         from skeleton.ai.webcrawler.game_scale_integration import standalone_game_html
 
         files = [f"assets/{name}.svg" for name in ("hero", "enemy", "collectible", "portal")]
@@ -149,16 +189,19 @@ def _standalone(mode, payload):
         return standalone_game_html(html, tuple((name, read(name)) for name in files)).encode()
 
 
-def deliver(review: Review, target: Path | None, *, authorized: bool, accepted: bool) -> Path:
+def deliver(review: Review, target: Path | None, *, authorized: bool, accepted: bool,
+            activity: str | None = None) -> Path:
     from skeleton.app.mechanic_build import publish_archive
 
+    if activity is not None and (activity not in review.activities or target is not None):
+        raise ValueError("activity unavailable")
     payload = _approved(review, authorized, accepted)
     if target is not None:
         if str(target).startswith(("\\\\", "//")):
             raise ValueError("choose a local folder")
         publish_archive(target, payload)
         return target
-    data = _standalone(review.mode, payload)
+    data = _standalone(review.mode, payload, activity)
     # Keep this one page available to reload after closing the builder. Never
     # launch a selected destination, even if it contains a previous game.
     directory = Path(tempfile.mkdtemp(prefix="skeleton-play-")).absolute()
@@ -182,6 +225,7 @@ def _fields(mode, catalog):
             ("era", "Era", tuple(expedition.ERAS), "crystal"),
             ("kit", "Starting kit", tuple(expedition.KITS), "runner"),
             ("difficulty", "Difficulty", expedition.DIFFICULTIES, "normal"),
+            ("contract", "Contract", expedition.CONTRACTS, "classic"),
             ("size", "Map size", tuple(expedition.SIZES), "standard"),
             ("rooms", "Rooms", (1, 10), "5"),
             ("signal", "Signal", (80, 100), "90"),
@@ -196,7 +240,13 @@ def _fields(mode, catalog):
             ("pickups", "Pickups", (0, 40), "8"),
             ("enemies", "Enemies", (0, 12), "3"),
             ("seed", "Seed", None, "1"),
+            ("level_map", "Edited map", None, ""),
         ]
+    if mode == LAB:
+        from skeleton.app.creator_mechanics import options
+
+        return [("family", "Rule family", tuple(row["key"] for row in catalog), catalog[0]["key"]),
+                *options(catalog[0], "platformer")]
     genres = sorted({r["genre"] for r in catalog})
     biomes = sorted({r["biome"] for r in catalog})
     return [
@@ -218,13 +268,19 @@ _HELP = {
         "Original Canvas game\n\nDesign a platformer, action level or connected exploration world. "
         "Rooms apply to exploration only.\n\nChoose a plain title of up to 64 characters "
         "and a seed from 0 to 4294967295.\n\nThe ZIP includes an editable level and local playtest tools. "
-        "Play opens the standalone game."
+        "Open Level editor to paint tiles, export a map, then choose it here to rebuild."
     ),
     STORY: (
         "Interactive story\n\nChoose a genre and biome to explore the installed collection. "
         "Preview checks the authored stages and replays a walk through the world.\n\n"
         "Play opens the branching story. The ZIP also includes the walkable world, scene timing editor, transcripts "
         "and any compatible route challenge or maze you add."
+    ),
+    LAB: (
+        "Jeeves rule experiments\n\nChoose a family, variant and game style. "
+        "Tune the controls to compare your result with the default readings.\n\n"
+        "Preview creates an editable Godot 4 project. Try its field challenge "
+        "in your browser or save the ZIP to play the full game."
     ),
 }
 
@@ -238,6 +294,10 @@ class Creator:
 
         self.root = root
         self.catalog = ()
+        self.rules = ()
+        self.drafts = {}
+        self.rendered = None
+        self.activity = tk.StringVar(root)
         self.review = None
         self.busy = False
         self.revision = 0
@@ -249,7 +309,7 @@ class Creator:
         self.widgets = {}
         self.tabs = []
         root.title("Skeleton  /  Game Creator")
-        root.geometry("960x650")
+        root.geometry("1000x700")
         root.minsize(835, 615)
         root.configure(bg="#101a26")
         root.columnconfigure(0, weight=1, uniform="panels")
@@ -298,11 +358,17 @@ class Creator:
         scroll.pack(side="right", fill="y")
         self.text.configure(yscrollcommand=scroll.set)
         self.text.pack(expand=True, fill="both")
+        launch = ttk.Frame(right)
+        launch.grid(row=2, sticky="ew", pady=(0, 8))
+        launch.columnconfigure(1, weight=1)
+        ttk.Label(launch, text="Open").grid(row=0, column=0, padx=(0, 10))
+        self.chooser = ttk.Combobox(launch, textvariable=self.activity, state="disabled")
+        self.chooser.grid(row=0, column=1, sticky="ew")
         self.confirm = ttk.Checkbutton(right, text="I reviewed and accept this project plan",
                                        variable=self.accepted, command=self.buttons)
-        self.confirm.grid(row=2, sticky="w", pady=(0, 10))
+        self.confirm.grid(row=3, sticky="w", pady=(0, 10))
         actions = ttk.Frame(right)
-        actions.grid(row=3, sticky="ew")
+        actions.grid(row=4, sticky="ew")
         self.play = ttk.Button(actions, text="Play locally", command=lambda: self.export(True))
         self.save = ttk.Button(actions, text="Save ZIP...", command=lambda: self.export(False),
                                style="Action.TButton")
@@ -345,53 +411,97 @@ class Creator:
         self.text.configure(state="disabled")
         self.text.yview_moveto(0)
 
-    def switch(self):
+    def switch(self, *, reset_rule=False):
         import tkinter as tk
         from tkinter import ttk
 
         mode = self.mode.get()
+        if self.rendered and self.values:
+            self.drafts[self.rendered] = {k: v.get() for k, v in self.values.items()}
+        saved = self.drafts.get(mode, {})
+        if reset_rule:
+            saved = {k: saved[k] for k in ("family", "genre") if k in saved}
         for child in self.inputs.winfo_children():
             child.destroy()
+        for row in range(9):
+            self.inputs.rowconfigure(row, weight=0)
         self.values.clear()
         self.widgets.clear()
+        self.rendered = mode
         self.changed()
         if mode == STORY and not self.catalog:
             self.work(_catalog, self.loaded, "Loading the installed stories...")
             return
-        for i, (name, label, choices, default) in enumerate(_fields(mode, self.catalog)):
-            var = self.values[name] = tk.StringVar(self.root, default)
+        if mode == LAB and not self.rules:
+            from skeleton.app.creator_mechanics import catalog
+            self.work(catalog, self.loaded, "Loading Jeeves rules...")
+            return
+        fields = _fields(mode, self.rules if mode == LAB else self.catalog)
+        if mode == LAB:
+            from skeleton.app.creator_mechanics import options
+
+            rule = next((r for r in self.rules if r["key"] == saved.get("family")), self.rules[0])
+            fields[1:] = options(rule, saved.get("genre", "platformer"))
+        for i, (name, label, choices, default) in enumerate(fields):
+            var = self.values[name] = tk.StringVar(self.root, saved.get(name, default))
             self.inputs.rowconfigure(i, weight=1)
             if choices and isinstance(choices[0], int):
-                label += f"   {choices[0]}-{choices[1]}"
-                widget = ttk.Spinbox(self.inputs, from_=choices[0], to=choices[1], textvariable=var)
+                label += f"   {choices[0]} to {choices[1]}"
+                widget = ttk.Spinbox(self.inputs, from_=choices[0], to=choices[1], textvariable=var, width=11)
             elif choices:
-                widget = ttk.Combobox(self.inputs, values=choices, textvariable=var, state="readonly")
+                widget = ttk.Combobox(self.inputs, values=choices, textvariable=var, state="readonly", width=15)
             else:
-                widget = ttk.Entry(self.inputs, textvariable=var)
-            ttk.Label(self.inputs, text=label).grid(row=i, column=0, sticky="w", padx=(0, 10))
-            widget.grid(row=i, column=1, sticky="ew", pady=2)
+                widget = ttk.Entry(self.inputs, textvariable=var, width=12)
+            ttk.Label(self.inputs, text=label, wraplength=176).grid(row=i, column=0, sticky="w", padx=(0, 8))
+            widget.grid(row=i, column=1, sticky="ew", pady=1)
             self.widgets[name] = widget
             var.trace_add("write", self.changed)
             if name == "seed":
-                ttk.Button(self.inputs, text="Roll", width=4,
+                ttk.Button(self.inputs, text="Roll", width=5,
                            command=lambda: self.values["seed"].set(str(secrets.randbelow(2**31)))
                            ).grid(row=i, column=2, padx=(6, 0))
+            elif name == "level_map":
+                ttk.Button(self.inputs, text="Open", width=5, command=self.pick_map).grid(
+                    row=i, column=2, padx=(6, 0))
+            elif name == "family":
+                widget.bind("<<ComboboxSelected>>", lambda _: self.switch(reset_rule=True))
         if mode == STORY:
             ttk.Label(self.inputs, text=f"{len(self.catalog)} installed projects").grid(
-                row=5, column=0, columnspan=2, sticky="w")
+                row=len(fields), column=0, columnspan=2, sticky="w")
+        elif mode == LAB:
+            ttk.Label(self.inputs, text=f"{rule['title']}   /   {rule['count']} variants").grid(
+                row=len(fields), column=0, columnspan=2, sticky="w")
+            ttk.Button(self.inputs, text="Use defaults", command=lambda: self.switch(reset_rule=True)).grid(
+                row=len(fields)+1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self.changed()
+
+    def pick_map(self):
+        from tkinter import filedialog
+
+        if self.busy:
+            return
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Choose a map exported from this Dragon template",
+            filetypes=[("Dragon level map", "*.json")])
+        if path:
+            self.values["level_map"].set(path)
 
     def loaded(self, rows):
         if not rows:
-            self.status.set("No stories were installed. Choose another builder.")
+            self.status.set("No installed options found. Choose another builder.")
             return
-        self.catalog = rows
+        if self.mode.get() == LAB:
+            self.rules = rows
+        else:
+            self.catalog = rows
         self.switch()
 
     def changed(self, *_):
         self.revision += 1
         self.review = None
         self.accepted.set(False)
+        self.activity.set("")
+        self.chooser.configure(values=())
         self.show(_HELP[self.mode.get()])
         if self.mode.get() == DRAGON and "rooms" in self.widgets:
             state = "normal" if self.values["genre"].get() == "exploration" else "disabled"
@@ -407,6 +517,8 @@ class Creator:
             widget.configure(state="disabled" if self.busy else "normal")
         self.build.configure(state="normal" if ready else "disabled")
         self.confirm.configure(state="normal" if reviewed else "disabled")
+        self.chooser.configure(state="readonly" if reviewed and len(self.review.activities) > 1 else "disabled")
+        self.play.configure(text="Try challenge" if self.mode.get() == LAB else "Open locally")
         for button in (self.play, self.save):
             button.configure(state="normal" if reviewed and self.accepted.get() else "disabled")
 
@@ -465,8 +577,10 @@ class Creator:
                 self.status.set("Settings changed. Preview the current project again.")
                 return
             self.review = result
+            self.chooser.configure(values=result.activities)
+            self.activity.set(result.activities[0])
             self.show(result.summary + "\n\nZIP SHA-256\n" + result.digest)
-            self.status.set("Review the plan, then accept to play or save a new ZIP.")
+            self.status.set("Review the plan, then accept to open an activity or save the project ZIP.")
 
         self.work(lambda: preview(mode, fields, authorized=allowed), finish, "Building and checking the local preview...")
 
@@ -478,6 +592,7 @@ class Creator:
         if review is None or not self.accepted.get() or not self.authorized.get():
             return
         target = None
+        activity = self.activity.get() if play else None
         if not play:
             name = filedialog.asksaveasfilename(
                 parent=self.root, title="Save a new project", defaultextension=".zip",
@@ -493,16 +608,17 @@ class Creator:
 
         def finish(path):
             if not play:
-                self.status.set("Saved " + path.name[:64] + ". Extract the ZIP and open index.html.")
+                instructions = ("Import project.godot in Godot 4." if review.mode == LAB else "Open index.html.")
+                self.status.set("Saved " + path.name[:48] + ". Extract the ZIP. " + instructions)
             elif self.review is review:
                 try:
                     opened = webbrowser.open_new_tab(path.as_uri())
                 except (webbrowser.Error, OSError):
                     opened = False
-                self.status.set("Opened your local game. Save ZIP to keep the project." if opened else
-                                "Cannot open the browser. Save ZIP, extract it and open index.html.")
+                self.status.set("Opened " + activity + ". Save ZIP to keep the project." if opened else
+                                "Cannot open the browser. Use Save ZIP to keep the project.")
 
-        self.work(lambda: deliver(review, target, authorized=allowed, accepted=accepted), finish,
+        self.work(lambda: deliver(review, target, authorized=allowed, accepted=accepted, activity=activity), finish,
                   "Verifying the approved project...")
 
 

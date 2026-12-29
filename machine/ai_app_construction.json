@@ -11115,6 +11115,8 @@
       "mechanic_game": "skeleton/forge/mechanic_game.py",
       "field_challenge": "skeleton/forge/mechanic_challenge.py",
       "mechanic_cli": "skeleton/app/mechanic_build.py",
+      "desktop_mechanics": "skeleton/app/creator_mechanics.py",
+      "expedition_contracts": "skeleton/app/jeeves_expedition_contracts.py",
       "jeeves_expedition": "skeleton/app/jeeves_studio_tools.py",
       "dragon_game": "skeleton/app/dragon_tools.py",
       "world_tools": "skeleton/app/world_tools.py",
@@ -11164,7 +11166,7 @@
     ],
     "operator_tools": {
       "authority": "The app delegates to the original local operators. No implicit operator acknowledgement, account, model, source review, activation or execution of project input. Static file evidence cannot establish activation or grant a mirror execution authority.",
-      "tests": ["tests/test_app_scene_schedule.py", "tests/test_offline_world_commands.py", "tests/test_installed_native_custody.py", "tests/test_studio_world_dependency_editor.py", "tests/test_app_creator_desktop.py", "tests/test_app_local_operators.py", "tests/test_app_jeeves_studio_tools.py", "tests/test_app_dragon_tools.py", "tests/test_app_story_tools.py", "tests/test_app_mechanic_build.py", "tests/test_game_builder_system_editor_assembly.py", "tests/test_tracked_runtime_trace.py"]
+      "tests": ["tests/test_creator_activities.py", "tests/test_jeeves_expedition_contracts.py", "tests/test_dragon_studio_export.py", "tests/test_installed_diagnostic_owners.py", "tests/test_app_scene_schedule.py", "tests/test_offline_world_commands.py", "tests/test_installed_native_custody.py", "tests/test_studio_world_dependency_editor.py", "tests/test_app_creator_desktop.py", "tests/test_app_local_operators.py", "tests/test_app_jeeves_studio_tools.py", "tests/test_app_dragon_tools.py", "tests/test_app_story_tools.py", "tests/test_app_mechanic_build.py", "tests/test_game_builder_system_editor_assembly.py", "tests/test_tracked_runtime_trace.py"]
     },
     "mechanic_game_export": {
       "roles": ["editor", "admin"],

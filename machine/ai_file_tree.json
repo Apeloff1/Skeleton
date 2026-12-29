@@ -1675,7 +1675,7 @@
       "source": "skeleton/app/runtime",
       "destination": "skeleton/ai/runtime/application",
       "kind": "tree",
-      "source_git_object_sha": "fbe6d633f720ad10868f33eb2d9f5eddd4a209dc",
+      "source_git_object_sha": "1351b2079394e0dd9152480ca2730ac7554a3e94",
       "role": "Engine command lifecycle, capability runtime, contract audits, and admission/authorization helpers belong inside the governed AI runtime application layer; this is not the backend product API owner.",
       "work_package_refs": [
         "WP-W01",
@@ -1861,7 +1861,7 @@
       "source": "skeleton/developer",
       "destination": "skeleton/ai/build/developer",
       "kind": "tree",
-      "source_git_object_sha": "7b099837e1afcd5f7060c47fa14db210a69b5c94",
+      "source_git_object_sha": "bdebfaa36fe03a5ff50ace2ccdfc0fd7f43482ab",
       "role": "Developer CLI, doctor, scaffold, health, and gate tooling support the AI build/repair plane rather than core inference.",
       "work_package_refs": [
         "WP-W27",

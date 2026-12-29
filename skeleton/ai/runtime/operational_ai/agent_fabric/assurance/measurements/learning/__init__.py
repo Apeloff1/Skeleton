@@ -22,7 +22,7 @@ def measure(name,observations):
     elif name == "training_data_rights_coverage":
         from . import training_data_rights_coverage as module
     elif name == "test_isolation_score":
-        from . import test_isolation_score as module
+        from . import holdout_isolation as module
     elif name == "gradual_promotion_ratio":
         from . import gradual_promotion_ratio as module
     elif name == "regression_hold_ratio":

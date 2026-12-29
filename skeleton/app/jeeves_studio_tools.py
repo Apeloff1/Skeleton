@@ -9,6 +9,10 @@ import random
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
+from skeleton.app.jeeves_expedition_contracts import (
+    CONTRACTS, add_contracts, replay_contract, turn_limit,
+)
+
 SIZES = {"compact": (11, 11), "standard": (15, 11), "wide": (19, 13)}
 KITS = {"guard": ["tough"], "runner": ["swift", "keen"],
         "seer": ["swift", "keen", "optical_attune"]}
@@ -25,6 +29,8 @@ def add_expedition_parser(sub) -> None:
     parser.add_argument("--era", choices=ERAS, default="crystal")
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="normal")
     parser.add_argument("--kit", choices=KITS, default="runner")
+    parser.add_argument("--contract", choices=CONTRACTS, default="classic",
+                        help="require a room objective for bonus points, or seeded to mix objectives")
     parser.add_argument("--signal", type=int, default=90, help="80 through 100, affects weather and loot")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--out", type=Path, help="create a new .zip archive")
@@ -143,7 +149,7 @@ def _room(node, settings, mods, difficulty, biome):
         "chest": round(RewardChest().open(difficulty)["value"] * bonus),
         "events": [e["type"] for e in events],
         "route": "".join(directions[b-a] for a, b in zip(route, route[1:])),
-        "turns": round((len(route) + (12 / difficulty)) * mods["speed"]),
+        "turns": turn_limit(len(route), difficulty, mods["speed"]),
     }
 
 
@@ -164,12 +170,14 @@ def _replay(game):
         rune, door = KeyItem("rune"), Door(locked=True)
         resources = {int(i): ResourceNode(index, value) for i, value in room["loot"].items()}
         pos = room["start"]
+        path, bank = [pos], total
         for turn, step in enumerate(room["route"], 1):
             dest = pos + steps[step]
             if (dest not in _neighbours(pos, w, h) or room["tiles"][dest] != 0
                     or dest in map(int, room["enemies"]) or turn > room["turns"]):
                 raise ValueError("unsafe route")
             pos = dest
+            path.append(pos)
             if pos == room["rune"]:
                 rune.pickup()
             if pos in resources:
@@ -178,8 +186,13 @@ def _replay(game):
                 raise ValueError("early exit")
         if pos != room["exit"] or door.locked:
             raise ValueError("incomplete route")
+        progress = {"turns": len(room["route"])}
+        contract = replay_contract(game, room, index, path, total - bank)
+        if contract:
+            progress["contract"] = contract
+            total += contract["bonus"]
         total += room["chest"]
-        name = checkpoints.save(str(index), {"turns": len(room["route"])}, total, game["optical"])
+        name = checkpoints.save(str(index), progress, total, game["optical"])
         results.append(checkpoints.load(name))
     return {"checkpoints": results, **ExitPortal(len(results)-1).use(total)}
 
@@ -209,6 +222,7 @@ def _build(settings):
         "rooms": [_room(n, settings, mods, difficulty, biomes[n["id"] % len(biomes)])
                   for n in graph["nodes"]],
     }
+    add_contracts(game)
     game["replay"] = _replay(game)
     return game
 
@@ -232,6 +246,12 @@ color:#c8e2ff;font:700 clamp(12px,3vw,21px)/1 system-ui;cursor:pointer;user-sele
 #grid .wall{background:var(--wall);box-shadow:inset 0 3px #ffffff14;cursor:default}
 #grid .hero{background:var(--glow);color:#111b24;box-shadow:0 0 13px var(--glow)}
 #grid .danger,.danger{color:#ff867d}#grid .gold,.gold{color:#ffd578}#grid .trace{box-shadow:inset 0 0 0 2px var(--glow)}
+#grid .signal{background:#153d49;color:#93f6ff}
+#grid .seal{background:#4e2e59;color:#e9c7ff}
+#grid .next{color:#141b2b;background:#ffd578}
+#contract[hidden]{display:none}
+#contract{border-left:3px solid var(--glow);padding-left:10px;font-size:14px}
+#progress{font:600 14px monospace}
 aside{display:grid;gap:14px}section{display:grid;gap:8px}p{color:#a6b7cc}
 button{background:#1a293a;color:#e4ecff;border:1px solid #344962;font:600 14px system-ui;
 border-radius:8px;padding:9px 12px;touch-action:manipulation;cursor:pointer}
@@ -248,6 +268,8 @@ h1{font-size:24px}#grid{gap:1px}#log{min-height:20px}aside section{gap:3px}}
 <div class="line"><strong>◆ You</strong><span class="gold">✦ Rune · ● Loot</span>
 <span class="danger">▲ Spikes · × Guard</span><span>⇧ Exit</span></div></section>
 <aside><section><small id="stage"></small><h2 id="goal"></h2><p id="log" role="status"></p></section>
+<section id="contract" hidden><small id="objective"></small><p id="task"></p>
+<output id="progress"></output></section>
 <div id="pad"><button data-move="U" aria-label="Up">↑</button>
 <button data-move="L" aria-label="Left">←</button><button data-move="D" aria-label="Down">↓</button>
 <button data-move="R" aria-label="Right">→</button></div>
@@ -263,17 +285,41 @@ document.body.style.setProperty('--glow',game.accent);
 document.body.style.setProperty('--wall',game.wall);
 by('meta').textContent=[cfg.kit,cfg.difficulty,'Seed '+cfg.seed,'Signal '+Math.round(game.optical*100)+'%'].join(' / ');
 by('grid').style.gridTemplateColumns='repeat('+w+',1fr)';
-let n,room,bank,state,historyLog,trail=false;
+let n,room,bank,state,historyLog,task,trail=false;
+function progress(){
+  if(!task)return '';
+  if(task.kind==='speedrun')return state.steps+' moves left';
+  if(task.kind==='no_damage')return state.hp===100?'Suit intact':'Suit damaged';
+  if(task.kind==='salvage_rush')return state.haul+' / '+task.target+' loot pts';
+  if(task.kind==='high_optical')return state.signal+'% / '+task.target+'% signal';
+  if(state.phase===task.target)return 'Sentinel defeated';
+  return 'Next seal '+(state.phase+1)+' · '+task.phases[state.phase].replaceAll('_',' ');
+}
+function ready(){
+  if(!task)return true;
+  if(task.kind==='salvage_rush')return state.haul>=task.target;
+  if(task.kind==='high_optical')return state.signal>=task.target;
+  if(task.kind==='boss_only')return state.phase===task.target;
+  return true;
+}
 function enter(index,score){
   n=index; bank=score; room=game.rooms[n]; historyLog=[];
   state={pos:room.start,steps:room.turns,hp:100,score:bank,key:false,taken:[],end:''};
+  task=room.contract;
+  by('contract').hidden=!task;
+  if(task){
+    state.haul=0;state.phase=0;state.signal=task.start_signal;
+    by('objective').textContent=task.kind.replaceAll('_',' ')+' · +'+task.bonus+' pts';
+    by('task').textContent=task.goal;
+  }
   draw('Chamber online');
 }
 function draw(message){
   by('log').textContent=message;
   by('stage').textContent='Room '+(n+1)+' / '+game.rooms.length;
   by('area').textContent=room.name;
-  by('goal').textContent=state.end || (state.key?'Reach the exit':'Find the rune');
+  by('goal').textContent=state.end || (!state.key?'Find the rune':ready()?'Reach the exit':'Complete the contract');
+  if(task)by('progress').textContent=progress();
   by('stats').textContent=state.hp+' HP · '+state.steps+' moves · '+state.score+' pts';
   by('brief').textContent='Spikes cost '+room.spikes+' HP. Guards pay loot once. Exit earns '+room.chest+
     ' pts and restores health. '+(room.events.length?'Events · '+room.events.join(', ').replaceAll('_',' '):'');
@@ -290,6 +336,14 @@ function draw(message){
     else if(i===room.exit)symbol='⇧';
     else if(i===room.rune && !state.key){symbol='✦';style='gold'}
     else if(tile===2){symbol='▲';style='danger'}
+    else if(task?.kind==='boss_only' && task.cells.indexOf(i)>=state.phase){
+      const j=task.cells.indexOf(i);
+      symbol=String(j+1);style=j===state.phase?'next':'seal';
+      cell.title='Seal '+symbol+' · '+task.phases[j].replaceAll('_',' ');
+    }
+    else if(task?.kind==='high_optical' && task.cells.includes(i) && !state.taken.includes(i)){
+      symbol='◇';style='signal';cell.title='+'+task.gain+'% signal';
+    }
     else if(!state.taken.includes(i)){
       if(room.enemies[i]){symbol='×';style='danger';cell.title='Guard · −'+room.enemies[i]+' HP'}
       else if(room.loot[i]){symbol='●';style='gold';cell.title='+'+room.loot[i]+' pts'}
@@ -305,19 +359,34 @@ function move(dest){
      Math.abs(dest%w-state.pos%w)+Math.abs(Math.floor(dest/w)-Math.floor(state.pos/w))!==1) return;
   if(room.tiles[dest]===1){by('log').textContent='Wall ahead';return}
   if(dest===room.exit && !state.key){by('log').textContent='Rune required';return}
+  if(dest===room.exit && !ready()){by('log').textContent=progress();return}
   historyLog.push({...state,taken:[...state.taken]});
   state.pos=dest;state.steps--;
   let message='Scanning';
-  if(dest===room.rune && !state.key){state.key=true;message='Exit unlocked'}
-  const hit=room.tiles[dest]===2?room.spikes:(!state.taken.includes(dest)&&room.enemies[dest])||0;
+  if(dest===room.rune && !state.key){state.key=true;message=ready()?'Exit unlocked':'Rune collected'}
+  const fresh=!state.taken.includes(dest);
+  let hit=room.tiles[dest]===2?room.spikes:(fresh&&room.enemies[dest])||0;
+  if(task?.kind==='boss_only'){
+    const seal=task.cells.indexOf(dest);
+    if(seal===state.phase){state.phase++;message='Seal '+state.phase+' broken'}
+    else if(seal>state.phase)hit=task.backlash;
+  }
   state.hp=Math.max(0,state.hp-hit);
   if(hit)message='−'+hit+' HP';
+  if(hit && task?.kind==='no_damage'){state.end='Contract failed';draw('Hit taken · Undo or retry');return}
   if(!state.hp){state.end='Suit offline';draw('Undo or retry');return}
-  if(room.loot[dest] && !state.taken.includes(dest)){
-    state.taken.push(dest);state.score+=room.loot[dest];message=(hit?message+' · ':'')+'+'+room.loot[dest]+' pts';
+  if(fresh){
+    const shard=task?.kind==='high_optical' && task.cells.includes(dest);
+    if(shard || room.loot[dest])state.taken.push(dest);
+    if(shard){state.signal=Math.min(100,state.signal+task.gain);message='Signal '+state.signal+'%'}
+    if(room.loot[dest]){
+      state.score+=room.loot[dest];
+      if(task)state.haul+=room.loot[dest];
+      message=(message==='Scanning'?'':message+' · ')+'+'+room.loot[dest]+' pts';
+    }
   }
   if(dest===room.exit){
-    state.score+=room.chest;
+    state.score+=room.chest+(task?.bonus||0);
     if(n+1<game.rooms.length){enter(n+1,state.score);return}
     state.end='Extracted';message='Final score '+state.score;
   }else if(!state.steps){state.end='Out of moves';message='Undo or retry'}
@@ -345,10 +414,16 @@ def _archive(game):
     page = _PAGE.replace("@HASH@", digest).replace("@SCRIPT@", script)
     command = "python -m skeleton app expedition " + " ".join(
         f"--{k} {v}" for k, v in sorted(game["settings"].items()))
+    objectives = "".join(
+        f"Room {n}   {r['contract']['goal']} Bonus +{r['contract']['bonus']} pts.\n"
+        for n, r in enumerate(game["rooms"], 1) if "contract" in r
+    )
     guide = (
         "SIGNAL DEEP\nExtract the ZIP and open index.html locally in a modern browser.\n"
         "Collect the rune, then reach the exit before moves or health run out.\n"
-        "Loot is optional. Each guard takes health once. Spikes deal damage on every visit.\n"
+        "Each guard takes health once. Spikes deal damage on every visit.\n"
+        + (objectives or "Loot is optional.\n")
+        + "All progress resets when you retry the current room.\n"
         "Undo and Retry room work until you leave that room. Reload resets the game.\n"
         "The safe route from each entrance is in expedition.json under rooms[].route.\n"
         "U/D/L/R mean up/down/left/right. Cell numbers start at zero, row by row.\n"
@@ -367,7 +442,7 @@ def run_expedition(args) -> int:
     from skeleton.app.mechanic_build import publish_archive
 
     if args.list:
-        catalog = {"kits": KITS, "eras": list(ERAS), "difficulty": DIFFICULTIES,
+        catalog = {"contracts": CONTRACTS, "kits": KITS, "eras": list(ERAS), "difficulty": DIFFICULTIES,
                    "sizes": SIZES, "rooms": [1, 10], "signal": [80, 100], "seed": [0, 2147483647]}
         print(json.dumps(catalog, indent=None if args.as_json else 2))
         return 0
@@ -375,12 +450,17 @@ def run_expedition(args) -> int:
         error = "Use seed 0–2147483647, rooms 1–10 and signal 80–100."
     else:
         settings = {k: getattr(args, k) for k in ("seed", "size", "rooms", "era", "kit", "signal", "difficulty")}
+        if args.contract != "classic":
+            settings["contract"] = args.contract
         try:
             game = _build(settings)
             result = {"settings": settings, "replay": game["replay"],
                       "rooms": [{"name": r["name"], "turns": r["turns"], "loot": len(r["loot"]),
                                  "guards": len(r["enemies"]), "events": r["events"]} for r in game["rooms"]],
                       "created": False}
+            if args.contract != "classic":
+                for row, room in zip(result["rooms"], game["rooms"], strict=True):
+                    row["contract"] = room["contract"]
             if args.out:
                 raw = _archive(game)
                 publish_archive(args.out, raw)
@@ -391,6 +471,8 @@ def run_expedition(args) -> int:
                 print("Signal Deep |", args.rooms, "rooms | Safe route score", game["replay"]["salvage"])
                 for i, r in enumerate(result["rooms"], 1):
                     print(i, r["name"], "|", r["turns"], "moves |", r["loot"], "loot |", r["guards"], "guards")
+                    if "contract" in r:
+                        print("  ", r["contract"]["goal"], "| Bonus", r["contract"]["bonus"], "pts")
                 print("Extract the ZIP and open index.html." if args.out else "Preview only. Use --out NAME.zip to play.")
             return 0
         except FileExistsError:

@@ -391,6 +391,16 @@ $ExpeditionZip = Join-Path $BuildRoot "jeeves-sample.zip"
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ExpeditionZip -PathType Leaf)) {
     throw "Frozen Jeeves expedition replay or ZIP publication failed"
 }
+$FieldZip = Join-Path $BuildRoot "jeeves-field.zip"
+$FieldPreview = & $ConsoleExe mechanic-game combat --variant 2 --genre puzzle --out $FieldZip --json
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $FieldZip -PathType Leaf)) {
+    throw "Frozen Mechanic Lab rule resolution or Godot export failed"
+}
+$FieldReceipt = $FieldPreview | ConvertFrom-Json
+if ($FieldReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $FieldZip -Algorithm SHA256).Hash -or
+    $FieldReceipt.input.family -cne "combat" -or $FieldReceipt.input.variant -ne 2) {
+    throw "Frozen Mechanic Lab output did not match the selected rule"
+}
 $DragonArgs = @("dragon-game", "--trusted-local-operator", "--original", "--genre", "exploration", "--rooms", "4", "--json")
 $DragonPreview = & $ConsoleExe @DragonArgs
 if ($LASTEXITCODE -ne 0) { throw "Frozen Dragon original preview failed" }

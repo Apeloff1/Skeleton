@@ -79,6 +79,18 @@ def publish_archive(target: Path, payload: bytes) -> None:
         temp.unlink(missing_ok=True)
 
 
+def checked_export(selected: dict, genre: str, preview: dict) -> tuple[bytes, dict]:
+    """Require CLI and desktop builds to match the same reviewed Jeeves selection."""
+    from skeleton.forge.mechanic_game import build_mechanic_game
+
+    game = build_mechanic_game(**selected, genre=genre)
+    payload = base64.b64decode(game["archive_base64"], validate=True)
+    if (len(payload) != game["bytes"] or hashlib.sha256(payload).hexdigest() != game["archive_sha256"]
+            or selected != game["input"] or game["genre"] != genre or game["preview"] != preview):
+        raise RuntimeError("inconsistent export")
+    return payload, game
+
+
 def run_mechanic(args) -> int:
     from skeleton.jeeves.ecosystem.mechanics import mechanic_catalog, mechanic_preview
 
@@ -104,13 +116,7 @@ def run_mechanic(args) -> int:
         preview = mechanic_preview(**selected)
         result = {"input": selected, "preview": preview}
         if args.out is not None:
-            from skeleton.forge.mechanic_game import build_mechanic_game
-
-            game = build_mechanic_game(**selected, genre=args.genre)
-            payload = base64.b64decode(game["archive_base64"], validate=True)
-            if (len(payload) != game["bytes"] or hashlib.sha256(payload).hexdigest() != game["archive_sha256"]
-                    or selected != game["input"] or game["genre"] != args.genre or game["preview"] != preview):
-                raise RuntimeError("inconsistent export")
+            payload, game = checked_export(selected, args.genre, preview)
             publish_archive(args.out, payload)
             result.update({k: game[k] for k in ("bytes", "archive_sha256", "effect", "genre")})
         if args.as_json:

@@ -29,9 +29,9 @@ _LAZY_EXPORTS = {
     "Coordinator": ("skeleton.agents.coordination", "Coordinator"),
     "Sampler": ("skeleton.observability.sampling", "Sampler"),
     "default_sampler": ("skeleton.observability.sampling", "default_sampler"),
-    "TestCase": ("skeleton.testing.scaffold", "TestCase"),
-    "TestOutcome": ("skeleton.testing.scaffold", "TestOutcome"),
-    "TestScaffold": ("skeleton.testing.scaffold", "TestScaffold"),
+    "TestCase": ("skeleton.developer.contract_runner", "TestCase"),
+    "TestOutcome": ("skeleton.developer.contract_runner", "TestOutcome"),
+    "TestScaffold": ("skeleton.developer.contract_runner", "TestScaffold"),
 }
 
 __all__ = ["__version__", "__codename__"]
@@ -67,8 +67,8 @@ def _load_reviewed_export_owner(module_name: str):
         return import_module("skeleton.retrieval.fusion")
     if module_name == "skeleton.retrieval.ranking":
         return import_module("skeleton.retrieval.ranking")
-    if module_name == "skeleton.testing.scaffold":
-        return import_module("skeleton.testing.scaffold")
+    if module_name == "skeleton.developer.contract_runner":
+        return import_module("skeleton.developer.contract_runner")
     if module_name == "skeleton.vault.access":
         return import_module("skeleton.vault.access")
     if module_name == "skeleton.vault.kms":

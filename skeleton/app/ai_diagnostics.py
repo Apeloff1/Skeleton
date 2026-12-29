@@ -176,13 +176,12 @@ def _reasoning() -> dict:
     from skeleton.ai.runtime.operational_ai.offline_cognition.core.approved_imports import OPERATIONS, resolve_module
     from skeleton.ai.runtime.operational_ai.offline_cognition.core.casebook import run_all
     from skeleton.ai.runtime.operational_ai.offline_cognition.core.contracts import Scope
-    from skeleton.ai.runtime.operational_ai.offline_cognition.core.testing import exercise
+    from skeleton.ai.runtime.operational_ai.offline_cognition.core.diagnostics import PURE_OPERATIONS, exercise
 
     # Closed list of pure exercises. Reject drift before allowing a new operation.
-    pure = {"source", "search", "fusion", "rank", "context", "plan", "resource", "schedule",
-            "permission", "privacy", "evaluate", "audit", "stream", "tool", "checkpoint", "health"}
+    pure = PURE_OPERATIONS
     refusal = {"memory", "native", "replay", "recover"}
-    if pure | refusal != OPERATIONS:
+    if pure & refusal or pure | refusal != OPERATIONS:
         raise ValueError("unexpected operation")
     cases = run_all(FAMILIES)
     scope = Scope("local", "owner", "a" * 64, "b" * 64)
