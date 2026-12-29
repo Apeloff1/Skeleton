@@ -63,6 +63,11 @@ def publish_archive(target: Path, payload: bytes) -> None:
     """Publish only a fully written regular file, with no overwrite window."""
     if target.suffix.lower() != ".zip" or not 0 < len(payload) <= 512 * 1024:
         raise ValueError("invalid archive or extension")
+    _publish_bytes(target, payload)
+
+
+def _publish_bytes(target: Path, payload: bytes) -> None:
+    """Commit a validated design or archive without replacing a prior export."""
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".jeeves-", delete=False) as stream:
         temp = Path(stream.name)
         try:
@@ -73,10 +78,17 @@ def publish_archive(target: Path, payload: bytes) -> None:
             stream.close()
             temp.unlink(missing_ok=True)
             raise
+    # Windows rename fails if the destination exists and also works on exFAT.
+    # POSIX rename would overwrite it, so publish with an exclusive hard link.
     try:
+        if os.name == "nt":
+            os.rename(temp, target)
+            return
         os.link(temp, target)
-    finally:
+    except BaseException:
         temp.unlink(missing_ok=True)
+        raise
+    temp.unlink(missing_ok=True)
 
 
 def checked_export(selected: dict, genre: str, preview: dict) -> tuple[bytes, dict]:

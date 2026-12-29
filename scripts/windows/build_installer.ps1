@@ -401,6 +401,18 @@ if ($FieldReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $FieldZip -Algor
     $FieldReceipt.input.family -cne "combat" -or $FieldReceipt.input.variant -ne 2) {
     throw "Frozen Mechanic Lab output did not match the selected rule"
 }
+foreach ($Workshop in @("sprite", "mesh", "frontier")) {
+    $WorkshopZip = Join-Path $BuildRoot "$Workshop-sample.zip"
+    $WorkshopPreview = & $ConsoleExe workshop $Workshop --trusted-local-operator --out $WorkshopZip --json
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $WorkshopZip -PathType Leaf)) {
+        throw "Frozen workshop export failed for $Workshop"
+    }
+    $WorkshopReceipt = $WorkshopPreview | ConvertFrom-Json
+    if ($WorkshopReceipt.workshop -cne $Workshop -or -not $WorkshopReceipt.saved -or
+        $WorkshopReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $WorkshopZip -Algorithm SHA256).Hash) {
+        throw "Frozen workshop verification failed for $Workshop"
+    }
+}
 $DragonArgs = @("dragon-game", "--trusted-local-operator", "--original", "--genre", "exploration", "--rooms", "4", "--json")
 $DragonPreview = & $ConsoleExe @DragonArgs
 if ($LASTEXITCODE -ne 0) { throw "Frozen Dragon original preview failed" }

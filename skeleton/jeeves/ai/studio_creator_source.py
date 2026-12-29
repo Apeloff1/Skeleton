@@ -99,6 +99,15 @@ def _deps(value: Any, *, record_id: str) -> list[str]:
     return result
 
 
+def _archive_member(name: str) -> zipfile.ZipInfo:
+    """Keep both the ZIP metadata and the Unix mode identical across hosts."""
+    entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+    entry.create_system = 3
+    entry.compress_type = zipfile.ZIP_DEFLATED
+    entry.external_attr = 0o100644 << 16
+    return entry
+
+
 def _godot_archive(
     files: Mapping[str, str], receipt: Mapping[str, Any],
     *, binary_assets: Mapping[str, bytes] | None = None,
@@ -137,14 +146,8 @@ def _godot_archive(
             total += len(raw)
             if total > MAX_BUNDLE_BYTES:
                 raise CreatorSourceError("Godot game source exceeds archive budget")
-            entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, raw)
-        proof = zipfile.ZipInfo("jeeves_source_receipt.json", (1980, 1, 1, 0, 0, 0))
-        proof.compress_type = zipfile.ZIP_DEFLATED
-        proof.external_attr = 0o100644 << 16
-        archive.writestr(proof, manifest)
+            archive.writestr(_archive_member(name), raw)
+        archive.writestr(_archive_member("jeeves_source_receipt.json"), manifest)
     data = output.getvalue()
     if len(data) > MAX_BUNDLE_BYTES:
         raise CreatorSourceError("compressed native project exceeds artifact budget")
@@ -248,10 +251,7 @@ def _sprite_archive(
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED,
                          compresslevel=9, allowZip64=False) as archive:
         for name in sorted(files):
-            entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, files[name])
+            archive.writestr(_archive_member(name), files[name])
     data = output.getvalue()
     if len(data) > MAX_BUNDLE_BYTES:
         raise CreatorSourceError("compressed sprite atlas exceeds artifact size")

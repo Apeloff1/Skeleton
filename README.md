@@ -136,6 +136,26 @@ uses your local browser for play. No account or running model is required.
   full platformer, puzzle, shooter or roguelike, extract the saved ZIP,
   import `project.godot` into Godot 4 and press F5. Press H and then J
   to open the challenge in the game.
+- **Sprites** animates a scout, sprout, owl or beetle. Pick a kit, palette,
+  frame rate, scale and padding. Play Lantern Trail, step through frames,
+  inspect hitboxes or save a PNG. The project includes two palettes,
+  animation resources, source pixels and an independently checked art ZIP.
+- **3D props** builds six shapes in five arrangements. Set pigment, material,
+  size, bounce and round segments. Rotate the model, toggle wireframe and
+  save a GLB. Rounded props include lower-detail models. Try the physics
+  scene in Godot 4.
+- **Frontier** pairs 50 quest templates with 50 terrain generators. Choose
+  chart size, fuel budget, palette and seed. Collect the gold signal and
+  reach the gate. Press H for a route, U to undo and R to retry. The project
+  includes a six-chapter campaign and 12 verified route segments.
+
+For any tab, choose **Save design** to keep your settings in a new JSON
+file. **Open design** also accepts Game Room mechanic inputs and unchanged
+Sprites, 3D props or Frontier ZIPs. The builder reads the settings and
+rebuilds the ZIP locally before using it. It never executes imported code.
+If a different builder version produces different bytes, open the extracted
+`design.json` instead. Preview and accept again. Keep edited Dragon maps
+separately and clear **Edited map** to save the base template.
 
 Switching tabs preserves your settings until you close the window. A change
 to the design clears your acceptance. The **Open** menu selects an activity
@@ -147,10 +167,21 @@ folder. Choose a writable output folder outside Program Files.
 
 ```sh
 python -m skeleton app creator --check
+python -m skeleton app workshop sprite --list
+python -m skeleton app workshop sprite --trusted-local-operator --set actor=owl --set gear=wings --json
+python -m skeleton app workshop mesh --trusted-local-operator --set layout=ring --out ring.zip
+python -m skeleton app workshop frontier --trusted-local-operator --set seed=84 --out reef.zip
 python -m skeleton app expedition --contract seeded --seed 84 --rooms 5 --era crystal --kit runner --out lighthouse.zip
 python -m skeleton app dragon-game --trusted-local-operator --original --genre exploration --rooms 6 --json
 python -m skeleton app godot-check --cases
 ```
+
+For a workshop preview omit `--out`. To export exactly what you reviewed,
+repeat the command with `--accept-sha256 DIGEST --out project.zip`, replacing
+DIGEST with the displayed archive SHA-256. Use `--design` with a saved design
+or workshop ZIP and repeat `--set NAME=VALUE` for distinct overrides. Extract
+a saved project and open `index.html` locally or import `project.godot` in
+Godot 4 and press F5.
 
 Review the Dragon preview, then repeat the same command with
 `--accept-plan DIGEST --out island.zip`, replacing DIGEST with the displayed
@@ -163,8 +194,8 @@ checks only. Engine testing and release approval are separate steps.
 
 ### Build locally without a server
 
-Use a new output filename in an existing writable folder. The exporter uses
-a hard link to publish a fully written ZIP and refuses to replace a file.
+Use a new output filename in an existing writable folder. The exporter publishes
+the complete ZIP with a no-replace rename on Windows or a hard link on Unix.
 
 ```sh
 python -m skeleton app mechanic-game combat --list

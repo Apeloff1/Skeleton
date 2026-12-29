@@ -167,7 +167,7 @@ def compile_original_mesh_placements(
         distinct_paths = sorted({e["resource_path"] for e in entries})
         refs = {path: i + 1 for i, path in enumerate(distinct_paths)}
         lines = [
-            "[gd_scene load_steps=" + str(len(refs) + 1) + " format=3",
+            "[gd_scene load_steps=" + str(len(refs) + 1) + " format=3]",
             "",
         ]
         for path in distinct_paths:

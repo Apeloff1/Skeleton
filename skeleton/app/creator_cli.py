@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import argparse
 
-COMMANDS = ("creator", "expedition", "dragon-game", "story", "mechanic-game", "inspect-build", "godot-check")
+COMMANDS = ("creator", "workshop", "expedition", "dragon-game", "story", "mechanic-game", "inspect-build", "godot-check")
 
 
 def add_creator_parsers(sub) -> None:
+    from skeleton.app import creator_workshops
     from skeleton.app.build_inspection import add_inspection_parser
     from skeleton.app.dragon_tools import add_dragon_parser
     from skeleton.app.jeeves_studio_tools import add_expedition_parser
@@ -16,6 +17,7 @@ def add_creator_parsers(sub) -> None:
 
     desktop = sub.add_parser("creator", allow_abbrev=False, help="open the offline desktop game builder")
     desktop.add_argument("--check", action="store_true", help="construct and close the desktop without opening a game")
+    creator_workshops.add_parser(sub)
     add_expedition_parser(sub)
     add_dragon_parser(sub)
     add_story_parser(sub)
@@ -28,6 +30,9 @@ def run_creator(args: argparse.Namespace) -> int:
     if args.command == "creator":
         from skeleton.app import creator_desktop
         return creator_desktop.smoke() if args.check else creator_desktop.main()
+    if args.command == "workshop":
+        from skeleton.app import creator_workshops
+        return creator_workshops.run(args)
     if args.command == "godot-check":
         from skeleton.app.local_operators import godot_check
         return godot_check(args)

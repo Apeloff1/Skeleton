@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 from io import BytesIO, TextIOWrapper
 import json
+import os
 import sys
+from types import SimpleNamespace
 import zipfile
 
 import pytest
@@ -56,11 +58,30 @@ def test_output_is_exclusive_and_never_leaves_a_partial_download(tmp_path, monke
     with pytest.raises(FileExistsError):
         publish_archive(dest, b"new")
     def unavailable(*args):
-        raise OSError("hard links unavailable")
-    monkeypatch.setattr("skeleton.app.mechanic_build.os.link", unavailable)
+        raise OSError("publication unavailable")
+    monkeypatch.setattr(os, "rename" if os.name == "nt" else "link", unavailable)
     with pytest.raises(OSError):
         publish_archive(tmp_path / "other.zip", b"new")
     assert list(tmp_path.iterdir()) == [dest] and dest.read_bytes() == b"existing"
+
+
+def test_windows_export_works_without_hard_links_and_preserves_existing_files(tmp_path, monkeypatch):
+    from skeleton.app import mechanic_build
+
+    def windows_rename(source, target):
+        assert source.parent == target.parent
+        if target.exists():
+            raise FileExistsError(target)
+        os.rename(source, target)
+
+    # Exercise Windows semantics on POSIX without changing the host pathlib implementation.
+    windows = SimpleNamespace(name="nt", fsync=os.fsync, rename=windows_rename)
+    monkeypatch.setattr(mechanic_build, "os", windows)
+    dest = tmp_path / "game.zip"
+    publish_archive(dest, b"approved")
+    with pytest.raises(FileExistsError):
+        publish_archive(dest, b"changed")
+    assert list(tmp_path.iterdir()) == [dest] and dest.read_bytes() == b"approved"
 
 
 @pytest.mark.parametrize("fields", [

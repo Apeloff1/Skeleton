@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 from skeleton.app import jeeves_studio_tools as expedition
+from skeleton.app.creator_workshops import ACTIVITIES, FRONTIER, MESH, SPRITE, workshop
 
 JEEVES = "Jeeves Expedition"
 DRAGON = "Dragon Original"
@@ -88,7 +89,12 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
         return Review(mode, summary, result["archive_sha256"], dragon_options=request, plan=result["plan_digest"],
                       activities=("Game", "Level editor"))
     activities = ("Game",)
-    if mode == LAB:
+    if mode in ACTIVITIES:
+        payload, summary = workshop(mode).build(fields)
+        if not isinstance(payload, bytes) or not 0 < len(payload) <= MAX_ZIP:
+            raise ValueError("invalid workshop archive")
+        activities = (ACTIVITIES[mode],)
+    elif mode == LAB:
         from skeleton.app.creator_mechanics import build
 
         payload, summary = build(fields)
@@ -152,6 +158,10 @@ def _approved(review, authorized, accepted):
 
 def _standalone(mode, payload, activity=None):
     """Only read fixed, bounded members of a freshly built, digest-checked archive."""
+    if mode in ACTIVITIES:
+        if activity is not None and activity != ACTIVITIES[mode]:
+            raise ValueError("unknown workshop activity")
+        return workshop(mode).standalone(payload)
     with ZipFile(io.BytesIO(payload)) as bundle:
         def read(name):
             info = bundle.getinfo(name)
@@ -220,6 +230,8 @@ def _catalog():
 
 
 def _fields(mode, catalog):
+    if mode in ACTIVITIES:
+        return workshop(mode).options()
     if mode == JEEVES:
         return [
             ("era", "Era", tuple(expedition.ERAS), "crystal"),
@@ -247,6 +259,8 @@ def _fields(mode, catalog):
 
         return [("family", "Rule family", tuple(row["key"] for row in catalog), catalog[0]["key"]),
                 *options(catalog[0], "platformer")]
+    if mode != STORY:
+        raise ValueError("unknown project type")
     genres = sorted({r["genre"] for r in catalog})
     biomes = sorted({r["biome"] for r in catalog})
     return [
@@ -281,6 +295,18 @@ _HELP = {
         "Tune the controls to compare your result with the default readings.\n\n"
         "Preview creates an editable Godot 4 project. Try its field challenge "
         "in your browser or save the ZIP to play the full game."
+    ),
+    SPRITE: (
+        "Sprite animator\n\nChoose a character, equipment and palette. Preview its movement "
+        "and compare frames before exporting the animation assets and Godot project."
+    ),
+    MESH: (
+        "3D prop designer\n\nChoose a shape and finish. Inspect the generated model "
+        "from different angles, then export the project and its assets."
+    ),
+    FRONTIER: (
+        "Frontier campaign\n\nCombine a quest with a terrain generator. Change the seed "
+        "to explore new routes. Play locally or export the Godot project."
     ),
 }
 
@@ -321,13 +347,18 @@ class Creator:
         top = ttk.Frame(root, style="Base.TFrame")
         top.grid(row=0, column=0, columnspan=2, sticky="ew", padx=24, pady=(16, 12))
         ttk.Label(top, text="Game Creator", style="Title.TLabel").pack(side="left")
+        self.open_design = ttk.Button(top, text="Open design", command=self.load_design)
+        self.open_design.pack(side="left", padx=(24, 6))
+        self.save_design = ttk.Button(top, text="Save design", command=self.save_inputs)
+        self.save_design.pack(side="left")
         ttk.Label(top, text="SKELETON    /    OFFLINE", style="Mark.TLabel").pack(side="right")
         nav = ttk.Frame(root, style="Base.TFrame")
         nav.grid(row=1, column=0, columnspan=2, sticky="ew", padx=18, pady=(0, 14))
         for mode in _HELP:
-            tab = ttk.Radiobutton(nav, text=mode, value=mode, variable=self.mode,
+            label = {JEEVES: "Jeeves", DRAGON: "Dragon", STORY: "Stories"}.get(mode, mode)
+            tab = ttk.Radiobutton(nav, text=label, value=mode, variable=self.mode,
                                   command=self.switch, style="Tab.TRadiobutton")
-            tab.pack(side="left", expand=True, fill="x", padx=5)
+            tab.pack(side="left", expand=True, fill="x", padx=3)
             self.tabs.append(tab)
 
         left = ttk.Frame(root, padding=18)
@@ -411,13 +442,15 @@ class Creator:
         self.text.configure(state="disabled")
         self.text.yview_moveto(0)
 
-    def switch(self, *, reset_rule=False):
+    def switch(self, *, reset_rule=False, design=None):
         import tkinter as tk
         from tkinter import ttk
 
         mode = self.mode.get()
         if self.rendered and self.values:
             self.drafts[self.rendered] = {k: v.get() for k, v in self.values.items()}
+        if design is not None:
+            self.drafts[mode] = design
         saved = self.drafts.get(mode, {})
         if reset_rule:
             saved = {k: saved[k] for k in ("family", "genre") if k in saved}
@@ -458,7 +491,8 @@ class Creator:
             var.trace_add("write", self.changed)
             if name == "seed":
                 ttk.Button(self.inputs, text="Roll", width=5,
-                           command=lambda: self.values["seed"].set(str(secrets.randbelow(2**31)))
+                           command=lambda bound=choices[1]+1 if choices else 2**31:
+                               self.values["seed"].set(str(secrets.randbelow(bound)))
                            ).grid(row=i, column=2, padx=(6, 0))
             elif name == "level_map":
                 ttk.Button(self.inputs, text="Open", width=5, command=self.pick_map).grid(
@@ -474,6 +508,53 @@ class Creator:
             ttk.Button(self.inputs, text="Use defaults", command=lambda: self.switch(reset_rule=True)).grid(
                 row=len(fields)+1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self.changed()
+
+    def load_design(self):
+        from tkinter import filedialog
+        from skeleton.app import creator_design
+
+        if self.busy or not self.authorized.get():
+            return
+        path = filedialog.askopenfilename(parent=self.root, title="Open design, workshop ZIP or Mechanic Lab inputs",
+                                          filetypes=[("Creator files", ("*.json", "*.zip")),
+                                                     ("JSON design", "*.json"), ("Workshop ZIP", "*.zip")])
+        if not path:
+            return
+        lab = self.drafts.get(LAB, {})
+        genre = (self.values["genre"].get() if self.rendered == LAB else lab.get("genre", "platformer"))
+        revision = self.revision
+
+        def apply(result):
+            if revision != self.revision or not self.authorized.get():
+                self.status.set("Settings changed. Open the design again.")
+                return
+            mode, values = result
+            self.mode.set(mode)
+            self.switch(design=values)
+            if not self.busy:
+                self.status.set("Design loaded. Preview to review the project.")
+
+        self.work(lambda: creator_design.load(Path(path), lab_genre=genre), apply,
+                  "Checking saved settings...", invalid="Choose a valid design, unchanged workshop ZIP or Mechanic Lab input file.")
+
+    def save_inputs(self):
+        from tkinter import filedialog
+        from skeleton.app import creator_design
+
+        if self.busy or not self.authorized.get() or not self.values:
+            return
+        mode = self.mode.get()
+        fields = {key: value.get() for key, value in self.values.items()}
+        if fields.get("level_map"):
+            self.status.set("Keep your exported map. Clear Edited map to save the base template separately.")
+            return
+        path = filedialog.asksaveasfilename(parent=self.root, title="Save settings to a new file",
+                                            defaultextension=".json", initialfile=mode.replace(" ", "-")+".json",
+                                            filetypes=[("Creator settings", "*.json")], confirmoverwrite=False)
+        if path and self.authorized.get():
+            self.work(lambda: creator_design.save(Path(path), mode, fields),
+                      lambda _: self.status.set("Design saved. Open design restores these settings."),
+                      "Saving settings...", invalid="Check the settings and use a new local JSON file.")
 
     def pick_map(self):
         from tkinter import filedialog
@@ -515,6 +596,8 @@ class Creator:
         reviewed = ready and self.review is not None
         for widget in [*self.tabs, self.permission]:
             widget.configure(state="disabled" if self.busy else "normal")
+        self.open_design.configure(state="normal" if self.authorized.get() and not self.busy else "disabled")
+        self.save_design.configure(state="normal" if ready else "disabled")
         self.build.configure(state="normal" if ready else "disabled")
         self.confirm.configure(state="normal" if reviewed else "disabled")
         self.chooser.configure(state="readonly" if reviewed and len(self.review.activities) > 1 else "disabled")
@@ -522,7 +605,7 @@ class Creator:
         for button in (self.play, self.save):
             button.configure(state="normal" if reviewed and self.accepted.get() else "disabled")
 
-    def work(self, job, finish, message):
+    def work(self, job, finish, message, *, invalid=None):
         if self.busy:
             return
         self.busy = True
@@ -534,12 +617,12 @@ class Creator:
             try:
                 result = job()
             except FileExistsError:
-                replies.put((None, "That file already exists. Choose a new ZIP name."))
+                replies.put((None, "That file already exists. Choose a new name."))
             except (ImportError, OSError):
-                replies.put((None, "Check installed files and select a writable local folder supporting hard links."))
+                replies.put((None, "Check the installed files and your local folder permissions."))
             except Exception:
                 # Do not disclose paths or project data through exception messages.
-                replies.put((None, "Check the options and supported ranges. Try a different seed or skip story additions."))
+                replies.put((None, invalid or "Check the options and supported ranges. Try a different seed or skip story additions."))
             else:
                 replies.put((result, ""))
 
@@ -608,7 +691,9 @@ class Creator:
 
         def finish(path):
             if not play:
-                instructions = ("Import project.godot in Godot 4." if review.mode == LAB else "Open index.html.")
+                instructions = ("Import project.godot in Godot 4." if review.mode == LAB
+                                else "Open the project in Godot 4." if review.mode in ACTIVITIES
+                                else "Open index.html.")
                 self.status.set("Saved " + path.name[:48] + ". Extract the ZIP. " + instructions)
             elif self.review is review:
                 try:
