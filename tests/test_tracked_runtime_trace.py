@@ -482,6 +482,29 @@ class TrackedRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(TrackedAtlasError, "no explicit package-data match"):
             build_from_git(self.root, require_package_data=(excluded[0],))
 
+    def test_web_resource_requires_literal_read_and_explicit_package_inclusion(self):
+        self.write("pyproject.toml", (
+            '[project.scripts]\napp = "skeleton.main:run"\n[tool.setuptools.package-data]\n'
+            '"skeleton.app" = ["assets/*"]\n'
+        ))
+        self.write("skeleton/main.py", (
+            "from importlib.resources import files\n"
+            "files('skeleton.app').joinpath('assets', 'player.js').read_text(encoding='utf-8')\n"
+            "files('skeleton.app').joinpath('unpackaged.js').read_text()\n"
+            "files('skeleton.app').joinpath('assets', 'source.py').read_text()\n"
+            "files('skeleton.app').joinpath('assets', variable).read_text()\n"
+        ))
+        source = "skeleton/app/assets/player.js"
+        missing = ("skeleton/app/assets/unused.js", "skeleton/app/unpackaged.js", "skeleton/app/assets/source.py")
+        for path in (source, *missing):
+            self.write(path, "")
+        self.commit()
+        result = build_from_git(self.root, require_trace=(source,), require_package_data=(source,))
+        rows = {r["path"]: r["runtime"] for r in map(json.loads, result["files.jsonl"].splitlines())}
+        self.assertEqual(rows[source]["edge"], "package-resource")
+        for path in missing:
+            self.assertEqual(rows[path]["state"], "untraced-source")
+
     def test_package_data_refuses_unsafe_globs_and_symlinks(self):
         project = '[project.scripts]\napp = "skeleton.main:run"\n[tool.setuptools.package-data]\n'
         self.write("pyproject.toml", project + '"skeleton.lib" = ["../secret.*"]\n')

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 from skeleton.app import jeeves_studio_tools as expedition
-from skeleton.app.creator_workshops import ACTIVITIES, FRONTIER, MESH, SPRITE, workshop
+from skeleton.app.creator_workshops import ACTIVITIES, DELVE, FRONTIER, MESH, SPRITE, workshop
 
 JEEVES = "Jeeves Expedition"
 DRAGON = "Dragon Original"
@@ -36,6 +36,7 @@ class Review:
     dragon_options: tuple = ()
     plan: str = ""
     activities: tuple[str, ...] = ("Game",)
+    remix: tuple[bytes, bytes] | None = None
 
 
 def _number(fields, name, low, high):
@@ -141,10 +142,39 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
     return Review(mode, summary, hashlib.sha256(payload).hexdigest(), payload, activities=activities)
 
 
+def preview_remix(fields: dict, hero: dict, *, authorized: bool) -> Review:
+    """Pin the two source projects and the exact self-contained editor shown for review."""
+    if authorized is not True:
+        raise PermissionError("local operator acknowledgement required")
+    from skeleton.app.frontier_remix import editor
+
+    campaign = preview(FRONTIER, fields, authorized=authorized)
+    sprite = preview(SPRITE, hero, authorized=authorized)
+    sources = (campaign.payload, sprite.payload)
+    page = editor(*sources)
+    if type(page) is not bytes or not 0 < len(page) <= MAX_MEMBER:
+        raise ValueError("invalid campaign editor")
+    summary = (
+        campaign.summary.split("\n\n", 1)[0] + "\n\n"
+        + sprite.summary.split("\n\n", 1)[0] + "\n\n"
+        "Edit six charts, paint terrain and place landmarks. Save the remix JSON to continue later. "
+        "Check all routes and export your browser game and Godot project from inside the editor."
+    )
+    return Review(FRONTIER, summary, hashlib.sha256(page).hexdigest(), page,
+                  activities=("Campaign editor",), remix=sources)
+
+
 def _approved(review, authorized, accepted):
     if authorized is not True or accepted is not True:
         raise PermissionError("review and operator acknowledgement required")
     payload = review.payload
+    if review.remix is not None:
+        from skeleton.app.frontier_remix import editor
+
+        if (review.mode != FRONTIER or not payload or len(payload) > MAX_MEMBER
+                or hashlib.sha256(payload).hexdigest() != review.digest or editor(*review.remix) != payload):
+            raise ValueError("reviewed editor changed")
+        return payload
     if review.mode == DRAGON:
         with tempfile.TemporaryDirectory(prefix="skeleton-review-") as folder:
             target = Path(folder) / "project.zip"
@@ -209,9 +239,16 @@ def deliver(review: Review, target: Path | None, *, authorized: bool, accepted: 
     if target is not None:
         if str(target).startswith(("\\\\", "//")):
             raise ValueError("choose a local folder")
-        publish_archive(target, payload)
+        if review.remix is not None:
+            from skeleton.app.mechanic_build import _publish_bytes
+
+            if target.suffix.lower() != ".html" or ".." in target.parts or ":" in target.name:
+                raise ValueError("choose a new HTML file")
+            _publish_bytes(target, payload)
+        else:
+            publish_archive(target, payload)
         return target
-    data = _standalone(review.mode, payload, activity)
+    data = payload if review.remix is not None else _standalone(review.mode, payload, activity)
     # Keep this one page available to reload after closing the builder. Never
     # launch a selected destination, even if it contains a previous game.
     directory = Path(tempfile.mkdtemp(prefix="skeleton-play-")).absolute()
@@ -306,7 +343,13 @@ _HELP = {
     ),
     FRONTIER: (
         "Frontier campaign\n\nCombine a quest with a terrain generator. Change the seed "
-        "to explore new routes. Play locally or export the Godot project."
+        "to explore new routes. Play locally or export the Godot project.\n\n"
+        "Set up a character on Sprites. Back here, Preview remix combines that character "
+        "with your campaign in a portable map editor."
+    ),
+    DELVE: (
+        "Delve\n\nBuild a dungeon and play it in your browser or Godot 4. "
+        "Change the seed to create a different map using the same settings."
     ),
 }
 
@@ -334,6 +377,7 @@ class Creator:
         self.values = {}
         self.widgets = {}
         self.tabs = []
+        self.remix_button = None
         root.title("Skeleton  /  Game Creator")
         root.geometry("1000x700")
         root.minsize(835, 615)
@@ -460,6 +504,7 @@ class Creator:
             self.inputs.rowconfigure(row, weight=0)
         self.values.clear()
         self.widgets.clear()
+        self.remix_button = None
         self.rendered = mode
         self.changed()
         if mode == STORY and not self.catalog:
@@ -499,6 +544,15 @@ class Creator:
                     row=i, column=2, padx=(6, 0))
             elif name == "family":
                 widget.bind("<<ComboboxSelected>>", lambda _: self.switch(reset_rule=True))
+        if mode == FRONTIER:
+            hero = self.sprite_settings()
+            ttk.Label(self.inputs, text="Hero from Sprites", wraplength=135).grid(
+                row=len(fields), column=0, sticky="w")
+            ttk.Label(self.inputs, text=f"{hero['actor'].title()} / {hero['gear'].title()}",
+                      wraplength=150).grid(row=len(fields), column=1, columnspan=2, sticky="w")
+            self.remix_button = ttk.Button(self.inputs, text="Preview remix editor",
+                                           command=lambda: self.generate(remix=True))
+            self.remix_button.grid(row=len(fields)+1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
         if mode == STORY:
             ttk.Label(self.inputs, text=f"{len(self.catalog)} installed projects").grid(
                 row=len(fields), column=0, columnspan=2, sticky="w")
@@ -599,6 +653,9 @@ class Creator:
         self.open_design.configure(state="normal" if self.authorized.get() and not self.busy else "disabled")
         self.save_design.configure(state="normal" if ready else "disabled")
         self.build.configure(state="normal" if ready else "disabled")
+        if self.remix_button is not None:
+            self.remix_button.configure(state="normal" if ready else "disabled")
+        self.save.configure(text="Save editor..." if self.review and self.review.remix else "Save ZIP...")
         self.confirm.configure(state="normal" if reviewed else "disabled")
         self.chooser.configure(state="readonly" if reviewed and len(self.review.activities) > 1 else "disabled")
         self.play.configure(text="Try challenge" if self.mode.get() == LAB else "Open locally")
@@ -644,8 +701,15 @@ class Creator:
         Thread(target=worker, daemon=True).start()
         self.root.after(60, check)
 
-    def generate(self):
+    def sprite_settings(self):
+        defaults = {key: value for key, _, _, value in workshop(SPRITE).options()}
+        return dict(self.drafts.get(SPRITE, defaults))
+
+    def generate(self, *, remix=False):
         mode, revision = self.mode.get(), self.revision
+        if self.busy or (remix and mode != FRONTIER):
+            return
+        hero = self.sprite_settings() if remix else None
         allowed = self.authorized.get()
         fields = {key: value.get() for key, value in self.values.items()}
         if mode == STORY:
@@ -662,10 +726,17 @@ class Creator:
             self.review = result
             self.chooser.configure(values=result.activities)
             self.activity.set(result.activities[0])
-            self.show(result.summary + "\n\nZIP SHA-256\n" + result.digest)
+            label = "Editor" if result.remix else "ZIP"
+            self.show(result.summary + f"\n\n{label} SHA-256\n" + result.digest)
             self.status.set("Review the plan, then accept to open an activity or save the project ZIP.")
 
-        self.work(lambda: preview(mode, fields, authorized=allowed), finish, "Building and checking the local preview...")
+        if remix:
+            self.work(lambda: preview_remix(fields, hero, authorized=allowed), finish,
+                      "Checking the campaign and the Sprites character...",
+                      invalid="Check both the Sprites and Frontier settings before creating the editor.")
+        else:
+            self.work(lambda: preview(mode, fields, authorized=allowed), finish,
+                      "Building and checking the local preview...")
 
     def export(self, play):
         from tkinter import filedialog
@@ -678,8 +749,10 @@ class Creator:
         activity = self.activity.get() if play else None
         if not play:
             name = filedialog.asksaveasfilename(
-                parent=self.root, title="Save a new project", defaultextension=".zip",
-                initialfile=review.mode.replace(" ", "-") + ".zip", filetypes=[("ZIP archive", "*.zip")],
+                parent=self.root, title="Save a new editor" if review.remix else "Save a new project",
+                defaultextension=".html" if review.remix else ".zip",
+                initialfile="Frontier-Editor.html" if review.remix else review.mode.replace(" ", "-") + ".zip",
+                filetypes=[("HTML editor", "*.html")] if review.remix else [("ZIP archive", "*.zip")],
                 confirmoverwrite=False,
             )
             if not name:
@@ -690,7 +763,9 @@ class Creator:
             return
 
         def finish(path):
-            if not play:
+            if not play and review.remix:
+                self.status.set("Editor saved. Open the HTML in your browser to edit and export the game.")
+            elif not play:
                 instructions = ("Import project.godot in Godot 4." if review.mode == LAB
                                 else "Open the project in Godot 4." if review.mode in ACTIVITIES
                                 else "Open index.html.")
@@ -700,8 +775,8 @@ class Creator:
                     opened = webbrowser.open_new_tab(path.as_uri())
                 except (webbrowser.Error, OSError):
                     opened = False
-                self.status.set("Opened " + activity + ". Save ZIP to keep the project." if opened else
-                                "Cannot open the browser. Use Save ZIP to keep the project.")
+                hint = "Save editor to keep a copy." if review.remix else "Save ZIP to keep the project."
+                self.status.set(("Opened " + activity + ". " if opened else "Cannot open the browser. ") + hint)
 
         self.work(lambda: deliver(review, target, authorized=allowed, accepted=accepted, activity=activity), finish,
                   "Verifying the approved project...")

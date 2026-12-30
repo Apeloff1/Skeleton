@@ -401,7 +401,7 @@ if ($FieldReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $FieldZip -Algor
     $FieldReceipt.input.family -cne "combat" -or $FieldReceipt.input.variant -ne 2) {
     throw "Frozen Mechanic Lab output did not match the selected rule"
 }
-foreach ($Workshop in @("sprite", "mesh", "frontier")) {
+foreach ($Workshop in @("sprite", "mesh", "frontier", "delve")) {
     $WorkshopZip = Join-Path $BuildRoot "$Workshop-sample.zip"
     $WorkshopPreview = & $ConsoleExe workshop $Workshop --trusted-local-operator --out $WorkshopZip --json
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $WorkshopZip -PathType Leaf)) {
@@ -412,6 +412,16 @@ foreach ($Workshop in @("sprite", "mesh", "frontier")) {
         $WorkshopReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $WorkshopZip -Algorithm SHA256).Hash) {
         throw "Frozen workshop verification failed for $Workshop"
     }
+}
+$RemixPath = Join-Path $BuildRoot "Frontier-Editor.html"
+$RemixArgs = @("workshop", "frontier", "--editor", "--trusted-local-operator", "--out", $RemixPath, "--json")
+$RemixResult = & $ConsoleExe @RemixArgs
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $RemixPath -PathType Leaf)) {
+    throw "Frozen campaign editor export failed"
+}
+$RemixReceipt = $RemixResult | ConvertFrom-Json
+if (-not $RemixReceipt.saved -or $RemixReceipt.editor_sha256 -ne (Get-FileHash -LiteralPath $RemixPath -Algorithm SHA256).Hash) {
+    throw "Frozen campaign editor digest mismatch"
 }
 $DragonArgs = @("dragon-game", "--trusted-local-operator", "--original", "--genre", "exploration", "--rooms", "4", "--json")
 $DragonPreview = & $ConsoleExe @DragonArgs

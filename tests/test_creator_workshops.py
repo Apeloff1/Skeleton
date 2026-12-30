@@ -29,7 +29,9 @@ def test_portable_settings_round_trip(mode, tmp_path):
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize("kind,change", [("mesh", "shape=tile"), ("frontier", "seed=99999"), ("sprite", "actor=owl")])
+@pytest.mark.parametrize("kind,change", [
+    ("mesh", "shape=tile"), ("frontier", "seed=99999"), ("sprite", "actor=owl"), ("delve", "layout=graph"),
+])
 def test_console_and_application_reproduce_same_review(kind, change, tmp_path, capsys):
     args = ["workshop", kind, "--json"]
     assert run_app_cli(args + ["--list"]) == 0
@@ -132,3 +134,53 @@ def test_reopen_zip_refuses_other_modes_and_tampering(tmp_path, capsys):
     for raw in (b"corrupt", b"x" * (ui.MAX_ZIP + 1), review.payload + b"x"):
         with pytest.raises(ValueError):
             design.replay(raw)
+
+
+@pytest.mark.parametrize("args", [
+    ["mesh", "--editor"], ["delve", "--editor"], ["frontier", "--editor", "--list"],
+    ["frontier", "--hero", "settings.json"], ["sprite", "--editor", "--hero", "hero.zip"],
+])
+def test_editor_rejects_conflicting_commands(args, capsys):
+    assert offline(["workshop", *args, "--trusted-local-operator"]) == 2
+    assert "Invalid workshop input" in capsys.readouterr().err
+
+
+def test_editor_replay_requires_matching_sources_and_approval(tmp_path, capsys):
+    from dataclasses import replace
+
+    target = tmp_path / "editor.html"
+    campaign = dict(defaults(ui.FRONTIER), seed="197", size="cove")
+    hero = dict(defaults(ui.SPRITE), actor="beetle", gear="lantern", scale="1")
+    design.save(tmp_path / "hero.json", ui.SPRITE, hero)
+    design.save(tmp_path / "campaign.json", ui.FRONTIER, campaign)
+    with pytest.raises(PermissionError):
+        ui.preview_remix(campaign, hero, authorized=False)
+    review = ui.preview_remix(campaign, hero, authorized=True)
+    assert review.activities == ("Campaign editor",) and len(review.remix) == 2
+    for flags in [dict(authorized=False, accepted=True), dict(authorized=True, accepted=False)]:
+        with pytest.raises(PermissionError):
+            ui.deliver(review, target, **flags)
+    approved = dict(authorized=True, accepted=True)
+    for invalid in (replace(review, digest="0"*64), replace(review, remix=review.remix[::-1]),
+                    replace(review, payload=b"bad", digest=sha256(b"bad").hexdigest())):
+        with pytest.raises(ValueError):
+            ui.deliver(invalid, target, **approved)
+    with pytest.raises(ValueError):
+        ui.deliver(review, tmp_path / "wrong.zip", **approved)
+    assert not target.exists() and not (tmp_path / "wrong.zip").exists()
+    args = ["workshop", "frontier", "--editor", "--hero", str(tmp_path / "hero.json"),
+            "--design", str(tmp_path / "campaign.json"), "--out", str(target),
+            "--accept-sha256", review.digest, "--json"]
+    assert offline(args) == 2
+    assert "trusted-local-operator" in capsys.readouterr().err
+    args.append("--trusted-local-operator")
+    assert offline([*args, "--set", "seed=198"]) == 2
+    assert "differs" in capsys.readouterr().err and not target.exists()
+    assert run_app_cli(args) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["hero"] == hero and receipt["settings"] == campaign
+    assert receipt["editor_sha256"] == review.digest and "archive_sha256" not in receipt
+    assert target.read_bytes() == review.payload
+    assert b'rmBoard' in review.payload and b'beetle' in review.payload
+    with pytest.raises(FileExistsError):
+        ui.deliver(review, target, **approved)

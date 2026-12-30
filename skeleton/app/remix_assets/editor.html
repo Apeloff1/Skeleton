@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'sha256-@EDITOR_HASH@' 'sha256-@PLAYER_HASH@';img-src data:;style-src 'unsafe-inline';frame-src 'self';base-uri 'none';form-action 'none'">
+<title>Frontier · Campaign editor</title>
+<style>@STYLE@</style>
+</head>
+<body>
+<main id="remix" aria-labelledby="rmHeadline">
+<header class="rmHead">
+  <div><small>FRONTIER &nbsp; / &nbsp; CAMPAIGN EDITOR</small><h1 id="rmHeadline">Create a remix</h1></div>
+  <div class="actions">
+    <button id="rmOpen">Open remix</button>
+    <input id="rmInput" type="file" accept=".json" hidden>
+    <button id="rmSave">Save remix</button>
+  </div>
+</header>
+<div class="rmBody">
+<section class="rmControls" aria-label="Campaign settings">
+  <label>Campaign title<input id="rmTitle" maxlength="96" autocomplete="off"></label>
+  <div class="rmPerson"><canvas aria-label="Character preview" id="rmPortrait" width="64" height="64"></canvas>
+    <div><strong id="rmHero"></strong><p id="rmDetails"></p></div>
+  </div>
+  <label>Costume<select id="rmSkin"></select></label>
+  <div class="rmPair">
+    <label>Landscape<select id="rmColors"></select></label>
+    <label>Extra fuel<select id="rmFuel"></select></label>
+  </div>
+  <label>Chapter<select id="rmChapter"></select></label>
+  <label>Mission<textarea id="rmStory" rows="2" maxlength="160" autocomplete="off"></textarea></label>
+  <p id="rmBranches"></p>
+  <div class="rmPair"><button id="rmUndo">Undo tile edit</button><button id="rmReset">Reset chart</button></div>
+  <p>Save remix keeps all six chapters, even unfinished ones. Reopen the JSON here with the same campaign and character.</p>
+</section>
+<section class="rmWork" aria-label="Chart and player">
+  <div id="rmTools" class="actions" role="group" aria-label="Brushes"></div>
+  <div id="rmBoard" aria-label="Editable chart"></div>
+  <p id="rmRoute" role="status"></p>
+  <p>Pick a brush, then click a tile or use the arrow keys and Enter. Move landmarks by placing them on another tile.</p>
+  <p id="rmStatus" role="status"></p>
+  <div class="actions"><button id="rmPlay">Play remix</button><button id="rmPage">Save HTML</button><button id="rmZip">Godot + web ZIP</button></div>
+  <div id="rmPreview"></div>
+</section>
+</div>
+</main>
+<script>@SCRIPT@</script>
+</body>
+</html>

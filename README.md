@@ -148,10 +148,27 @@ uses your local browser for play. No account or running model is required.
   chart size, fuel budget, palette and seed. Collect the gold signal and
   reach the gate. Press H for a route, U to undo and R to retry. The project
   includes a six-chapter campaign and 12 verified route segments.
+- **Delve** builds a dungeon with numbered keys, locked doors, treasure
+  and encounters. Pick a room layout, map size, terrain, difficulty, door
+  count, treasure budget, palette and seed. Reach the warden before the
+  torch runs out. H shows the solution, U undoes a turn, M changes zoom,
+  P replays your moves and R starts over. The ZIP includes the Forge plan,
+  route, tile checks, loot records and both players.
+
+To edit a Frontier campaign, set a character on **Sprites**, then select
+**Frontier → Preview remix editor**. Review and accept the combination.
+**Open locally** starts the editor. **Save editor** makes an offline HTML
+copy with the selected campaign, character and two costumes. Paint a chart,
+move the beacon, set fuel, change the mission and try the result. The editor
+checks for a walkable route through the beacon and gate on every chart.
+Reachable treasure can still require more fuel than a direct crossing.
+Keep the editor HTML and its **Save remix** JSON together. Reopen that JSON
+in the same editor to keep working. Export the playable HTML or the combined
+Godot and web ZIP from inside the editor.
 
 For any tab, choose **Save design** to keep your settings in a new JSON
 file. **Open design** also accepts Game Room mechanic inputs and unchanged
-Sprites, 3D props or Frontier ZIPs. The builder reads the settings and
+Sprites, 3D props, Frontier or Delve ZIPs. The builder reads the settings and
 rebuilds the ZIP locally before using it. It never executes imported code.
 If a different builder version produces different bytes, open the extracted
 `design.json` instead. Preview and accept again. Keep edited Dragon maps
@@ -171,10 +188,17 @@ python -m skeleton app workshop sprite --list
 python -m skeleton app workshop sprite --trusted-local-operator --set actor=owl --set gear=wings --json
 python -m skeleton app workshop mesh --trusted-local-operator --set layout=ring --out ring.zip
 python -m skeleton app workshop frontier --trusted-local-operator --set seed=84 --out reef.zip
+python -m skeleton app workshop frontier --trusted-local-operator --editor --out reef-editor.html
+python -m skeleton app workshop delve --trusted-local-operator --set layout=graph --set terrain=atoll --out atoll.zip
 python -m skeleton app expedition --contract seeded --seed 84 --rooms 5 --era crystal --kit runner --out lighthouse.zip
 python -m skeleton app dragon-game --trusted-local-operator --original --genre exploration --rooms 6 --json
 python -m skeleton app godot-check --cases
 ```
+
+Use `frontier --editor --hero owl.json` with a saved Sprites design or
+replace the JSON path with an unchanged sprite project ZIP. Omit `--hero`
+for the default character. An editor preview reports `editor_sha256` and
+accepts `--accept-sha256` when saving its HTML file.
 
 For a workshop preview omit `--out`. To export exactly what you reviewed,
 repeat the command with `--accept-sha256 DIGEST --out project.zip`, replacing

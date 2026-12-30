@@ -66,6 +66,7 @@ def test_all_tabs_round_trip_design_buttons(app, monkeypatch, tmp_path):
         ui.SPRITE: ("actor", "beetle"),
         ui.MESH: ("shape", "drum"),
         ui.FRONTIER: ("seed", "997"),
+        ui.DELVE: ("seed", "422"),
     }
     assert {str(tab.cget("value")) for tab in app.tabs} == set(changes)
     assert all(button.instate(["disabled"]) for button in (app.open_design, app.save_design, app.build))
@@ -102,6 +103,7 @@ def test_all_tabs_round_trip_design_buttons(app, monkeypatch, tmp_path):
     (ui.MESH, "layout", "ring", "Inspect model"),
     (ui.SPRITE, "gear", "lantern", "Animate character"),
     (ui.FRONTIER, "seed", "539", "Play campaign"),
+    (ui.DELVE, "seed", "375", "Enter dungeon"),
 ])
 def test_review_edit_play_and_save_exact_workshop(app, mode, field, value, activity,
                                                   tmp_path, monkeypatch):
@@ -160,3 +162,35 @@ def test_edit_while_working_discards_stale_mesh_preview(app):
     _unreviewed(app)
     assert app.widgets["size"].get() == "102" and app.build.instate(["!disabled"])
     assert "Settings changed" in app.status.get()
+
+
+def test_editor_uses_sprite_draft_and_publishes_only_reviewed_html(app, monkeypatch, tmp_path):
+    from tkinter import filedialog
+
+    _select(app, ui.SPRITE)
+    app.widgets["actor"].set("owl")
+    app.widgets["gear"].set("wings")
+    app.widgets["scale"].set("1")
+    _select(app, ui.FRONTIER)
+    assert app.remix_button.instate(["disabled"])
+    app.permission.invoke()
+    assert app.remix_button.instate(["!disabled"])
+    app.remix_button.invoke()
+    _wait(app)
+    editor = app.review
+    assert editor and editor.remix and "Owl" in editor.summary, app.status.get()
+    assert "wings" in editor.summary.lower()
+    assert app.activity.get() == "Campaign editor"
+    assert app.save.instate(["disabled"])
+    app.confirm.invoke()
+    target = tmp_path / "campaign.html"
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **kw: str(target))
+    app.save.invoke()
+    _wait(app)
+    assert target.read_bytes() == editor.payload
+    assert hashlib.sha256(target.read_bytes()).hexdigest() == editor.digest
+    app.widgets["seed"].set("856")
+    _unreviewed(app)
+    assert app.save.cget("text") == "Save ZIP..."
+    assert all(tab.winfo_rootx() + tab.winfo_width() <= app.root.winfo_rootx() + app.root.winfo_width()
+               for tab in app.tabs)

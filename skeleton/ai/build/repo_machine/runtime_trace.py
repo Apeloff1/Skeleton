@@ -696,7 +696,10 @@ def trace_runtime(
         if path.endswith(".py"):
             for name, kind in _python_imports(path, data):
                 if kind == "package-resource":
-                    if name in paths and not name.endswith(_SOURCE):
+                    # A literal read of packaged browser code is a resource dependency.
+                    # Reading arbitrary source text does not establish an import.
+                    bundled_js = name.endswith(".js") and name in trace.package_data
+                    if name in paths and (not name.endswith(_SOURCE) or bundled_js):
                         yield name, kind
                     elif name not in paths and name.startswith("skeleton/"):
                         issues["missing-resource"].add(name)
