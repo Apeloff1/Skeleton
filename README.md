@@ -122,6 +122,10 @@ uses your local browser for play. No account or running model is required.
   and difficulty. Select a contract for extra goals. Try a speedrun, avoid
   damage, pursue salvage, collect signal shards or take on sentinels.
   Seeded contracts mix objectives. Each preview replays a winning route.
+  Save a run in the browser or press F2 in Godot 4. Resume with the run
+  JSON in either player (F3 in Godot) or use **Open design** in Creator.
+  Creator regenerates the expedition and replays the moves before export.
+  Changing a setting starts a new run.
 - **Dragon Original** builds a platformer, action game or exploration map.
   Select **Level editor** under **Open**. Paint tiles, play the result
   and choose **Export Map**. Use **Edited map** in the desktop app to
@@ -154,6 +158,18 @@ uses your local browser for play. No account or running model is required.
   torch runs out. H shows the solution, U undoes a turn, M changes zoom,
   P replays your moves and R starts over. The ZIP includes the Forge plan,
   route, tile checks, loot records and both players.
+- **Quest** builds a four, six or eight chapter adventure in Lanternwake.
+  Choose a homeland, crew role, cargo, fuel budget and target ending.
+  Your choices change trust, fuel and the fate of the city. Edit the
+  writing in the browser and export the revised HTML. The Godot project
+  keeps the original script.
+- **Arcade** builds three, five or seven Dragon stages. Combine action,
+  exploration and platforming or choose one style. Set a linear, forked or
+  open route, then pick a kit, theme and encounter counts. Use the browser
+  editor to export individual maps. Godot progress lasts for the session.
+- **Tides** builds a sailing course. Choose a coastline, light, wind,
+  boat, course length, difficulty, sail color and seed. Steer between
+  the markers and rescue the crew in your browser or Godot 4.
 
 To edit a Frontier campaign, set a character on **Sprites**, then select
 **Frontier → Preview remix editor**. Review and accept the combination.
@@ -168,11 +184,17 @@ Godot and web ZIP from inside the editor.
 
 For any tab, choose **Save design** to keep your settings in a new JSON
 file. **Open design** also accepts Game Room mechanic inputs and unchanged
-Sprites, 3D props, Frontier or Delve ZIPs. The builder reads the settings and
+workshop or native Expedition ZIPs. The builder reads the settings and
 rebuilds the ZIP locally before using it. It never executes imported code.
 If a different builder version produces different bytes, open the extracted
 `design.json` instead. Preview and accept again. Keep edited Dragon maps
 separately and clear **Edited map** to save the base template.
+
+Use **Build collection** to combine up to 32 distinct designs, expedition
+runs or unchanged workshop ZIPs. Check the list and approve it to save
+one offline Game Room HTML file. Open it in a modern browser to play,
+download projects, search and pin favorites. You can reorder the pins and
+save them as a smaller library. Keep the full HTML as your original.
 
 Switching tabs preserves your settings until you close the window. A change
 to the design clears your acceptance. The **Open** menu selects an activity
@@ -190,10 +212,20 @@ python -m skeleton app workshop mesh --trusted-local-operator --set layout=ring 
 python -m skeleton app workshop frontier --trusted-local-operator --set seed=84 --out reef.zip
 python -m skeleton app workshop frontier --trusted-local-operator --editor --out reef-editor.html
 python -m skeleton app workshop delve --trusted-local-operator --set layout=graph --set terrain=atoll --out atoll.zip
+python -m skeleton app workshop quest --trusted-local-operator --set length=saga --out journey.zip
+python -m skeleton app workshop arcade --trusted-local-operator --set chapters=7 --out relay.zip
+python -m skeleton app workshop tides --trusted-local-operator --set coast=atoll --out regatta.zip
+python -m skeleton app collection journey.zip relay.zip regatta.zip --trusted-local-operator --json
+python -m skeleton app expedition --resume run.json --godot --out continued.zip
 python -m skeleton app expedition --contract seeded --seed 84 --rooms 5 --era crystal --kit runner --out lighthouse.zip
 python -m skeleton app dragon-game --trusted-local-operator --original --genre exploration --rooms 6 --json
 python -m skeleton app godot-check --cases
 ```
+
+To save a collection, repeat the preview with `--accept-plan DIGEST --out
+library.html` using the returned `plan_sha256` and the same project order.
+For Expedition, add `--godot` to include the native player, design and run
+with the browser game. A resumed run supplies its own settings.
 
 Use `frontier --editor --hero owl.json` with a saved Sprites design or
 replace the JSON path with an unchanged sprite project ZIP. Omit `--hero`

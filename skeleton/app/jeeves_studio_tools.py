@@ -1,6 +1,7 @@
 """Build and replay a self-contained Jeeves Studio expedition."""
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import io
@@ -20,18 +21,24 @@ ERAS = {"crystal": "#62f4c5", "ash": "#ffb86b", "void": "#b4a2ff"}
 DIFFICULTIES = ("easy", "normal", "hard", "ash")
 
 
+_DEFAULTS = dict(seed=84, rooms=4, size="standard", era="crystal", difficulty="normal",
+                 kit="runner", contract="classic", signal=90)
+
+
 def add_expedition_parser(sub) -> None:
     parser = sub.add_parser("expedition", allow_abbrev=False,
                             help="preview or build a playable offline Jeeves expedition")
-    parser.add_argument("--seed", type=int, default=84, help="0 through 2147483647")
-    parser.add_argument("--rooms", type=int, default=4, help="1 through 10")
-    parser.add_argument("--size", choices=SIZES, default="standard")
-    parser.add_argument("--era", choices=ERAS, default="crystal")
-    parser.add_argument("--difficulty", choices=DIFFICULTIES, default="normal")
-    parser.add_argument("--kit", choices=KITS, default="runner")
-    parser.add_argument("--contract", choices=CONTRACTS, default="classic",
+    parser.add_argument("--seed", type=int, default=argparse.SUPPRESS, help="0 through 2147483647")
+    parser.add_argument("--rooms", type=int, default=argparse.SUPPRESS, help="1 through 10")
+    parser.add_argument("--size", choices=SIZES, default=argparse.SUPPRESS)
+    parser.add_argument("--era", choices=ERAS, default=argparse.SUPPRESS)
+    parser.add_argument("--difficulty", choices=DIFFICULTIES, default=argparse.SUPPRESS)
+    parser.add_argument("--kit", choices=KITS, default=argparse.SUPPRESS)
+    parser.add_argument("--contract", choices=CONTRACTS, default=argparse.SUPPRESS,
                         help="require a room objective for bonus points, or seeded to mix objectives")
-    parser.add_argument("--signal", type=int, default=90, help="80 through 100, affects weather and loot")
+    parser.add_argument("--signal", type=int, default=argparse.SUPPRESS, help="80 through 100, affects weather and loot")
+    parser.add_argument("--godot", action="store_true", help="include a Godot 4 project and editable design")
+    parser.add_argument("--resume", type=Path, help="replay a saved run and use its original settings")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--out", type=Path, help="create a new .zip archive")
     group.add_argument("--list", action="store_true", help="inspect available settings")
@@ -258,12 +265,17 @@ border-radius:8px;padding:9px 12px;touch-action:manipulation;cursor:pointer}
 button:hover,button[aria-pressed=true]{border-color:var(--glow);color:var(--glow)}
 button:disabled{opacity:.5}#pad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 #pad button{font-size:18px}#pad button:first-child{grid-column:2}#pad button:nth-child(2){grid-column:1}
+button:focus-visible{outline:2px solid var(--glow);outline-offset:3px}
+#runs{display:flex;gap:8px}#runs button{flex:1}#runs button:first-child{color:var(--glow)}
+#journey{display:flex;gap:3px;margin:2px 0}#journey i{background:#2b3646;height:5px;flex:1;border-radius:2px}
+#journey .done{background:var(--glow)}#journey .here{background:#ffd578}
 #log{min-height:40px}#stats{font:600 15px monospace}#brief{font-size:13px}
 @media(max-width:700px){article{grid-template-columns:1fr;gap:10px}aside{gap:10px}header{margin-bottom:10px}
 h1{font-size:24px}#grid{gap:1px}#log{min-height:20px}aside section{gap:3px}}
 </style>
 <main><header><h1>Signal Deep</h1><small id="meta"></small></header>
 <article><section><div class="line"><h2 id="area"></h2><span id="stats"></span></div>
+<div id="journey" aria-hidden="true"></div>
 <div id="grid" role="img" aria-label="Expedition map"></div>
 <div class="line"><strong>◆ You</strong><span class="gold">✦ Rune · ● Loot</span>
 <span class="danger">▲ Spikes · × Guard</span><span>⇧ Exit</span></div></section>
@@ -275,6 +287,8 @@ h1{font-size:24px}#grid{gap:1px}#log{min-height:20px}aside section{gap:3px}}
 <button data-move="R" aria-label="Right">→</button></div>
 <nav><button id="undo">Undo</button><button id="retry">Retry room</button><button id="hint" aria-pressed="false">Trail</button></nav>
 <p id="brief"></p><p>Move with arrows, WASD or tap a neighbouring cell. Trail shows a safe route from the entrance.</p>
+<div id="runs"><button id="saveRun">Save run</button><button id="openRun">Open run</button>
+<input id="runFile" type="file" accept=".json" hidden></div>
 <button id="restart">Restart expedition</button></aside></article></main>
 <script>@SCRIPT@</script></html>"""
 
@@ -285,7 +299,7 @@ document.body.style.setProperty('--glow',game.accent);
 document.body.style.setProperty('--wall',game.wall);
 by('meta').textContent=[cfg.kit,cfg.difficulty,'Seed '+cfg.seed,'Signal '+Math.round(game.optical*100)+'%'].join(' / ');
 by('grid').style.gridTemplateColumns='repeat('+w+',1fr)';
-let n,room,bank,state,historyLog,task,trail=false;
+let n,room,bank,state,historyLog,task,trail=false,moves='',entrance=0,restoring=false;
 function progress(){
   if(!task)return '';
   if(task.kind==='speedrun')return state.steps+' moves left';
@@ -303,18 +317,26 @@ function ready(){
   return true;
 }
 function enter(index,score){
-  n=index; bank=score; room=game.rooms[n]; historyLog=[];
+  n=index; bank=score; room=game.rooms[n]; historyLog=[];entrance=moves.length;
   state={pos:room.start,steps:room.turns,hp:100,score:bank,key:false,taken:[],end:''};
   task=room.contract;
-  by('contract').hidden=!task;
   if(task){
     state.haul=0;state.phase=0;state.signal=task.start_signal;
-    by('objective').textContent=task.kind.replaceAll('_',' ')+' · +'+task.bonus+' pts';
-    by('task').textContent=task.goal;
   }
   draw('Chamber online');
 }
 function draw(message){
+  if(restoring)return;
+  by('contract').hidden=!task;
+  if(task){
+    by('objective').textContent=task.kind.replaceAll('_',' ')+' · +'+task.bonus+' pts';
+    by('task').textContent=task.goal;
+  }
+  by('journey').replaceChildren(...game.rooms.map((r,i)=>{
+    const mark=document.createElement('i');
+    mark.className=i<n||(i===n&&state.end==='Extracted')?'done':i===n?'here':'';
+    return mark;
+  }));
   by('log').textContent=message;
   by('stage').textContent='Room '+(n+1)+' / '+game.rooms.length;
   by('area').textContent=room.name;
@@ -360,6 +382,7 @@ function move(dest){
   if(room.tiles[dest]===1){by('log').textContent='Wall ahead';return}
   if(dest===room.exit && !state.key){by('log').textContent='Rune required';return}
   if(dest===room.exit && !ready()){by('log').textContent=progress();return}
+  moves+=Object.keys(offsets).find(dir=>offsets[dir]===dest-state.pos);
   historyLog.push({...state,taken:[...state.taken]});
   state.pos=dest;state.steps--;
   let message='Scanning';
@@ -397,19 +420,83 @@ document.addEventListener('keydown',e=>{
   if(e.ctrlKey||e.metaKey||e.altKey)return;
   const dir=keys[e.key]||keys[e.key.toLowerCase()];
   if(dir){e.preventDefault();step(dir)}
+  else if(!e.repeat){
+    const action={u:undo,r:retry,h:()=>by('hint').click()}[e.key.toLowerCase()];
+    if(action){e.preventDefault();action()}
+  }
 });
 for(const button of by('pad').children)button.onclick=()=>step(button.dataset.move);
+function undo(){
+  if(historyLog.length){
+    state=historyLog.pop();
+    moves=moves.slice(0,-1);
+    draw('Move undone');
+  }
+}
+function retry(){moves=moves.slice(0,entrance);enter(n,bank)}
+function restart(){moves='';enter(0,0)}
+function restore(data){
+  const previous={n,room,bank,state,historyLog,task,entrance,moves};
+  try{
+    if(!data || Object.keys(data).length!==4 || data.schema!==initial.schema ||
+       data.project!==initial.project || typeof data.moves!=='string' ||
+       data.moves.length>8192 || /[^UDLR]/.test(data.moves) || !data.settings ||
+       Object.keys(data.settings).length!==Object.keys(initial.settings).length ||
+       !Object.entries(initial.settings).every(([k,v])=>data.settings[k]===v)) throw Error();
+    restoring=true;
+    restart();
+    for(const dir of data.moves){
+      const before=moves.length;
+      step(dir);
+      if(moves.length!==before+1)throw Error();
+    }
+  } catch {
+    ({n,room,bank,state,historyLog,task,entrance,moves}=previous);
+    restoring=false;
+    draw('Invalid run or different expedition. Current run kept.');
+    return false;
+  }
+  restoring=false;
+  draw(moves.length?'Run restored · '+moves.length+' moves':'Chamber online');
+  return true;
+}
 by('hint').onclick=()=>{trail=!trail;draw(by('log').textContent)};
-by('undo').onclick=()=>{if(historyLog.length){state=historyLog.pop();draw('Move undone')}};
-by('retry').onclick=()=>enter(n,bank);
-by('restart').onclick=()=>enter(0,0);
-enter(0,0);
+by('undo').onclick=undo;
+by('retry').onclick=retry;
+by('restart').onclick=restart;
+by('saveRun').onclick=()=>{
+  const blob=new Blob([JSON.stringify({...initial,moves})],{type:'application/json'});
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);
+  link.download='Signal-Deep-'+cfg.seed+'-room-'+(n+1)+'.json';
+  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+};
+by('openRun').onclick=()=>by('runFile').click();
+by('runFile').onchange=async e=>{
+  const file=e.target.files[0],before=state,trailAtOpen=moves;
+  e.target.value='';
+  if(!file)return;
+  try{
+    if(!file.size||file.size>16384)throw Error();
+    const data=JSON.parse(await file.text());
+    if(before!==state||trailAtOpen!==moves){by('log').textContent='Run changed. Open the file again.';return}
+    restore(data);
+  }catch{by('log').textContent='Choose a Signal Deep run JSON under 16 KiB.'}
+};
+const initial=@RUN@;
+restart();
+if(initial.moves)restore(initial);
 """
 
 
-def _archive(game):
-    source = json.dumps(game, sort_keys=True, separators=(",", ":")).replace("<", "\\u003c")
-    script = _SCRIPT.replace("@GAME@", source)
+def _archive(game, *, native=False, moves=""):
+    from skeleton.app import jeeves_expedition_run as run
+    if moves:
+        run.verify(game, moves)
+    start = run.checkpoint(game, moves)
+    encoded = json.dumps(start, sort_keys=True, separators=(",", ":"))
+    source = run.source(game)
+    script = _SCRIPT.replace("@GAME@", source).replace("@RUN@", encoded)
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode("ascii")
     page = _PAGE.replace("@HASH@", digest).replace("@SCRIPT@", script)
     command = "python -m skeleton app expedition " + " ".join(
@@ -424,23 +511,49 @@ def _archive(game):
         "Each guard takes health once. Spikes deal damage on every visit.\n"
         + (objectives or "Loot is optional.\n")
         + "All progress resets when you retry the current room.\n"
-        "Undo and Retry room work until you leave that room. Reload resets the game.\n"
+        "H toggles the trail, U undoes a move and R retries the current room.\n"
+        "Save run exports a JSON file. Use Open run to resume in the same expedition.\n"
+        "Reload returns to the starting checkpoint in the project.\n"
         "The safe route from each entrance is in expedition.json under rooms[].route.\n"
         "U/D/L/R mean up/down/left/right. Cell numbers start at zero, row by row.\n"
         "Terrain codes are 0 floor, 1 wall and 2 spikes. The HTML embeds its own copy.\n"
         "Run this command in Skeleton with a fresh filename to regenerate the game.\n"
-        + command + " --out replay.zip\n"
+        + command + (" --godot" if native else "") + " --out replay.zip\n"
+        "To export a checkpoint, replace the settings with --resume filename.json.\n"
     )
+    members = {"index.html": page, "expedition.json": source}
+    if native:
+        from skeleton.app import jeeves_expedition_native as player
+        from skeleton.app.creator_design import document
+        from skeleton.app.creator_desktop import JEEVES
+
+        members.update({"project.godot": player.PROJECT, "main.tscn": player.SCENE,
+                        "main.gd": player.SCRIPT, "run.json": encoded,
+                        "design.json": json.dumps(document(JEEVES, start["settings"]), sort_keys=True)})
+        guide += player.HELP
+    members["README.txt"] = guide
     stream = io.BytesIO()
     with ZipFile(stream, "w") as bundle:
-        for name, data in (("index.html", page), ("expedition.json", source), ("README.txt", guide)):
-            bundle.writestr(ZipInfo(name), data.encode(), compress_type=ZIP_DEFLATED)
+        for name, data in members.items():
+            entry = ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            bundle.writestr(entry, data.encode(), compress_type=ZIP_DEFLATED)
     return stream.getvalue()
 
 
 def run_expedition(args) -> int:
     from skeleton.app.mechanic_build import publish_archive
 
+    from skeleton.app import jeeves_expedition_run as run
+
+    if args.resume is not None and (args.list or any(hasattr(args, name) for name in _DEFAULTS)):
+        error = "Use --resume without generation settings or --list."
+        print(json.dumps({"error": error}) if args.as_json else error)
+        return 2
+    for name, value in _DEFAULTS.items():
+        if not hasattr(args, name):
+            setattr(args, name, value)
     if args.list:
         catalog = {"contracts": CONTRACTS, "kits": KITS, "eras": list(ERAS), "difficulty": DIFFICULTIES,
                    "sizes": SIZES, "rooms": [1, 10], "signal": [80, 100], "seed": [0, 2147483647]}
@@ -453,22 +566,32 @@ def run_expedition(args) -> int:
         if args.contract != "classic":
             settings["contract"] = args.contract
         try:
-            game = _build(settings)
+            moves = ""
+            if args.resume is not None:
+                game, moves, receipt = run.load(args.resume)
+                settings = game["settings"]
+            else:
+                game = _build(settings)
             result = {"settings": settings, "replay": game["replay"],
                       "rooms": [{"name": r["name"], "turns": r["turns"], "loot": len(r["loot"]),
                                  "guards": len(r["enemies"]), "events": r["events"]} for r in game["rooms"]],
                       "created": False}
-            if args.contract != "classic":
+            if args.resume is not None:
+                result["run"] = receipt
+            if settings.get("contract", "classic") != "classic":
                 for row, room in zip(result["rooms"], game["rooms"], strict=True):
                     row["contract"] = room["contract"]
             if args.out:
-                raw = _archive(game)
+                raw = _archive(game, native=args.godot, moves=moves)
                 publish_archive(args.out, raw)
                 result.update(created=True, sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
             if args.as_json:
                 print(json.dumps(result))
             else:
-                print("Signal Deep |", args.rooms, "rooms | Safe route score", game["replay"]["salvage"])
+                print("Signal Deep |", settings["rooms"], "rooms | Safe route score", game["replay"]["salvage"])
+                if args.resume is not None:
+                    print("Current room", receipt["room"], "| Score", receipt["score"],
+                          "| Moves", receipt["moves"], "|", receipt["ending"] or "In progress")
                 for i, r in enumerate(result["rooms"], 1):
                     print(i, r["name"], "|", r["turns"], "moves |", r["loot"], "loot |", r["guards"], "guards")
                     if "contract" in r:
@@ -478,6 +601,7 @@ def run_expedition(args) -> int:
         except FileExistsError:
             error = "Archive exists. Choose a new filename."
         except (OSError, ValueError):
-            error = "Build failed. Choose a new .zip file in a writable directory."
+            error = ("Choose a valid Signal Deep run and a writable destination." if args.resume is not None else
+                     "Build failed. Choose a new .zip file in a writable directory.")
     print(json.dumps({"error": error}) if args.as_json else error)
     return 2

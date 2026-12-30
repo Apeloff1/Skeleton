@@ -106,12 +106,25 @@ def save(path: Path, mode: str, fields: dict):
 
 def load(path: Path, *, lab_genre="platformer"):
     """Read settings only. Never run project code or import a previous approval."""
-    from skeleton.app.creator_desktop import MAX_ZIP
+    mode, fields, _ = load_project(path, lab_genre=lab_genre)
+    return mode, fields
+
+
+def load_project(path: Path, *, lab_genre="platformer"):
+    """Read a single snapshot and retain verified expedition moves for the desktop."""
+    from skeleton.app.creator_desktop import MAX_ZIP, JEEVES
+    from skeleton.app import jeeves_expedition_run as run
+    from skeleton.jeeves.native_fabric.laptop_ops.strict_json import decode
 
     if path.suffix.lower() == ".zip":
-        mode, fields, _ = replay(_read(path, ".zip", MAX_ZIP))
-        return mode, fields
-    return _decode(_read(path, ".json", LIMIT), lab_genre=lab_genre)
+        mode, fields, _, moves = _rebuild(_read(path, ".zip", MAX_ZIP))
+        return mode, fields, moves
+    data = _read(path, ".json", LIMIT)
+    doc = decode(data, maximum=LIMIT)
+    if type(doc) is dict and doc.get("schema") == run.SCHEMA:
+        game, moves, _ = run.decode_run(data)
+        return JEEVES, run.fields_for(game), moves
+    return (*_decode(data, lab_genre=lab_genre), "")
 
 
 def _decode(data: bytes, *, lab_genre: str):
@@ -139,11 +152,16 @@ def _decode(data: bytes, *, lab_genre: str):
 
 def replay(payload: bytes, *, expected: str | None = None) -> tuple[str, dict, bytes]:
     """Read one bounded design and reproduce the ZIP before returning a rebuilt page."""
+    mode, fields, page, _ = _rebuild(payload, expected=expected)
+    return mode, fields, page
+
+
+def _rebuild(payload: bytes, *, expected: str | None = None):
     from io import BytesIO
     from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
     from zlib import error as CompressionError
 
-    from skeleton.app.creator_desktop import MAX_ZIP
+    from skeleton.app.creator_desktop import MAX_ZIP, JEEVES
     from skeleton.app.creator_workshops import ACTIVITIES, workshop
 
     if type(payload) is not bytes or not 0 < len(payload) <= MAX_ZIP:
@@ -159,13 +177,32 @@ def replay(payload: bytes, *, expected: str | None = None) -> tuple[str, dict, b
                 raise ValueError("invalid workshop design")
             with src.open(member) as stream:
                 data = stream.read(LIMIT + 1)
+            initial = None
+            if any(m.filename == "run.json" for m in records):
+                marker = src.getinfo("run.json")
+                if (marker.orig_filename != marker.filename or marker.flag_bits & 1
+                        or marker.compress_type != ZIP_DEFLATED or not 0 < marker.file_size <= LIMIT):
+                    raise ValueError("invalid expedition save")
+                with src.open(marker) as stream:
+                    initial = stream.read(LIMIT + 1)
     except (BadZipFile, EOFError, CompressionError, RuntimeError, OverflowError) as exc:
         raise ValueError("invalid workshop archive") from exc
     mode, fields = _decode(data, lab_genre="platformer")
-    if mode not in ACTIVITIES or (expected is not None and expected != mode):
+    moves = ""
+    if expected is not None and expected != mode:
         raise ValueError("different workshop")
-    rebuilt, _ = workshop(mode).build(fields)
+    if mode == JEEVES and initial:
+        from skeleton.app import jeeves_expedition_run as run, jeeves_studio_tools
+
+        game, moves, _ = run.decode_run(initial)
+        if fields != run.fields_for(game):
+            raise ValueError("different expedition")
+        rebuilt = jeeves_studio_tools._archive(game, native=True, moves=moves)
+    elif mode in ACTIVITIES:
+        rebuilt, _ = workshop(mode).build(fields)
+    else:
+        raise ValueError("different workshop")
     if rebuilt != payload:
         raise ValueError("workshop export has changed")
     with ZipFile(BytesIO(rebuilt)) as src:
-        return mode, fields, src.read("index.html")
+        return mode, fields, src.read("index.html"), moves

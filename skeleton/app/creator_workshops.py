@@ -9,8 +9,17 @@ SPRITE = "Sprites"
 MESH = "3D props"
 FRONTIER = "Frontier"
 DELVE = "Delve"
-MODES = {"sprite": SPRITE, "mesh": MESH, "frontier": FRONTIER, "delve": DELVE}
-ACTIVITIES = {SPRITE: "Animate character", MESH: "Inspect model", FRONTIER: "Play campaign", DELVE: "Enter dungeon"}
+QUEST = "Quest"
+ARCADE = "Arcade"
+TIDES = "Tides"
+MODES = {
+    "sprite": SPRITE, "mesh": MESH, "frontier": FRONTIER, "delve": DELVE,
+    "quest": QUEST, "arcade": ARCADE, "tides": TIDES,
+}
+ACTIVITIES = {
+    SPRITE: "Animate character", MESH: "Inspect model", FRONTIER: "Play campaign",
+    DELVE: "Enter dungeon", QUEST: "Play adventure", ARCADE: "Play stages", TIDES: "Sail the course",
+}
 
 
 def workshop(mode):
@@ -27,12 +36,21 @@ def workshop(mode):
     if mode == DELVE:
         from skeleton.app import delve_workshop
         return delve_workshop
+    if mode == QUEST:
+        from skeleton.app import quest_workshop
+        return quest_workshop
+    if mode == ARCADE:
+        from skeleton.app import arcade_workshop
+        return arcade_workshop
+    if mode == TIDES:
+        from skeleton.app import tides_workshop
+        return tides_workshop
     raise ValueError("unknown workshop")
 
 
 def add_parser(sub):
     parser = sub.add_parser("workshop", allow_abbrev=False,
-                            help="animate a character, design a prop, or build a quest or dungeon")
+                            help="create characters, props, dungeons, adventures, arcade games or sailing courses")
     parser.add_argument("kind", choices=tuple(MODES))
     parser.add_argument("--list", action="store_true", help="show controls and their supported values")
     parser.add_argument("--set", metavar="NAME=VALUE", action="append", default=[],

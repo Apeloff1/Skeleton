@@ -387,7 +387,7 @@ if (-not (Test-Path -LiteralPath $ConsoleExe)) {
 & $ConsoleExe creator --check
 if ($LASTEXITCODE -ne 0) { throw "Frozen desktop game builder could not open" }
 $ExpeditionZip = Join-Path $BuildRoot "jeeves-sample.zip"
-& $ConsoleExe expedition --seed 84 --rooms 5 --out $ExpeditionZip --json | Out-Null
+& $ConsoleExe expedition --seed 84 --rooms 5 --godot --out $ExpeditionZip --json | Out-Null
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ExpeditionZip -PathType Leaf)) {
     throw "Frozen Jeeves expedition replay or ZIP publication failed"
 }
@@ -401,7 +401,7 @@ if ($FieldReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $FieldZip -Algor
     $FieldReceipt.input.family -cne "combat" -or $FieldReceipt.input.variant -ne 2) {
     throw "Frozen Mechanic Lab output did not match the selected rule"
 }
-foreach ($Workshop in @("sprite", "mesh", "frontier", "delve")) {
+foreach ($Workshop in @("sprite", "mesh", "frontier", "delve", "quest", "arcade", "tides")) {
     $WorkshopZip = Join-Path $BuildRoot "$Workshop-sample.zip"
     $WorkshopPreview = & $ConsoleExe workshop $Workshop --trusted-local-operator --out $WorkshopZip --json
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $WorkshopZip -PathType Leaf)) {
@@ -412,6 +412,16 @@ foreach ($Workshop in @("sprite", "mesh", "frontier", "delve")) {
         $WorkshopReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $WorkshopZip -Algorithm SHA256).Hash) {
         throw "Frozen workshop verification failed for $Workshop"
     }
+}
+$CollectionPath = Join-Path $BuildRoot "Game-Room.html"
+$CollectionArgs = @("collection", $ExpeditionZip, "--trusted-local-operator", "--json")
+$CollectionPreview = & $ConsoleExe @CollectionArgs
+if ($LASTEXITCODE -ne 0) { throw "Frozen Game Room preview failed" }
+$CollectionDigest = ($CollectionPreview | ConvertFrom-Json).plan_sha256
+$CollectionResult = & $ConsoleExe @CollectionArgs --accept-plan $CollectionDigest --out $CollectionPath
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $CollectionPath -PathType Leaf) -or
+    ($CollectionResult | ConvertFrom-Json).file_sha256 -ne (Get-FileHash -LiteralPath $CollectionPath -Algorithm SHA256).Hash) {
+    throw "Frozen Game Room export failed"
 }
 $RemixPath = Join-Path $BuildRoot "Frontier-Editor.html"
 $RemixArgs = @("workshop", "frontier", "--editor", "--trusted-local-operator", "--out", $RemixPath, "--json")

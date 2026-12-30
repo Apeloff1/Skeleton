@@ -13,7 +13,9 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 from skeleton.app import jeeves_studio_tools as expedition
-from skeleton.app.creator_workshops import ACTIVITIES, DELVE, FRONTIER, MESH, SPRITE, workshop
+from skeleton.app.creator_workshops import (
+    ACTIVITIES, ARCADE, DELVE, FRONTIER, MESH, QUEST, SPRITE, TIDES, workshop,
+)
 
 JEEVES = "Jeeves Expedition"
 DRAGON = "Dragon Original"
@@ -37,6 +39,11 @@ class Review:
     plan: str = ""
     activities: tuple[str, ...] = ("Game",)
     remix: tuple[bytes, bytes] | None = None
+    collection: tuple = ()
+
+    @property
+    def html(self):
+        return self.remix is not None or bool(self.collection)
 
 
 def _number(fields, name, low, high):
@@ -56,10 +63,12 @@ def _dragon(options, *, authorized, target=None, plan=None):
     ))
 
 
-def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
+def preview(mode: str, fields: dict, *, authorized: bool, moves: str = "") -> Review:
     """Create a local preview. Dragon approval belongs to a later, explicit step."""
     if authorized is not True:
         raise PermissionError("local operator acknowledgement required")
+    if moves and mode != JEEVES:
+        raise ValueError("only expeditions accept saved runs")
     if mode == DRAGON:
         options = dict(title=fields["title"], genre=fields["genre"], theme=fields["theme"],
                        seed=_number(fields, "seed", 0, 2**32-1),
@@ -101,23 +110,18 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
         payload, summary = build(fields)
         activities = ("Field challenge",)
     elif mode == JEEVES:
-        settings = {k: fields[k] for k in ("size", "era", "difficulty", "kit")}
-        if settings["difficulty"] not in expedition.DIFFICULTIES:
-            raise ValueError("invalid difficulty")
-        settings.update(seed=_number(fields, "seed", 0, 2147483647), rooms=_number(fields, "rooms", 1, 10),
-                        signal=_number(fields, "signal", 80, 100))
+        from skeleton.app import jeeves_expedition_run
+
         contract = fields.get("contract", "classic")
-        if contract not in expedition.CONTRACTS:
-            raise ValueError("invalid contract")
-        if contract != "classic":
-            settings["contract"] = contract
-        game = expedition._build(settings)
-        payload = expedition._archive(game)
-        moves = sum(len(room["route"]) for room in game["rooms"])
+        game = jeeves_expedition_run.from_fields({"contract": contract, **fields})
+        settings = game["settings"]
+        receipt = jeeves_expedition_run.verify(game, moves)
+        payload = expedition._archive(game, native=True, moves=moves)
+        route_moves = sum(len(room["route"]) for room in game["rooms"])
         summary = (
             f"Signal Deep   /   {settings['difficulty'].title()}   /   {settings['kit'].title()}\n"
             f"{game['width']} x {game['height']}   /   Seed {settings['seed']}   /   Signal {game['optical']:.0%}\n\n"
-            f"Safe route replayed in {moves} moves\n{game['replay']['salvage']} salvage points\n\n"
+            f"Safe route replayed in {route_moves} moves\n{game['replay']['salvage']} salvage points\n\n"
             + "\n".join(f"{i:02}   {room['name']}   /   {room['turns']} moves   /   {len(room['loot'])} loot"
                         for i, room in enumerate(game["rooms"], 1))
             + f"\n\n{contract.replace('_', ' ').title()} contract"
@@ -125,6 +129,14 @@ def preview(mode: str, fields: dict, *, authorized: bool) -> Review:
                       for i, r in enumerate(game["rooms"], 1) if "contract" in r)
             + "\n\nCollect the rune and reach the exit. Use arrows or WASD. Trail reveals a safe route."
         )
+        summary += "\nSave a run to continue in the browser, desktop or Godot 4."
+        if moves:
+            summary = (
+                f"Replayed {receipt['moves']} moves   /   Room {receipt['room']}   /   {receipt['score']} points\n"
+                f"{receipt['hp']} HP   /   {receipt['remaining']} moves left   /   "
+                f"{receipt['ending'] or 'In progress'}\n"
+                f"Visited {', '.join(receipt['locations'])}\n\n" + summary
+            )
     elif mode == STORY:
         from skeleton.app.story_tools import _build
 
@@ -167,6 +179,9 @@ def preview_remix(fields: dict, hero: dict, *, authorized: bool) -> Review:
 def _approved(review, authorized, accepted):
     if authorized is not True or accepted is not True:
         raise PermissionError("review and operator acknowledgement required")
+    if review.collection:
+        from skeleton.app.creator_collection import render
+        return render(review, authorized=authorized, accepted=accepted)
     payload = review.payload
     if review.remix is not None:
         from skeleton.app.frontier_remix import editor
@@ -239,7 +254,7 @@ def deliver(review: Review, target: Path | None, *, authorized: bool, accepted: 
     if target is not None:
         if str(target).startswith(("\\\\", "//")):
             raise ValueError("choose a local folder")
-        if review.remix is not None:
+        if review.html:
             from skeleton.app.mechanic_build import _publish_bytes
 
             if target.suffix.lower() != ".html" or ".." in target.parts or ":" in target.name:
@@ -248,7 +263,7 @@ def deliver(review: Review, target: Path | None, *, authorized: bool, accepted: 
         else:
             publish_archive(target, payload)
         return target
-    data = payload if review.remix is not None else _standalone(review.mode, payload, activity)
+    data = payload if review.html else _standalone(review.mode, payload, activity)
     # Keep this one page available to reload after closing the builder. Never
     # launch a selected destination, even if it contains a previous game.
     directory = Path(tempfile.mkdtemp(prefix="skeleton-play-")).absolute()
@@ -313,7 +328,8 @@ _HELP = {
         "Signal Deep\n\nBuild a turn-based extraction game. Collect the rune and reach the exit. "
         "Each room has a verified safe route and optional loot.\n\n"
         "Guard reduces damage. Runner gains time and loot. Seer raises signal for rift rewards.\n\n"
-        "Use a seed from 0 to 2147483647 to reproduce your map."
+        "Open design accepts saved runs as well as settings. The ZIP includes both the browser and "
+        "Godot 4 players. Use a seed from 0 to 2147483647 to reproduce your map."
     ),
     DRAGON: (
         "Original Canvas game\n\nDesign a platformer, action level or connected exploration world. "
@@ -351,6 +367,18 @@ _HELP = {
         "Delve\n\nBuild a dungeon and play it in your browser or Godot 4. "
         "Change the seed to create a different map using the same settings."
     ),
+    QUEST: (
+        "Lanternwake\n\nDesign a branching conversation adventure. Set a role, cargo and objective, "
+        "then explore how your choices affect the journey."
+    ),
+    ARCADE: (
+        "Dragon Arcade\n\nBuild a multi-stage game. Choose a style, chapter count, progression path "
+        "and starting kit. Play the campaign or edit individual stages."
+    ),
+    TIDES: (
+        "Tides\n\nDesign a sailing course. Set the coastline, weather, light, hull and difficulty. "
+        "Sail between the markers and bring the rescue crew home."
+    ),
 }
 
 
@@ -365,6 +393,7 @@ class Creator:
         self.catalog = ()
         self.rules = ()
         self.drafts = {}
+        self.run_moves = ""
         self.rendered = None
         self.activity = tk.StringVar(root)
         self.review = None
@@ -395,14 +424,18 @@ class Creator:
         self.open_design.pack(side="left", padx=(24, 6))
         self.save_design = ttk.Button(top, text="Save design", command=self.save_inputs)
         self.save_design.pack(side="left")
+        self.collection_button = ttk.Button(top, text="Build collection", command=self.collection)
+        self.collection_button.pack(side="left", padx=6)
         ttk.Label(top, text="SKELETON    /    OFFLINE", style="Mark.TLabel").pack(side="right")
         nav = ttk.Frame(root, style="Base.TFrame")
-        nav.grid(row=1, column=0, columnspan=2, sticky="ew", padx=18, pady=(0, 14))
+        nav.grid(row=1, column=0, columnspan=2, sticky="ew", padx=18, pady=(0, 8))
+        for column in range(len(_HELP)):
+            nav.columnconfigure(column, weight=1, uniform="modes")
         for mode in _HELP:
             label = {JEEVES: "Jeeves", DRAGON: "Dragon", STORY: "Stories"}.get(mode, mode)
             tab = ttk.Radiobutton(nav, text=label, value=mode, variable=self.mode,
                                   command=self.switch, style="Tab.TRadiobutton")
-            tab.pack(side="left", expand=True, fill="x", padx=3)
+            tab.grid(row=0, column=len(self.tabs), sticky="ew", padx=2)
             self.tabs.append(tab)
 
         left = ttk.Frame(root, padding=18)
@@ -478,6 +511,7 @@ class Creator:
                                         ("active", "#97efd2" if primary else "#3d546e")],
                       foreground=[("disabled", "#8fa3b9")])
         style.layout("Tab.TRadiobutton", style.layout("TButton"))
+        style.configure("Tab.TRadiobutton", padding=(2, 9), font=(family, -13, "bold"), width=5)
 
     def show(self, message):
         self.text.configure(state="normal")
@@ -569,7 +603,7 @@ class Creator:
 
         if self.busy or not self.authorized.get():
             return
-        path = filedialog.askopenfilename(parent=self.root, title="Open design, workshop ZIP or Mechanic Lab inputs",
+        path = filedialog.askopenfilename(parent=self.root, title="Open design, saved run, project ZIP or Mechanic Lab inputs",
                                           filetypes=[("Creator files", ("*.json", "*.zip")),
                                                      ("JSON design", "*.json"), ("Workshop ZIP", "*.zip")])
         if not path:
@@ -582,14 +616,17 @@ class Creator:
             if revision != self.revision or not self.authorized.get():
                 self.status.set("Settings changed. Open the design again.")
                 return
-            mode, values = result
+            mode, values, moves = result
             self.mode.set(mode)
             self.switch(design=values)
-            if not self.busy:
+            if moves:
+                self.run_moves = moves
+                self.status.set("Run checked. Preview to continue. Changing a setting starts a fresh run.")
+            elif not self.busy:
                 self.status.set("Design loaded. Preview to review the project.")
 
-        self.work(lambda: creator_design.load(Path(path), lab_genre=genre), apply,
-                  "Checking saved settings...", invalid="Choose a valid design, unchanged workshop ZIP or Mechanic Lab input file.")
+        self.work(lambda: creator_design.load_project(Path(path), lab_genre=genre), apply,
+                  "Checking saved settings...", invalid="Choose a valid design, Signal Deep run, unchanged project ZIP or Lab input file.")
 
     def save_inputs(self):
         from tkinter import filedialog
@@ -632,6 +669,7 @@ class Creator:
         self.switch()
 
     def changed(self, *_):
+        self.run_moves = ""
         self.revision += 1
         self.review = None
         self.accepted.set(False)
@@ -651,14 +689,17 @@ class Creator:
         for widget in [*self.tabs, self.permission]:
             widget.configure(state="disabled" if self.busy else "normal")
         self.open_design.configure(state="normal" if self.authorized.get() and not self.busy else "disabled")
+        self.collection_button.configure(state="normal" if ready else "disabled")
         self.save_design.configure(state="normal" if ready else "disabled")
         self.build.configure(state="normal" if ready else "disabled")
         if self.remix_button is not None:
             self.remix_button.configure(state="normal" if ready else "disabled")
-        self.save.configure(text="Save editor..." if self.review and self.review.remix else "Save ZIP...")
+        self.save.configure(text="Save collection..." if self.review and self.review.collection else
+                            "Save editor..." if self.review and self.review.remix else "Save ZIP...")
         self.confirm.configure(state="normal" if reviewed else "disabled")
         self.chooser.configure(state="readonly" if reviewed and len(self.review.activities) > 1 else "disabled")
-        self.play.configure(text="Try challenge" if self.mode.get() == LAB else "Open locally")
+        self.play.configure(text="Try challenge" if self.mode.get() == LAB and not (self.review and self.review.collection)
+                            else "Open locally")
         for button in (self.play, self.save):
             button.configure(state="normal" if reviewed and self.accepted.get() else "disabled")
 
@@ -705,8 +746,40 @@ class Creator:
         defaults = {key: value for key, _, _, value in workshop(SPRITE).options()}
         return dict(self.drafts.get(SPRITE, defaults))
 
+    def collection(self):
+        from tkinter import filedialog
+        from skeleton.app import creator_collection
+
+        if self.busy or not self.authorized.get():
+            return
+        paths = filedialog.askopenfilenames(parent=self.root, title="Choose up to 32 designs, runs or workshop ZIPs",
+                                            filetypes=[("Projects", ("*.json", "*.zip"))])
+        if not paths or not self.authorized.get() or self.busy:
+            return
+        revision = self.revision
+        self.review = None
+        self.accepted.set(False)
+        self.activity.set("")
+        self.chooser.configure(values=())
+        self.show("Rebuilding collection projects...")
+
+        def finish(result):
+            if revision != self.revision or not self.authorized.get():
+                self.status.set("Settings changed. Choose the collection again.")
+                return
+            self.review = result
+            self.chooser.configure(values=result.activities)
+            self.activity.set(result.activities[0])
+            self.show(result.summary + "\n\nCollection plan SHA-256\n" + result.digest)
+            self.status.set("Review every project before opening or saving the collection.")
+
+        self.work(lambda: creator_collection.preview(tuple(map(Path, paths)), authorized=True), finish,
+                  "Rebuilding collection projects...",
+                  invalid="Choose 1–32 distinct designs, saved runs or unchanged workshop ZIPs.")
+
     def generate(self, *, remix=False):
         mode, revision = self.mode.get(), self.revision
+        moves = self.run_moves
         if self.busy or (remix and mode != FRONTIER):
             return
         hero = self.sprite_settings() if remix else None
@@ -735,7 +808,7 @@ class Creator:
                       "Checking the campaign and the Sprites character...",
                       invalid="Check both the Sprites and Frontier settings before creating the editor.")
         else:
-            self.work(lambda: preview(mode, fields, authorized=allowed), finish,
+            self.work(lambda: preview(mode, fields, authorized=allowed, **({"moves": moves} if moves else {})), finish,
                       "Building and checking the local preview...")
 
     def export(self, play):
@@ -749,10 +822,10 @@ class Creator:
         activity = self.activity.get() if play else None
         if not play:
             name = filedialog.asksaveasfilename(
-                parent=self.root, title="Save a new editor" if review.remix else "Save a new project",
-                defaultextension=".html" if review.remix else ".zip",
+                parent=self.root, title="Save a new HTML file" if review.html else "Save a new project",
+                defaultextension=".html" if review.html else ".zip",
                 initialfile="Frontier-Editor.html" if review.remix else review.mode.replace(" ", "-") + ".zip",
-                filetypes=[("HTML editor", "*.html")] if review.remix else [("ZIP archive", "*.zip")],
+                filetypes=[("HTML document", "*.html")] if review.html else [("ZIP archive", "*.zip")],
                 confirmoverwrite=False,
             )
             if not name:
@@ -763,11 +836,13 @@ class Creator:
             return
 
         def finish(path):
-            if not play and review.remix:
+            if not play and review.collection:
+                self.status.set("Collection saved. Open the HTML file in a browser to play offline.")
+            elif not play and review.remix:
                 self.status.set("Editor saved. Open the HTML in your browser to edit and export the game.")
             elif not play:
                 instructions = ("Import project.godot in Godot 4." if review.mode == LAB
-                                else "Open the project in Godot 4." if review.mode in ACTIVITIES
+                                else "Open index.html or import project.godot." if review.mode in ACTIVITIES or review.mode == JEEVES
                                 else "Open index.html.")
                 self.status.set("Saved " + path.name[:48] + ". Extract the ZIP. " + instructions)
             elif self.review is review:
@@ -775,7 +850,8 @@ class Creator:
                     opened = webbrowser.open_new_tab(path.as_uri())
                 except (webbrowser.Error, OSError):
                     opened = False
-                hint = "Save editor to keep a copy." if review.remix else "Save ZIP to keep the project."
+                hint = ("Save collection to keep the library." if review.collection else
+                        "Save editor to keep a copy." if review.remix else "Save ZIP to keep the project.")
                 self.status.set(("Opened " + activity + ". " if opened else "Cannot open the browser. ") + hint)
 
         self.work(lambda: deliver(review, target, authorized=allowed, accepted=accepted, activity=activity), finish,

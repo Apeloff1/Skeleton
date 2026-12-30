@@ -67,6 +67,9 @@ def test_all_tabs_round_trip_design_buttons(app, monkeypatch, tmp_path):
         ui.MESH: ("shape", "drum"),
         ui.FRONTIER: ("seed", "997"),
         ui.DELVE: ("seed", "422"),
+        ui.QUEST: ("seed", "912"),
+        ui.ARCADE: ("seed", "912"),
+        ui.TIDES: ("seed", "912"),
     }
     assert {str(tab.cget("value")) for tab in app.tabs} == set(changes)
     assert all(button.instate(["disabled"]) for button in (app.open_design, app.save_design, app.build))
@@ -104,6 +107,9 @@ def test_all_tabs_round_trip_design_buttons(app, monkeypatch, tmp_path):
     (ui.SPRITE, "gear", "lantern", "Animate character"),
     (ui.FRONTIER, "seed", "539", "Play campaign"),
     (ui.DELVE, "seed", "375", "Enter dungeon"),
+    (ui.QUEST, "seed", "375", "Play adventure"),
+    (ui.ARCADE, "seed", "375", "Play stages"),
+    (ui.TIDES, "seed", "375", "Sail the course"),
 ])
 def test_review_edit_play_and_save_exact_workshop(app, mode, field, value, activity,
                                                   tmp_path, monkeypatch):
