@@ -163,7 +163,8 @@ header{align-items:end}aside{gap:9px}#game{max-height:75vh;object-fit:contain}bu
 #planner::backdrop{background:#030612cf}
 #planner section{grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin-top:14px}
 #planner select{max-width:100%}
-#planner #suggest{color:#ffcd86}
+#planner #suggest,#planStatus{color:#ffcd86}
+#planStatus:empty{display:none}
 #chart{max-height:210px;object-fit:contain}
 #exposure{width:100%;height:7px;accent-color:#ff8f77}
 #planRows>div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
@@ -225,7 +226,10 @@ Test jumps and combat in play. Select any stage to edit it. Applying map changes
 </select><button id="sortRoute">Reorder</button></div>
 <div id="planRows"></div>
 <p>Follow route sets the order for Next stage until you reset or load a campaign. You still have to earn each clear.</p>
-<div class="row"><button id="follow" class="primary">Follow route</button><button id="savePlan">Save plan</button></div>
+<div class="row"><button id="follow" class="primary">Follow route</button><button id="savePlan">Save plan</button>
+<button id="loadPlan">Load plan</button><input id="planFile" type="file" accept=".json,application/json" hidden></div>
+<p>Load a plan to review and edit its order. Keep the campaign HTML and save progress separately for your maps and upgrades.</p>
+<p id="planStatus" role="status"></p>
 </article><aside>
 <h2>Map review</h2>
 <select id="analysisStage" aria-label="Review stage"></select>
@@ -261,6 +265,7 @@ let following=[];
 const nextStage=()=>following.find(i=>unlocked(i)&&!progress.done.includes(i))??
   stages.findIndex((s,i)=>unlocked(i)&&!progress.done.includes(i));
 const notice=message=>$("status").textContent=message;
+const pointCount=n=>n+(n===1?" pt":" pts");
 function playerStats(p){
   let xp=p.done.reduce((sum,i)=>sum+stages[i].reward,0),level=1;
   while(xp>=100*level*level)level++;
@@ -304,6 +309,10 @@ $("saveFile").onchange=async event=>{
   try{
     if(!file.size||file.size>65536)throw Error();
     const p=validateSave(JSON.parse(await file.text()));
+    if($("planner").open){
+      $("planStatus").textContent="Progress load cancelled. Close the planner and load progress again.";
+      return;
+    }
     if(!p||editing)throw Error();
     following=[];progress=p;
     launch(Math.max(0,nextStage()));
@@ -339,7 +348,7 @@ function panel(){
   $("cleared").textContent=progress.done.length+" / "+stages.length;
   $("meter").value=progress.done.length/stages.length;
   $("level").textContent="Rank "+level+" · "+xp+" XP";
-  $("points").textContent=points+" pts";
+  $("points").textContent=pointCount(points);
   const planned=following.length?nextStage():-1;
   $("stageList").replaceChildren();
   stages.forEach((s,i)=>{
@@ -410,7 +419,7 @@ function hud(){
   hudToken=token;
   $("pause").textContent=state.paused?"Resume":"Pause";
   $("pause").disabled=!state.player.alive||state.won;
-  $("score").textContent=state.lives+" lives  ·  "+state.score+" pts";
+  $("score").textContent=state.lives+" lives  ·  "+pointCount(state.score);
   const [tokens,foes]=goals();
   const todo=[];
   if(tokens)todo.push("Tokens "+Math.min(tokens,state.pickups.filter(x=>!x.active).length)+"/"+tokens);
@@ -631,7 +640,7 @@ _PLANNER = r'''
 // The reviewed state table accounts for first clears only. Geometry always
 // comes from the current maps so saved edits cannot inherit stale counts.
 const planner=$("planner"),states=campaign.planner.states;
-let route=[],readings=[];
+let route=[],readings=[],planRevision=0;
 const maskOf=indices=>indices.reduce((m,i)=>m|(1<<i),0);
 function reading(grid,i){
   const cells=grid.join(""),w=grid[0].length,count=c=>cells.split(c).length-1;
@@ -684,6 +693,8 @@ function fillRoute(prefix,priority){
   return proposed;
 }
 function renderRoute(focus=-1){
+  planRevision++;
+  $("planStatus").textContent="";
   const rows=$("planRows"),cleared=maskOf(progress.done);
   rows.replaceChildren();
   const choices=states[cleared].orders;
@@ -703,7 +714,7 @@ function renderRoute(focus=-1){
     };
     mask|=1<<index;
     const result=states[mask];
-    label.textContent=result.xp+" XP · Rank "+result.rank+" · "+(result.points-spent)+" pts";
+    label.textContent=result.xp+" XP · Rank "+result.rank+" · "+pointCount(result.points-spent);
     line.append(select,label);rows.append(line);
     if(j===focus)select.focus();
   });
@@ -733,12 +744,75 @@ $("reviewEdit").onclick=()=>{
   const i=Number($("analysisStage").value);
   planner.close();startEditor(i);
 };
-$("savePlan").onclick=()=>{
-  const detail={schema:"skeleton.arcade.plan.v1",campaign:campaign.campaign,grids,
-    cleared:progress.done.map(i=>stages[i].code),order:route.map(i=>stages[i].code),
-    skills:progress.skills,remainingOrders:states[maskOf(progress.done)].orders,stages:readings,
+function planDocument(p,order){
+  return {schema:"skeleton.arcade.plan.v1",campaign:campaign.campaign,grids,
+    cleared:p.done.map(i=>stages[i].code),order:order.map(i=>stages[i].code),
+    skills:p.skills,remainingOrders:states[maskOf(p.done)].orders,stages:readings,
     scope:"Planned first clears. Grid trails ignore jumping, enemies and detours."};
-  download("prism-plan.json",JSON.stringify(detail,null,2));
+}
+$("savePlan").onclick=()=>{
+  planRevision++;
+  download("prism-plan.json",JSON.stringify(planDocument(progress,route),null,2));
+  $("planStatus").textContent="Plan saved. Save progress separately to keep clears and upgrades.";
+};
+// Traverse only the shape of a locally generated record. Key order is irrelevant.
+function samePlanData(expected,received){
+  if(expected===null||typeof expected!=="object")return expected===received;
+  if(!received||typeof received!=="object"||Array.isArray(expected)!==Array.isArray(received))return false;
+  const fields=Object.keys(expected);
+  return fields.length===Object.keys(received).length&&fields.every(k=>
+    Object.hasOwn(received,k)&&samePlanData(expected[k],received[k]));
+}
+function readPlan(data){
+  if(data?.schema!=="skeleton.arcade.plan.v1")
+    return {error:"Choose a JSON file from Save plan. Use Load progress for a progress file."};
+  if(data.campaign!==campaign.campaign)return {error:"This plan belongs to a different campaign. Open its original game."};
+  if(!samePlanData(grids,data.grids))
+    return {error:"The maps differ. Open the exported HTML with the matching maps, then load this plan."};
+  const invalid={error:"Invalid plan. Check the stage order and map report, or save a new plan."};
+  if(!Array.isArray(data.cleared)||!Array.isArray(data.order)||
+     data.cleared.length+data.order.length!==stages.length)return invalid;
+  const index=code=>stages.findIndex(s=>s.code===code);
+  // Validate the historical checkpoint, but never import its clears or skills.
+  const saved=validateSave({schema:"skeleton.arcade.progress.v1",campaign:campaign.campaign,
+    grids,done:data.cleared.map(index),skills:data.skills});
+  if(!saved)return invalid;
+  const order=data.order.map(index);
+  let mask=maskOf(saved.done);
+  for(const i of order){
+    if(!states[mask].choices.includes(i))return invalid;
+    mask|=1<<i;
+  }
+  if(!samePlanData(planDocument(saved,order),data))return invalid;
+  if(saved.done.some(i=>!progress.done.includes(i)))
+    return {error:"This plan needs earlier clears. Load the matching progress file or earn those clears first."};
+  const pending=order.filter(i=>!progress.done.includes(i));
+  const notes=[];
+  if(pending.length!==order.length)notes.push("Already cleared stages were skipped.");
+  if(!samePlanData(progress.skills,saved.skills))notes.push("Your current upgrades were kept.");
+  notes.push(pending.length?"Plan loaded for review. Choose Follow route to use it.":"All stages already cleared.");
+  return {pending,message:notes.join(" ")};
+}
+$("loadPlan").onclick=()=>$("planFile").click();
+$("planFile").onchange=async event=>{
+  const file=event.target.files[0];event.target.value="";
+  if(!file)return;
+  const revision=++planRevision;
+  const current=()=>revision===planRevision&&planner.open&&!editing;
+  const status=$("planStatus");
+  if(!file.size||file.size>65536){status.textContent="Choose a nonempty plan JSON up to 64 KiB.";return}
+  status.textContent="Checking plan…";
+  try{
+    const raw=await file.text();
+    if(!current())return;
+    const result=readPlan(JSON.parse(raw));
+    if(result.error){status.textContent=result.error;return}
+    route=result.pending;
+    renderRoute();drawAnalysis(route[0]??active);
+    status.textContent=result.message;
+  }catch{
+    if(current())status.textContent="Cannot read this file. Choose a JSON file from Save plan.";
+  }
 };
 '''
 

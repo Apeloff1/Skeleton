@@ -169,7 +169,10 @@ uses your local browser for play. No account or running model is required.
   editor to export individual maps. **Plan route** lets you pick the order
   of first clears and see XP, levels and skill points before you play.
   **Follow route** guides Next stage without awarding any clears. **Save plan**
-  downloads a separate itinerary. The ZIP includes a progression review.
+  downloads a separate itinerary. **Load plan** checks that the campaign
+  and maps match, skips stages you have since cleared and previews the
+  remaining order. Choose **Follow route** to apply it. Keep your progress
+  file separately. The ZIP includes a progression review.
   Grid paths show connectivity only. Test jumps and combat during play.
   Godot progress lasts for the session.
 - **Tides** builds a sailing course. Choose a coastline, light, wind,
@@ -196,10 +199,27 @@ If a different builder version produces different bytes, open the extracted
 separately and clear **Edited map** to save the base template.
 
 Use **Build collection** to combine up to 32 distinct designs, expedition
-runs or unchanged workshop ZIPs. Check the list and approve it to save
-one offline Game Room HTML file. Open it in a modern browser to play,
-download projects, search and pin favorites. You can reorder the pins and
-save them as a smaller library. Keep the full HTML as your original.
+runs, unchanged workshop ZIPs, project lists or editable bundles. Check
+the rebuilt projects, then approve the plan. Choose **Save as** to export.
+
+- **Playable HTML** opens the Game Room offline. Pin favorites, select
+  **Collections** and reorder them. **Save collection HTML** keeps a smaller
+  playable library. **Save project list** brings the pinned designs back
+  to the desktop in that order, including their starting expedition runs.
+- **Project list** saves a small JSON file for **Build collection**. It
+  keeps the original settings. Save in-game edits and new moves separately.
+- **Editable ZIP** includes the library, a project list, numbered inputs
+  and the original project ZIPs. Extract and open `index.html` to play.
+  To edit one design use **Open design** on a file in `inputs/`. To
+  rebuild everything, select the bundle ZIP with **Build collection**.
+
+Bundles are unsigned. The reader checks the file inventory and hashes,
+then rebuilds from the inputs with the installed tools. No imported
+HTML or script runs in the builder. Review the new result before saving.
+
+Signal Deep keeps a timeline in the browser and Godot. Undo across rooms
+with U, redo with Y or revisit a room you reached. Moving in a new
+direction replaces the later path. Save a run to keep the selected moves.
 
 Switching tabs preserves your settings until you close the window. A change
 to the design clears your acceptance. The **Open** menu selects an activity
@@ -222,6 +242,7 @@ python -m skeleton app workshop arcade --trusted-local-operator --set chapters=7
 python -m skeleton app workshop tides --trusted-local-operator --set coast=atoll --out regatta.zip
 python -m skeleton app collection journey.zip relay.zip regatta.zip --trusted-local-operator --json
 python -m skeleton app expedition --resume run.json --godot --out continued.zip
+python -m skeleton app expedition --resume run.json --at-room 2 --save-run branch.json
 python -m skeleton app expedition --contract seeded --seed 84 --rooms 5 --era crystal --kit runner --out lighthouse.zip
 python -m skeleton app dragon-game --trusted-local-operator --original --genre exploration --rooms 6 --json
 python -m skeleton app godot-check --cases
@@ -229,6 +250,8 @@ python -m skeleton app godot-check --cases
 
 To save a collection, repeat the preview with `--accept-plan DIGEST --out
 library.html` using the returned `plan_sha256` and the same project order.
+Use `library.zip` for an editable bundle or `library.json` for its inputs.
+An optional `--title "My collection"` must match across preview and export.
 For Expedition, add `--godot` to include the native player, design and run
 with the browser game. A resumed run supplies its own settings.
 

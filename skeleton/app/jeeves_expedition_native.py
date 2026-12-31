@@ -5,7 +5,9 @@ GODOT 4
 Import project.godot and press F5. Use arrows, WASD, the D-pad or click a tile.
 H shows a safe route from the entrance. U undoes a move, R retries the room.
 Gamepad A toggles the route, B undoes, Y retries. N restarts at the first room.
-F2 saves a new JSON file. F3 opens an existing run for this exact expedition.
+Y redoes one move. Use [ and ] to jump between visited room entrances.
+End jumps to the latest move. Taking a different route replaces later moves.
+F2 saves through the current move. F3 opens a run for this exact expedition.
 You can exchange run JSON files with the included browser player. Open design
 in Skeleton also reads them. Changes to the settings start a new run.
 When exporting in Godot, include expedition.json and run.json as non-resources.
@@ -63,7 +65,8 @@ var entrance := 0
 var moves := ""
 var message := ""
 var trail := false
-var history := []
+var recording := ""
+var entrances := []
 var route := {}
 var offsets := {}
 var w: int
@@ -75,12 +78,31 @@ var wall: Color
 var dialog: FileDialog
 var info: Label
 var undo_button: Button
+var redo_button: Button
+var latest_button: Button
+var previous_button: Button
+var next_button: Button
+
+func matches_project(world, doc, project: String) -> bool:
+    # Validate the embedded run independently of itself before using it as
+    # the reference for future saves. JSON numbers in Godot are floats.
+    if typeof(world) != TYPE_DICTIONARY or typeof(world.get("settings")) != TYPE_DICTIONARY:
+        return false
+    if typeof(doc) != TYPE_DICTIONARY or doc.size() != 4 or doc.get("project") != project:
+        return false
+    if doc.get("schema") != "skeleton.expedition.run.v1" or typeof(doc.get("moves")) != TYPE_STRING:
+        return false
+    var expected := {"contract":"classic"}
+    for key in world.settings:
+        var value = world.settings[key]
+        expected[key] = str(int(value)) if key in ["rooms","seed","signal"] else value
+    return typeof(doc.get("settings")) == TYPE_DICTIONARY and doc.settings == expected
 
 func _ready():
     var raw := FileAccess.get_file_as_string("res://expedition.json")
     var world = JSON.parse_string(raw)
     var start = JSON.parse_string(FileAccess.get_file_as_string("res://run.json"))
-    if typeof(world) != TYPE_DICTIONARY or typeof(start) != TYPE_DICTIONARY or start.get("project") != raw.sha256_text():
+    if not matches_project(world, start, raw.sha256_text()):
         var error := Label.new()
         error.text = "Missing or changed expedition. Extract the complete project again."
         add_child(error)
@@ -112,6 +134,10 @@ func _ready():
     button("Restart   N", 1, 1, restart)
     button("Save   F2", 0, 2, choose.bind(true))
     button("Open   F3", 1, 2, choose.bind(false))
+    redo_button = button("Redo   Y", 0, 3, redo)
+    latest_button = button("Latest   End", 1, 3, latest)
+    previous_button = button("Prev room   [", 0, 4, jump_room.bind(-1))
+    next_button = button("Next room   ]", 1, 4, jump_room.bind(1))
     restart()
     if not restore(start):
         message = "Invalid checkpoint"
@@ -119,8 +145,8 @@ func _ready():
 
 func button(title: String, col: int, row: int, action: Callable) -> Button:
     var b := Button.new()
-    b.position = Vector2(817 + col * 143, 459 + row * 51)
-    b.size = Vector2(134, 43)
+    b.position = Vector2(817 + col * 143, 448 + row * 41)
+    b.size = Vector2(134, 37)
     b.focus_mode = Control.FOCUS_NONE
     b.text = title
     b.pressed.connect(action)
@@ -132,7 +158,8 @@ func enter(number: int, points: int):
     bank = points
     entrance = moves.length()
     room = game.rooms[number]
-    history = []
+    if number == entrances.size():
+        entrances.append(entrance)
     task = room.get("contract", {})
     state = {"pos":int(room.start), "left":int(room.turns), "hp":100, "score":bank,
         "key":false, "taken":{}, "end":"", "haul":0, "phase":0, "signal":int(task.get("start_signal",0))}
@@ -161,7 +188,9 @@ func advance(dir: String) -> bool:
     if p == room.exit and (not state.key or not objective_met()):
         message = "Finish the objective" if state.key else "Rune required"
         return false
-    history.append(state.duplicate(true))
+    if recording.substr(moves.length(), 1) != dir:
+        recording = moves + dir
+        entrances.resize(index + 1)
     moves += dir
     state.pos = p
     state.left -= 1
@@ -216,6 +245,8 @@ func advance(dir: String) -> bool:
     return true
 
 func restart():
+    recording = ""
+    entrances = []
     moves = ""
     enter(0, 0)
     refresh()
@@ -225,12 +256,29 @@ func retry():
     enter(index, bank)
     refresh()
 
-func undo():
-    if not history.is_empty():
-        state = history.pop_back()
-        moves = moves.left(-1)
-        message = "Move undone"
+func seek_move(target: int, note: String):
+    if target < 0 or target > recording.length():
+        return
+    # Only seek within an accepted move log. Rebuild pickups and room scores.
+    if replay(recording.left(target)):
+        message = note
         refresh()
+
+func undo():
+    seek_move(moves.length() - 1, "Move undone")
+
+func redo():
+    if moves.length() < recording.length():
+        advance(recording.substr(moves.length(), 1))
+        refresh()
+
+func latest():
+    seek_move(recording.length(), "Latest move")
+
+func jump_room(delta: int):
+    var number := index + delta
+    if number >= 0 and number < entrances.size():
+        seek_move(entrances[number], "Room entrance")
 
 func toggle():
     trail = not trail
@@ -288,9 +336,15 @@ func restore(doc) -> bool:
     if typeof(doc.get("settings")) != TYPE_DICTIONARY or doc.settings != initial.settings:
         return false
     var old := moves
+    var saved := recording
+    var marks := entrances
+    recording = ""
+    entrances = []
     if replay(doc.moves):
         refresh()
         return true
+    recording = saved
+    entrances = marks
     replay(old)
     refresh()
     return false
@@ -302,6 +356,7 @@ func _input(e):
     if e is InputEventKey and e.pressed and not (e.ctrl_pressed or e.alt_pressed or e.meta_pressed):
         action = {KEY_W:"U",KEY_UP:"U",KEY_A:"L",KEY_LEFT:"L",KEY_S:"D",KEY_DOWN:"D",
             KEY_D:"R",KEY_RIGHT:"R",KEY_H:"trail",KEY_U:"undo",KEY_R:"retry",KEY_N:"restart",
+            KEY_Y:"redo",KEY_END:"latest",KEY_BRACKETLEFT:"previous",KEY_BRACKETRIGHT:"next",
             KEY_F2:"save",KEY_F3:"load"}.get(e.keycode,"")
         if e.echo and not offsets.has(action):
             return
@@ -315,6 +370,10 @@ func _input(e):
     match action:
         "trail": toggle()
         "undo": undo()
+        "redo": redo()
+        "latest": latest()
+        "previous": jump_room(-1)
+        "next": jump_room(1)
         "retry": retry()
         "restart": restart()
         "save": choose(true)
@@ -336,7 +395,11 @@ func refresh():
     info.text = "%s\n%s\n\nSpikes cost %d HP. Exit earns %d pts." % [
         task.get("goal","Find the gold rune, then enter the gate."), progress,
         room.spikes, room.chest + task.get("bonus",0)]
-    undo_button.disabled = history.is_empty()
+    undo_button.disabled = moves.is_empty()
+    redo_button.disabled = moves.length() == recording.length()
+    latest_button.disabled = redo_button.disabled
+    previous_button.disabled = index == 0
+    next_button.disabled = index + 1 >= entrances.size()
     queue_redraw()
 
 func label_at(text: String, x: float, y: float, pixels: int, color: Color):
@@ -396,5 +459,10 @@ func _draw():
         goal = "Find the rune" if not state.key else ("Reach the gate" if objective_met() else "Finish contract")
     label_at(goal,816,209,24,TEXT)
     label_at(message,817,432,18,glow)
-    label_at("Arrows, WASD or D-pad to move",817,649,15,FAINT)
+    var position := "Move %d / %d" % [moves.length(), recording.length()]
+    label_at(position,817,672,16,glow)
+    if redo_button.disabled:
+        label_at("Arrows, WASD or D-pad to move",817,694,15,FAINT)
+    else:
+        label_at("New moves replace later steps",817,694,15,GOLD)
 '''

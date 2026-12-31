@@ -112,14 +112,20 @@ def load(path: Path, *, lab_genre="platformer"):
 
 def load_project(path: Path, *, lab_genre="platformer"):
     """Read a single snapshot and retain verified expedition moves for the desktop."""
-    from skeleton.app.creator_desktop import MAX_ZIP, JEEVES
-    from skeleton.app import jeeves_expedition_run as run
-    from skeleton.jeeves.native_fabric.laptop_ops.strict_json import decode
+    from skeleton.app.creator_desktop import MAX_ZIP
 
     if path.suffix.lower() == ".zip":
         mode, fields, _, moves = _rebuild(_read(path, ".zip", MAX_ZIP))
         return mode, fields, moves
-    data = _read(path, ".json", LIMIT)
+    return decode_project(_read(path, ".json", LIMIT), lab_genre=lab_genre)
+
+
+def decode_project(data: bytes, *, lab_genre="platformer"):
+    """Validate standalone and embedded inputs through the same bounded readers."""
+    from skeleton.app.creator_desktop import JEEVES
+    from skeleton.app import jeeves_expedition_run as run
+    from skeleton.jeeves.native_fabric.laptop_ops.strict_json import decode
+
     doc = decode(data, maximum=LIMIT)
     if type(doc) is dict and doc.get("schema") == run.SCHEMA:
         game, moves, _ = run.decode_run(data)

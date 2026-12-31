@@ -28,16 +28,68 @@ SUPERVISED_STOP_SECONDS = 300
 SUPPORT_STOP_SECONDS = 120
 
 
+def _phase_observation(operator, phase):
+    try:
+        value = installer._read_owned(operator.root / f"phase-{phase}-complete.json")
+    except FileNotFoundError:
+        raise OperatorError("completed installation phase required; use the installation operator for held phases") from None
+    if (type(value) is not dict or set(value) != {"nonce", "phase", "observation"}
+            or value["nonce"] != operator.nonce or value["phase"] != phase
+            or type(value["observation"]) is not dict):
+        raise OperatorError("completed installation phase custody differs")
+    return value["observation"]
+
+
+def _retained_roles(operator):
+    roles = _phase_observation(operator, "roles")
+    if (roles.get("schema") != "skeleton.guarded-operator-roles.v1"
+            or roles.get("qualified") is not False
+            or roles.get("ca_private_key_mounted_in_consumer") is not False):
+        raise OperatorError("retained consumer role receipt differs")
+    return roles
+
+
 def _completed(operator):
-    for phase in ("roles", "activate", "verify"):
-        path = operator.root / ("phase-" + phase + "-complete.json")
-        if not path.exists():
-            raise OperatorError("completed installation required; use the installation operator for held phases")
-        value = installer._read_owned(path)
-        if (set(value) != {"nonce", "phase", "observation"}
-                or value["nonce"] != operator.nonce or value["phase"] != phase
-                or type(value["observation"]) is not dict):
-            raise OperatorError("completed installation phase custody differs")
+    """Require the observations emitted by the original activation and chat exercise."""
+    roles = _retained_roles(operator)
+    _retained_binding(operator, _replica_identity(operator))
+    activation = _phase_observation(operator, "activate")
+    verification = _phase_observation(operator, "verify")
+    owner = operator.state["bootstrap_owner"]
+    if (roles.get("bootstrap_owner_requested") is not owner
+            or activation.get("bootstrap_owner_requested") is not owner
+            or activation.get("bootstrap_owner_authenticated") is not owner
+            or activation.get("authenticated_role") not in ("viewer", "editor", "admin")
+            or (owner and activation["authenticated_role"] != "admin")
+            or activation.get("source_first_phase") not in ("source-ready", "ready")
+            or activation.get("chosen_account_authenticated_and_onboarded") is not True
+            or activation.get("backend_ready_observed") is not True
+            or activation.get("engine_ready_observed") is not True
+            or activation.get("full_stack_qualified") is not False
+            or activation.get("browser_journey_qualified") is not False
+            or not _digest(activation.get("frontend_shell_sha256"))):
+        raise OperatorError("retained account and activation evidence differs")
+    chat = verification.get("authenticated_chat")
+    if (type(chat) is not dict or chat.get("phase") != "completed"
+            or chat.get("persisted") is not True or chat.get("replay_verified") is not True
+            or verification.get("current_full_guarded_ready") is not True
+            or verification.get("full_stack_qualified") is not False):
+        raise OperatorError("completed persisted chat and replay evidence required")
+
+
+def _digest(value):
+    return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _retained_binding(operator, replica_set_id):
+    migration = _phase_observation(operator, "mongo").get("migration")
+    if (type(migration) is not dict or migration.get("schema") != "skeleton.guarded-install-migration-receipt.v2"
+            or migration.get("install_nonce") != operator.nonce
+            or migration.get("replica_set_id") != replica_set_id
+            or migration.get("scoped_principals_authenticated") is not True
+            or not _digest(migration.get("binding_sha256"))):
+        raise OperatorError("retained source deployment differs")
+    return migration["binding_sha256"]
 
 
 def _containers(operator):
@@ -56,12 +108,18 @@ def _containers(operator):
     return result
 
 
-def _observe_replica(operator):
+def _replica_identity(operator):
     identity = installer._read_owned(operator.root / "replica-set-identity.json")
     if (set(identity) != {"nonce", "replica_set_id"} or identity["nonce"] != operator.nonce
             or type(identity["replica_set_id"]) is not str
             or not re.fullmatch("[0-9a-f]{24}", identity["replica_set_id"])):
         raise OperatorError("retained replica identity custody differs")
+    return identity["replica_set_id"]
+
+
+def _observe_replica(operator):
+    expected = _replica_identity(operator)
+
     def execute(service, source, timeout):
         return operator.compose("exec", "-T", service, *mongo.MONGOSH_COMMAND,
             data=source, timeout=timeout).decode()
@@ -69,7 +127,7 @@ def _observe_replica(operator):
     # A retained expected ID makes the existing helper observation-only, even
     # if a member responds NotYetInitialized. No initiate callback is supplied.
     return mongo.initialize_replica(execute,
-        expected_replica_set_id=identity["replica_set_id"]).to_wire()
+        expected_replica_set_id=expected).to_wire()
 
 
 _SOURCE_OBSERVATION = '''
@@ -91,10 +149,16 @@ with MongoClient(value['mongo_uri'],retryReads=False,retryWrites=False,serverSel
 
 
 def _source_observation(operator):
-    return operator.job(_SOURCE_OBSERVATION,
+    expected = _retained_binding(operator, _replica_identity(operator))
+    result = operator.job(_SOURCE_OBSERVATION,
         mounts=[(operator.volumes["engine_role"], "/run/skeleton", True, "volume")],
         image=operator.state["images"]["engine"], user="21028:21028",
         network=operator.project + "_guarded", timeout=30, memory="256m")
+    if (type(result) is not dict or set(result) != {"binding_sha256", "session_sha256", "status", "writing_absent"}
+            or result["binding_sha256"] != expected or not _digest(result["session_sha256"])
+            or result["status"] not in ("active", "closed") or type(result["writing_absent"]) is not bool):
+        raise OperatorError("source session does not match the installed deployment")
+    return result
 
 
 _SOURCE_DIAGNOSTIC = """
@@ -155,35 +219,16 @@ def diagnose(operator, *, limit=10000):
     """Read the two roles separately, including after roles and before activation."""
     if type(limit) is not int or not 1 <= limit <= 10000:
         raise OperatorError("diagnostic source limit must be 1 to 10000")
-    phases = {}
-    for name in ("mongo", "roles"):
-        record = installer._read_owned(operator.root / f"phase-{name}-complete.json")
-        if (type(record) is not dict or set(record) != {"nonce", "phase", "observation"}
-                or record["nonce"] != operator.nonce or record["phase"] != name
-                or type(record["observation"]) is not dict):
-            raise OperatorError("original source and role receipts required")
-        phases[name] = record["observation"]
-    roles = phases["roles"]
-    if (roles.get("schema") != "skeleton.guarded-operator-roles.v1"
-            or roles.get("qualified") is not False
-            or roles.get("ca_private_key_mounted_in_consumer") is not False):
-        raise OperatorError("retained consumer role receipt differs")
+    _retained_roles(operator)
     generation = _mongo_generation(operator)
     replica = _observe_replica(operator)
-    migration = phases["mongo"].get("migration")
-    if (type(migration) is not dict or migration.get("schema") != "skeleton.guarded-install-migration-receipt.v2"
-            or migration.get("install_nonce") != operator.nonce
-            or migration.get("replica_set_id") != replica["replica_set_id"]
-            or migration.get("scoped_principals_authenticated") is not True
-            or type(migration.get("binding_sha256")) is not str
-            or not re.fullmatch("[0-9a-f]{64}", migration["binding_sha256"])):
-        raise OperatorError("retained source deployment differs")
+    binding = _retained_binding(operator, replica["replica_set_id"])
 
     def observe(role, uid, backend=None):
         return operator.job(_SOURCE_DIAGNOSTIC,
             mounts=[(operator.volumes[role + "_role"], "/run/skeleton", True, "volume")],
             image=operator.state["images"][role], user=f"{uid}:{uid}", network=operator.project + "_guarded",
-            timeout=90, memory="384m", data={"role": role, "expected_binding": migration["binding_sha256"],
+            timeout=90, memory="384m", data={"role": role, "expected_binding": binding,
                                            "backend": backend, "limit": limit})
 
     first = observe("backend", 21029)
@@ -196,8 +241,8 @@ def diagnose(operator, *, limit=10000):
             or first["code"] != "primary_observed" or first["role"] != "backend"
             or first["writes_performed"] is not False or first["guarded_local_ai_ready"] is not False
             or type(first["observed_at_ms"]) is not int or not 0 < first["observed_at_ms"] < 2**63
-            or any(type(first[k]) is not str or not re.fullmatch("[0-9a-f]{64}", first[k]) for k in digests)
-            or first["binding_sha256"] != migration["binding_sha256"]):
+            or any(not _digest(first[k]) for k in digests)
+            or first["binding_sha256"] != binding):
         raise OperatorError("backend observation unavailable")
     report = _public_inventory(observe("engine", 21028, first), limit)
     if _observe_replica(operator) != replica or _mongo_generation(operator) != generation:
@@ -223,16 +268,29 @@ def _clean_exit(name, state):
             and state["ExitCode"] in ({0, 143} if name in SUPERVISED else {0}))
 
 
-def _observe_running(operator, current):
-    """Recheck the same retained containers after startup and readiness waits."""
+def _running_snapshot(operator, previous):
+    """A Docker restart reuses the container ID but changes the process generation."""
     after = _containers(operator)
-    if (set(after) != set(current)
-            or any(state["id"] != after[name]["id"] or not _running(after[name])
-                   for name, state in current.items())):
-        raise OperatorError("service identity or running state changed during admission")
+    if set(after) != set(previous):
+        raise OperatorError("service inventory changed during admission")
+    for name, before in previous.items():
+        state = after[name]
+        if (not _running(state) or before["id"] != state["id"]
+                or type(state.get("StartedAt")) is not str or not state["StartedAt"]
+                or state["StartedAt"].startswith("0001-")
+                or (before["Running"] and (before["Pid"], before.get("StartedAt"))
+                    != (state["Pid"], state["StartedAt"]))):
+            raise OperatorError("service identity or running state changed during admission")
+    return after
+
+
+def _observe_running(operator, current):
+    """Check the same running processes on both sides of the source probe."""
+    before = _running_snapshot(operator, current)
     source = _source_observation(operator)
     if source.get("status") != "active" or source.get("writing_absent") is not True:
         raise OperatorError("current source custody is not stable and active")
+    _running_snapshot(operator, before)
     return source
 
 
@@ -245,8 +303,11 @@ def status(operator):
             _completed(operator)
             if _ready():
                 _observe_replica(operator)
+                frontend = installer._wait_frontend(time.monotonic() + 5)
+                if not _ready():
+                    raise OperatorError("service readiness changed during frontend admission")
                 _observe_running(operator, containers)
-                result.update(installer._wait_frontend(time.monotonic() + 5))
+                result.update(frontend)
                 result["ready"] = True
         except (OperatorError, mongo.MongoOperatorError):
             # Preserve the useful service observations on a held installation.
@@ -264,6 +325,8 @@ def start(operator):
     if all(_running(value) for value in current.values()) and _ready():
         replica = _observe_replica(operator)
         frontend = installer._wait_frontend(time.monotonic() + 30)
+        if not _ready():
+            raise OperatorError("service readiness changed during frontend admission")
         source = _observe_running(operator, current)
         return {"action": "start", "ready": True, "already_started": True,
             "replica_observed": replica, "source_session_observed": source, **frontend}
@@ -279,8 +342,10 @@ def start(operator):
     operator.compose("start", "skeleton", timeout=60)
     installer._wait_services(deadline)
     operator.compose("start", "frontend", timeout=60)
+    launched = _running_snapshot(operator, current)
     frontend = installer._wait_frontend(time.monotonic() + 30)
-    source = _observe_running(operator, current)
+    installer._wait_services(time.monotonic() + 10)
+    source = _observe_running(operator, launched)
     if source.get("binding_sha256") != prior_source.get("binding_sha256"):
         raise OperatorError("source binding changed during service startup")
     if (not current["backend"].get("Running") and source.get("session_sha256") == prior_source.get("session_sha256")):

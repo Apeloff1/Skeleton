@@ -10,6 +10,7 @@ from skeleton.jeeves.studio.bestiary import Bestiary
 from skeleton.jeeves.studio.codex import Codex
 from skeleton.jeeves.studio.ending_sequencer import EndingSequencer
 from skeleton.jeeves.studio.lore_entry import LoreEntry
+from skeleton.jeeves.studio.progress_tracker import ProgressTracker
 from skeleton.jeeves.studio.replay_recorder import ReplayRecorder
 from skeleton.jeeves.studio.statistics import Statistics
 
@@ -74,11 +75,14 @@ def verify(game, moves):
     offsets = {"U": -width, "D": width, "R": 1, "L": -1}
     stats, seen, journal = Statistics(), Bestiary(), Codex()
     log = ReplayRecorder()
+    progress = ProgressTracker(len(rooms))
+    entrances = []
     index = score = 0
     ending = ""
     cleared = []
     while True:
         room = rooms[index]
+        entrances.append(dict(room=index + 1, move=log.length(), score=score, name=room["name"]))
         journal.add(LoreEntry(room["name"]).unlock())
         pos, left, hp, key, haul, phase = room["start"], room["turns"], 100, False, 0, 0
         task = room.get("contract", {})
@@ -109,7 +113,8 @@ def verify(game, moves):
                 seal = task["cells"].index(pos)
                 if seal == phase:
                     phase += 1
-                    if phase == task["target"]:
+                    progress.advance_boss(phase, phase == task["target"])
+                    if progress.boss_defeated:
                         stats.inc("bosses")
                         seen.encounter("Sentinel")
                 elif seal > phase:
@@ -127,11 +132,12 @@ def verify(game, moves):
                 if kind == "high_optical" and pos in task["cells"]:
                     signal = min(100, signal + task["gain"])
                 if pos in room["loot"]:
-                    stats.inc("packs")
+                    progress.clear_pack()
                     score += room["loot"][pos]
                     haul += room["loot"][pos]
             if pos == room["exit"]:
                 score += room["chest"] + task.get("bonus", 0)
+                progress.clear_room()
                 cleared.append({"room": index + 1, "score": score, "hp": hp, "moves_left": left})
                 if index == len(rooms) - 1:
                     ending = "Extracted"
@@ -145,11 +151,16 @@ def verify(game, moves):
         index += 1
     if log.length() != len(moves):
         raise ValueError("moves after terminal state")
-    milestones = track_milestones(game["optical"], stats.get()["packs"])["unlocked"]
+    # Room completion is independent of optional boss challenges. Avoid using
+    # the tracker's fixed five-phase weighting for these variable contracts.
+    counts = stats.get()
+    counts["packs"] = progress.packs_cleared
+    milestones = track_milestones(game["optical"], progress.packs_cleared)["unlocked"]
     if ending == "Extracted":
         ending_card = EndingSequencer().select(score, game["optical"], len(cleared) * 10, True)
     else:
         ending_card = None
     return dict(room=index + 1, score=score, hp=hp, remaining=left, moves=log.length(), cell=pos,
-                rune=key, phase=phase, signal=signal, ending=ending, cleared=cleared, counts=stats.get(),
+                rune=key, phase=phase, signal=signal, ending=ending, cleared=cleared, counts=counts,
+                entrances=entrances, rooms_cleared=progress.rooms_cleared,
                 locations=journal.all(), encountered=sorted(seen.seen), medals=milestones, epilogue=ending_card)

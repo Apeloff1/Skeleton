@@ -75,6 +75,7 @@ body.delve{--accent:#b3ecc5;--dim:#1d3f36}
 #collection p{color:var(--muted);font-size:14px;margin:13px 0}
 #collection button,#organize{font-size:13px;padding:7px 11px}
 #organize{color:var(--accent);margin-left:auto}
+#collection .bar{flex-wrap:wrap;gap:8px}
 #packTitle{display:block;width:100%;margin:4px 0 12px;color:var(--ink);font-size:16px}
 #packRows{max-height:39dvh;overflow:auto;overscroll-behavior:contain}
 #packRows>div{padding:10px 0;display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--bd)}
@@ -101,11 +102,11 @@ header strong{white-space:normal;overflow-wrap:anywhere;max-width:min(68vw,440px
 </main>
 <dialog id="collection" aria-labelledby="collectionHeading">
  <div class="bar"><h2 id="collectionHeading">Save an offline collection</h2><button id="leavePack">Close</button></div>
- <p>Pin projects on any tab. Each keeps its original modes, design files and ZIPs. Save in-game changes separately.</p>
+ <p>Pin projects on any tab. Each keeps its original modes, design files and ZIPs. Save project list keeps the original designs and starting runs for Build collection on the desktop. Save changes made during play separately.</p>
  <label>Collection name<input id="packTitle" type="text" maxlength="54" autocomplete="off" value="My arcade"></label>
  <div id="packRows" aria-label="Pinned projects"></div>
  <p id="packStatus" role="status"></p>
- <div class="bar"><button id="restorePins">Load pins</button><input id="pinsFile" type="file" accept=".json" hidden><button id="recordPins">Save pins</button><button id="buildPack">Save collection HTML</button></div>
+ <div class="bar"><button id="restorePins">Load pins</button><input id="pinsFile" type="file" accept=".json" hidden><button id="recordPins">Save pins</button><button id="projectList">Save project list</button><button id="buildPack">Save collection HTML</button></div>
 </dialog>
 
 <script>

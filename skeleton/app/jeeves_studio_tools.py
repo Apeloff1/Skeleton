@@ -39,7 +39,11 @@ def add_expedition_parser(sub) -> None:
     parser.add_argument("--signal", type=int, default=argparse.SUPPRESS, help="80 through 100, affects weather and loot")
     parser.add_argument("--godot", action="store_true", help="include a Godot 4 project and editable design")
     parser.add_argument("--resume", type=Path, help="replay a saved run and use its original settings")
+    position = parser.add_mutually_exclusive_group()
+    position.add_argument("--at-room", type=int, help="with --resume, return to a reached room entrance")
+    position.add_argument("--at-move", type=int, help="with --resume, keep this many recorded moves")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--save-run", type=Path, help="with --resume, write a new portable run JSON")
     group.add_argument("--out", type=Path, help="create a new .zip archive")
     group.add_argument("--list", action="store_true", help="inspect available settings")
     parser.add_argument("--json", dest="as_json", action="store_true")
@@ -266,6 +270,12 @@ button:hover,button[aria-pressed=true]{border-color:var(--glow);color:var(--glow
 button:disabled{opacity:.5}#pad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 #pad button{font-size:18px}#pad button:first-child{grid-column:2}#pad button:nth-child(2){grid-column:1}
 button:focus-visible{outline:2px solid var(--glow);outline-offset:3px}
+article>section{min-width:0}
+#timeline{display:grid;gap:6px;padding:12px;border-radius:10px;background:#101d2b;border:1px solid #304457}
+#timeline label,#position{font:600 13px monospace;color:var(--glow)}
+#timeline input{width:100%;margin:0;min-height:24px;accent-color:var(--glow)}
+#timeline select{min-width:0;max-width:100%;flex:1;background:#152132;color:#e6eeff;padding:8px;border-radius:6px}
+#timeline p{font-size:13px}
 #runs{display:flex;gap:8px}#runs button{flex:1}#runs button:first-child{color:var(--glow)}
 #journey{display:flex;gap:3px;margin:2px 0}#journey i{background:#2b3646;height:5px;flex:1;border-radius:2px}
 #journey .done{background:var(--glow)}#journey .here{background:#ffd578}
@@ -278,7 +288,14 @@ h1{font-size:24px}#grid{gap:1px}#log{min-height:20px}aside section{gap:3px}}
 <div id="journey" aria-hidden="true"></div>
 <div id="grid" role="img" aria-label="Expedition map"></div>
 <div class="line"><strong>◆ You</strong><span class="gold">✦ Rune · ● Loot</span>
-<span class="danger">▲ Spikes · × Guard</span><span>⇧ Exit</span></div></section>
+<span class="danger">▲ Spikes · × Guard</span><span>⇧ Exit</span></div>
+<section id="timeline" aria-label="Recorded moves">
+<div class="line"><label for="seek">Run timeline</label><output id="position" for="seek"></output></div>
+<input id="seek" type="range" min="0" max="0" value="0" step="1">
+<div class="line"><select id="jumpRoom" aria-label="Jump to a visited room"></select>
+<button id="redo" title="Redo one move (Y)">Redo</button><button id="latest">Latest</button></div>
+<p id="branch">Jump back to review a move. A different move replaces the rest of the run.</p>
+</section></section>
 <aside><section><small id="stage"></small><h2 id="goal"></h2><p id="log" role="status"></p></section>
 <section id="contract" hidden><small id="objective"></small><p id="task"></p>
 <output id="progress"></output></section>
@@ -299,7 +316,20 @@ document.body.style.setProperty('--glow',game.accent);
 document.body.style.setProperty('--wall',game.wall);
 by('meta').textContent=[cfg.kit,cfg.difficulty,'Seed '+cfg.seed,'Signal '+Math.round(game.optical*100)+'%'].join(' / ');
 by('grid').style.gridTemplateColumns='repeat('+w+',1fr)';
-let n,room,bank,state,historyLog,task,trail=false,moves='',entrance=0,restoring=false;
+let n,room,bank,state,task,trail=false,moves='',entrance=0,restoring=false;
+let recording='',entrances=[];
+function timeline(){
+  const here=moves.length,last=recording.length;
+  by('seek').max=last;by('seek').value=here;by('seek').disabled=!last;
+  by('position').textContent='Move '+here+' / '+last;
+  by('undo').disabled=here===0;
+  by('redo').disabled=by('latest').disabled=here===last;
+  by('jumpRoom').replaceChildren(new Option('Room entrances',''),...entrances.map((at,i)=>
+    new Option((i+1)+' · '+game.rooms[i].name+' · move '+at,at)));
+  by('branch').textContent=here===last?
+    'Jump back to review a move. A different move replaces the rest of the run.':
+    'Reviewing earlier moves. Save run keeps only this part. Choose Latest to return.';
+}
 function progress(){
   if(!task)return '';
   if(task.kind==='speedrun')return state.steps+' moves left';
@@ -317,7 +347,8 @@ function ready(){
   return true;
 }
 function enter(index,score){
-  n=index; bank=score; room=game.rooms[n]; historyLog=[];entrance=moves.length;
+  n=index; bank=score; room=game.rooms[n]; entrance=moves.length;
+  entrances[n]=entrance;
   state={pos:room.start,steps:room.turns,hp:100,score:bank,key:false,taken:[],end:''};
   task=room.contract;
   if(task){
@@ -345,7 +376,7 @@ function draw(message){
   by('stats').textContent=state.hp+' HP · '+state.steps+' moves · '+state.score+' pts';
   by('brief').textContent='Spikes cost '+room.spikes+' HP. Guards pay loot once. Exit earns '+room.chest+
     ' pts and restores health. '+(room.events.length?'Events · '+room.events.join(', ').replaceAll('_',' '):'');
-  by('undo').disabled=!historyLog.length;
+  timeline();
   by('hint').setAttribute('aria-pressed',String(trail));
   let cursor=room.start;
   const marked=new Set([cursor]);
@@ -383,7 +414,10 @@ function move(dest){
   if(dest===room.exit && !state.key){by('log').textContent='Rune required';return}
   if(dest===room.exit && !ready()){by('log').textContent=progress();return}
   moves+=Object.keys(offsets).find(dir=>offsets[dir]===dest-state.pos);
-  historyLog.push({...state,taken:[...state.taken]});
+  if(!restoring && !recording.startsWith(moves)){
+    recording=moves;
+    entrances.length=n+1;
+  }
   state.pos=dest;state.steps--;
   let message='Scanning';
   if(dest===room.rune && !state.key){state.key=true;message=ready()?'Exit unlocked':'Rune collected'}
@@ -418,25 +452,38 @@ function move(dest){
 function step(dir){move(state.pos+offsets[dir])}
 document.addEventListener('keydown',e=>{
   if(e.ctrlKey||e.metaKey||e.altKey)return;
+  if((e.target===by('seek')||e.target===by('jumpRoom'))&&e.key.startsWith('Arrow'))return;
   const dir=keys[e.key]||keys[e.key.toLowerCase()];
   if(dir){e.preventDefault();step(dir)}
   else if(!e.repeat){
-    const action={u:undo,r:retry,h:()=>by('hint').click()}[e.key.toLowerCase()];
+    const action={u:undo,y:redo,r:retry,h:()=>by('hint').click()}[e.key.toLowerCase()];
     if(action){e.preventDefault();action()}
   }
 });
 for(const button of by('pad').children)button.onclick=()=>step(button.dataset.move);
-function undo(){
-  if(historyLog.length){
-    state=historyLog.pop();
-    moves=moves.slice(0,-1);
-    draw('Move undone');
-  }
+function seek(to,message){
+  if(!Number.isInteger(to)||to<0||to>recording.length)return;
+  // Only move within a previously verified recording. Re-derive the score,
+  // pickups, health and contract state through the same rules as live play.
+  restoring=true;
+  try{
+    moves='';enter(0,0);
+    for(const dir of recording.slice(0,to))step(dir);
+  }finally{restoring=false}
+  draw(message);
 }
+function undo(){if(moves.length)seek(moves.length-1,'Move undone')}
+function redo(){if(moves.length<recording.length)step(recording[moves.length])}
+by('redo').onclick=redo;
+by('latest').onclick=()=>seek(recording.length,'Latest move');
+by('seek').oninput=e=>seek(e.target.valueAsNumber,'Reviewing run');
+by('jumpRoom').onchange=e=>{
+  if(e.target.value!=='')seek(Number(e.target.value),'Room entrance');
+};
 function retry(){moves=moves.slice(0,entrance);enter(n,bank)}
-function restart(){moves='';enter(0,0)}
+function restart(){recording=moves='';entrances=[];enter(0,0)}
 function restore(data){
-  const previous={n,room,bank,state,historyLog,task,entrance,moves};
+  const previous={n,room,bank,state,task,entrance,moves,recording,entrances};
   try{
     if(!data || Object.keys(data).length!==4 || data.schema!==initial.schema ||
        data.project!==initial.project || typeof data.moves!=='string' ||
@@ -451,11 +498,12 @@ function restore(data){
       if(moves.length!==before+1)throw Error();
     }
   } catch {
-    ({n,room,bank,state,historyLog,task,entrance,moves}=previous);
+    ({n,room,bank,state,task,entrance,moves,recording,entrances}=previous);
     restoring=false;
     draw('Invalid run or different expedition. Current run kept.');
     return false;
   }
+  recording=moves;
   restoring=false;
   draw(moves.length?'Run restored · '+moves.length+' moves':'Chamber online');
   return true;
@@ -513,13 +561,17 @@ def _archive(game, *, native=False, moves=""):
         + "All progress resets when you retry the current room.\n"
         "H toggles the trail, U undoes a move and R retries the current room.\n"
         "Save run exports a JSON file. Use Open run to resume in the same expedition.\n"
-        "Reload returns to the starting checkpoint in the project.\n"
+        "Use the timeline to review a move or jump to a visited room. Y redoes one move.\n"
+        "A new direction replaces later moves. Latest returns to the end of the recorded path.\n"
+        "Save run keeps the path up to the selected move. Reload restores the starting checkpoint.\n"
         "The safe route from each entrance is in expedition.json under rooms[].route.\n"
         "U/D/L/R mean up/down/left/right. Cell numbers start at zero, row by row.\n"
         "Terrain codes are 0 floor, 1 wall and 2 spikes. The HTML embeds its own copy.\n"
         "Run this command in Skeleton with a fresh filename to regenerate the game.\n"
         + command + (" --godot" if native else "") + " --out replay.zip\n"
         "To export a checkpoint, replace the settings with --resume filename.json.\n"
+        "To branch a saved run in Skeleton, select --at-room 2 or --at-move 5 with --resume.\n"
+        "Use --save-run branch.json instead of --out replay.zip to save only the selected moves.\n"
     )
     members = {"index.html": page, "expedition.json": source}
     if native:
@@ -547,6 +599,14 @@ def run_expedition(args) -> int:
 
     from skeleton.app import jeeves_expedition_run as run
 
+    if args.save_run is not None and args.godot:
+        error = "Use --godot with --out for a project, or --save-run alone for a JSON checkpoint."
+        print(json.dumps({"error": error}) if args.as_json else error)
+        return 2
+    if args.resume is None and any(v is not None for v in (args.at_move, args.at_room, args.save_run)):
+        error = "Use --resume with --at-room, --at-move or --save-run."
+        print(json.dumps({"error": error}) if args.as_json else error)
+        return 2
     if args.resume is not None and (args.list or any(hasattr(args, name) for name in _DEFAULTS)):
         error = "Use --resume without generation settings or --list."
         print(json.dumps({"error": error}) if args.as_json else error)
@@ -570,6 +630,18 @@ def run_expedition(args) -> int:
             if args.resume is not None:
                 game, moves, receipt = run.load(args.resume)
                 settings = game["settings"]
+                # Verify the entire input first. A corrupt tail must never become
+                # a valid save just because an earlier position was requested.
+                if args.at_room is not None or args.at_move is not None:
+                    cut = args.at_move
+                    if args.at_room is not None and 1 <= args.at_room <= len(receipt["entrances"]):
+                        cut = receipt["entrances"][args.at_room - 1]["move"]
+                    if cut is None or not 0 <= cut <= len(moves):
+                        error = "Choose a move or room already reached in this run."
+                        print(json.dumps({"error": error}) if args.as_json else error)
+                        return 2
+                    moves = moves[:cut]
+                    receipt = run.verify(game, moves)
             else:
                 game = _build(settings)
             result = {"settings": settings, "replay": game["replay"],
@@ -581,6 +653,16 @@ def run_expedition(args) -> int:
             if settings.get("contract", "classic") != "classic":
                 for row, room in zip(result["rooms"], game["rooms"], strict=True):
                     row["contract"] = room["contract"]
+            if args.save_run is not None:
+                from skeleton.app.creator_design import LIMIT, _local
+                from skeleton.app.mechanic_build import _publish_bytes
+
+                _local(args.save_run)
+                raw = json.dumps(run.checkpoint(game, moves), sort_keys=True, separators=(",", ":")).encode()
+                if len(raw) > LIMIT:
+                    raise ValueError("checkpoint too large")
+                _publish_bytes(args.save_run, raw)
+                result.update(created=True, sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
             if args.out:
                 raw = _archive(game, native=args.godot, moves=moves)
                 publish_archive(args.out, raw)
@@ -596,10 +678,13 @@ def run_expedition(args) -> int:
                     print(i, r["name"], "|", r["turns"], "moves |", r["loot"], "loot |", r["guards"], "guards")
                     if "contract" in r:
                         print("  ", r["contract"]["goal"], "| Bonus", r["contract"]["bonus"], "pts")
-                print("Extract the ZIP and open index.html." if args.out else "Preview only. Use --out NAME.zip to play.")
+                if args.save_run is not None:
+                    print("Run saved. Choose Open run in the matching game or Open design in Skeleton.")
+                else:
+                    print("Extract the ZIP and open index.html." if args.out else "Preview only. Use --out NAME.zip to play.")
             return 0
         except FileExistsError:
-            error = "Archive exists. Choose a new filename."
+            error = "File exists. Choose a new filename."
         except (OSError, ValueError):
             error = ("Choose a valid Signal Deep run and a writable destination." if args.resume is not None else
                      "Build failed. Choose a new .zip file in a writable directory.")

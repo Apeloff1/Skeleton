@@ -40,6 +40,7 @@ class Review:
     activities: tuple[str, ...] = ("Game",)
     remix: tuple[bytes, bytes] | None = None
     collection: tuple = ()
+    collection_title: str = ""
 
     @property
     def html(self):
@@ -250,6 +251,16 @@ def deliver(review: Review, target: Path | None, *, authorized: bool, accepted: 
 
     if activity is not None and (activity not in review.activities or target is not None):
         raise ValueError("activity unavailable")
+    if review.collection and target is not None:
+        from skeleton.app.creator_collection import render
+        from skeleton.app.creator_design import _local
+        from skeleton.app.mechanic_build import _publish_bytes
+
+        suffix = target.suffix.lower()
+        _local(target, suffix)
+        data = render(review, authorized=authorized, accepted=accepted, suffix=suffix)
+        _publish_bytes(target, data)
+        return target
     payload = _approved(review, authorized, accepted)
     if target is not None:
         if str(target).startswith(("\\\\", "//")):
@@ -469,7 +480,8 @@ class Creator:
         launch = ttk.Frame(right)
         launch.grid(row=2, sticky="ew", pady=(0, 8))
         launch.columnconfigure(1, weight=1)
-        ttk.Label(launch, text="Open").grid(row=0, column=0, padx=(0, 10))
+        self.choice_label = ttk.Label(launch, text="Open")
+        self.choice_label.grid(row=0, column=0, padx=(0, 10))
         self.chooser = ttk.Combobox(launch, textvariable=self.activity, state="disabled")
         self.chooser.grid(row=0, column=1, sticky="ew")
         self.confirm = ttk.Checkbutton(right, text="I reviewed and accept this project plan",
@@ -697,7 +709,10 @@ class Creator:
         self.save.configure(text="Save collection..." if self.review and self.review.collection else
                             "Save editor..." if self.review and self.review.remix else "Save ZIP...")
         self.confirm.configure(state="normal" if reviewed else "disabled")
-        self.chooser.configure(state="readonly" if reviewed and len(self.review.activities) > 1 else "disabled")
+        collection = reviewed and bool(self.review.collection)
+        self.choice_label.configure(text="Save as" if collection else "Open")
+        self.chooser.configure(state="readonly" if collection or (reviewed and len(self.review.activities) > 1)
+                               else "disabled")
         self.play.configure(text="Try challenge" if self.mode.get() == LAB and not (self.review and self.review.collection)
                             else "Open locally")
         for button in (self.play, self.save):
@@ -752,7 +767,7 @@ class Creator:
 
         if self.busy or not self.authorized.get():
             return
-        paths = filedialog.askopenfilenames(parent=self.root, title="Choose up to 32 designs, runs or workshop ZIPs",
+        paths = filedialog.askopenfilenames(parent=self.root, title="Choose project lists, bundles, designs, runs or workshop ZIPs",
                                             filetypes=[("Projects", ("*.json", "*.zip"))])
         if not paths or not self.authorized.get() or self.busy:
             return
@@ -768,14 +783,14 @@ class Creator:
                 self.status.set("Settings changed. Choose the collection again.")
                 return
             self.review = result
-            self.chooser.configure(values=result.activities)
-            self.activity.set(result.activities[0])
+            self.chooser.configure(values=tuple(creator_collection.FORMATS))
+            self.activity.set(next(iter(creator_collection.FORMATS)))
             self.show(result.summary + "\n\nCollection plan SHA-256\n" + result.digest)
             self.status.set("Review every project before opening or saving the collection.")
 
         self.work(lambda: creator_collection.preview(tuple(map(Path, paths)), authorized=True), finish,
                   "Rebuilding collection projects...",
-                  invalid="Choose 1–32 distinct designs, saved runs or unchanged workshop ZIPs.")
+                  invalid="Choose up to 32 distinct projects. For older ZIPs, extract the JSON inputs first.")
 
     def generate(self, *, remix=False):
         mode, revision = self.mode.get(), self.revision
@@ -819,25 +834,36 @@ class Creator:
         if review is None or not self.accepted.get() or not self.authorized.get():
             return
         target = None
-        activity = self.activity.get() if play else None
+        activity = self.activity.get() if play and not review.collection else None
         if not play:
+            suffix = ".html" if review.html else ".zip"
+            if review.collection:
+                from skeleton.app.creator_collection import FORMATS
+                suffix = FORMATS[self.activity.get()]
+            label = {".html": "HTML document", ".json": "Project list", ".zip": "ZIP archive"}[suffix]
             name = filedialog.asksaveasfilename(
-                parent=self.root, title="Save a new HTML file" if review.html else "Save a new project",
-                defaultextension=".html" if review.html else ".zip",
-                initialfile="Frontier-Editor.html" if review.remix else review.mode.replace(" ", "-") + ".zip",
-                filetypes=[("HTML document", "*.html")] if review.html else [("ZIP archive", "*.zip")],
-                confirmoverwrite=False,
+                parent=self.root, title="Save a new " + label,
+                defaultextension=suffix,
+                initialfile="Frontier-Editor.html" if review.remix else review.mode.replace(" ", "-") + suffix,
+                filetypes=[(label, "*" + suffix)], confirmoverwrite=False,
             )
             if not name:
                 return
             target = Path(name)
+            if target.suffix.lower() != suffix:
+                self.status.set("Use the selected extension " + suffix + " for this export.")
+                return
         allowed, accepted = self.authorized.get(), self.accepted.get()
         if self.review is not review:
             return
 
         def finish(path):
             if not play and review.collection:
-                self.status.set("Collection saved. Open the HTML file in a browser to play offline.")
+                self.status.set({
+                    ".html": "Collection saved. Open the HTML file in a browser to play offline.",
+                    ".json": "Project list saved. Choose Build collection to rebuild it from these inputs.",
+                    ".zip": "Bundle saved. Extract and open index.html to play, or use Build collection to reopen the ZIP.",
+                }[path.suffix.lower()])
             elif not play and review.remix:
                 self.status.set("Editor saved. Open the HTML in your browser to edit and export the game.")
             elif not play:

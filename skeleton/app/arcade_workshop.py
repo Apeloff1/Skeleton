@@ -189,7 +189,10 @@ two lives. Clearing stages earns XP once. Spend points between attempts.
 Plan route lets you compare remaining stage orders, review hazards and
 preview rank gains. Follow route changes the order of Next stage in this
 browser session. It never awards a clear. Save plan downloads a separate
-report for the current layouts. Grid steps assume four-way movement and
+report for the current layouts. Load plan previews that order on the same
+maps and skips stages you have since cleared. Choose Follow route to use it.
+Loading a plan cannot grant XP or change upgrades. Save progress separately.
+Grid steps assume four-way movement and
 ignore combat, jump physics and objective detours. Test each stage in play.
 The ZIP's review.json describes the original campaign and its source files.
 

@@ -148,7 +148,7 @@ function collectionIds(){
 }
 function tally(){
  const list=collectionIds();
- $('buildPack').disabled=$('recordPins').disabled=!list.length;
+ $('projectList').disabled=$('buildPack').disabled=$('recordPins').disabled=!list.length;
  const modeCount=list.reduce((sum,id)=>sum+all[id].modes.length,0);
  $('packStatus').textContent=list.length?list.length+' projects · '+modeCount+' modes · opens offline in one file.':'Pin a project first or load pins from a saved list.';
 }
@@ -179,6 +179,17 @@ function renderPins(focusIndex=-1){
 }
 $('organize').onclick=()=>{renderPins();packDialog.showModal()};
 $('leavePack').onclick=()=>packDialog.close();
+$('projectList').onclick=()=>{
+ const entries=collectionIds().map(id=>all[id].run||designFor(id));
+ if(!entries.length||entries.length>32)return;
+ const title=packName();
+ if(/[\u0000-\u001f\u007f-\u009f]/.test(title)){
+  $('packStatus').textContent='Choose a printable collection name.';return
+ }
+ const data={schema:'skeleton.creator.collection.v1',title,projects:entries};
+ download(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),'Skeleton-Projects.json');
+ $('packStatus').textContent='Saved '+entries.length+' project inputs. Open this list with Build collection in Skeleton Game Builder.';
+};
 $('recordPins').onclick=()=>{
  const pins=selectedIds().map(tokenAt);
  if(pins.length)download(new Blob([JSON.stringify({schema:'skeleton.room.pins.v1',title:packName(),pins},null,2)],{type:'application/json'}),'Skeleton-pins.json')
