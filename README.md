@@ -166,7 +166,12 @@ uses your local browser for play. No account or running model is required.
 - **Arcade** builds three, five or seven Dragon stages. Combine action,
   exploration and platforming or choose one style. Set a linear, forked or
   open route, then pick a kit, theme and encounter counts. Use the browser
-  editor to export individual maps. Godot progress lasts for the session.
+  editor to export individual maps. **Plan route** lets you pick the order
+  of first clears and see XP, levels and skill points before you play.
+  **Follow route** guides Next stage without awarding any clears. **Save plan**
+  downloads a separate itinerary. The ZIP includes a progression review.
+  Grid paths show connectivity only. Test jumps and combat during play.
+  Godot progress lasts for the session.
 - **Tides** builds a sailing course. Choose a coastline, light, wind,
   boat, course length, difficulty, sail color and seed. Steer between
   the markers and rescue the crew in your browser or Godot 4.

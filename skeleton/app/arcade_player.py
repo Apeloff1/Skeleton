@@ -101,7 +101,7 @@ def browser(data):
     script = "\n".join((
         "'use strict';", compile_input_controls_js(), compile_physics_system_js(),
         compile_enemy_behaviors_js(), gameplay.replace(condition, "!portalReady()"),
-        compile_camera_system_js(), _PLAY, _PAINT, _DRAW,
+        compile_camera_system_js(), _PLAY, _PAINT, _PLANNER, _DRAW,
     ))
     if "</script" in script.lower():
         raise ValueError("invalid installed player")
@@ -158,10 +158,24 @@ canvas{display:block;width:100%;border-radius:12px;background:#101829;touch-acti
 @media(max-width:860px){section{grid-template-columns:minmax(0,1fr)}#stageList{grid-template-columns:repeat(auto-fit,minmax(155px,1fr))}
 header{align-items:end}aside{gap:9px}#game{max-height:75vh;object-fit:contain}button,select{font-size:13px;padding:7px 8px}}
 @media(max-width:480px){header{gap:10px}article{gap:9px}#pad button{padding:10px 12px}#score{font-size:12px}h2{font-size:17px}}
+#planner{color:var(--paper);background:#0c1423;border:1px solid #41516d;border-radius:16px;
+ padding:clamp(12px,2.2vw,26px);width:min(980px,95vw);max-height:94vh}
+#planner::backdrop{background:#030612cf}
+#planner section{grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin-top:14px}
+#planner select{max-width:100%}
+#planner #suggest{color:#ffcd86}
+#chart{max-height:210px;object-fit:contain}
+#exposure{width:100%;height:7px;accent-color:#ff8f77}
+#planRows>div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
+ gap:6px;padding:6px 0;border-bottom:1px solid var(--muted);font-size:12px}
+#planRows select{font-size:13px;font-weight:500;padding:6px}
+#planRows span{color:var(--accent)}
+#planRows>div:first-child{border-top:1px solid var(--muted)}
+@media(max-width:740px){#planner section{grid-template-columns:minmax(0,1fr)}}
 </style></head>
 <body><main>
 <header><div><small>DRAGON &nbsp; / &nbsp; ARCADE</small><h1>Prism Relay</h1></div>
-<nav><button id="save">Save progress</button><button id="load">Load progress</button>
+<nav><button id="plan">Plan route</button><button id="save">Save progress</button><button id="load">Load progress</button>
 <button id="edit">Edit stage</button><button class="primary" id="share">Export HTML</button>
 <input id="saveFile" type="file" accept=".json" hidden></nav></header>
 <section><article>
@@ -198,7 +212,33 @@ Test jumps and combat in play. Select any stage to edit it. Applying map changes
 <small id="level"></small><div id="skills"></div>
 <p id="kit"></p><p>Add lives, raise speed or slow enemies. Changes take effect when you start a stage.</p>
 <button id="clearSave">New campaign</button>
-</aside></section></main>
+</aside></section>
+<dialog id="planner" aria-labelledby="plannerTitle">
+<div class="line"><h2 id="plannerTitle">Plan route</h2><button id="planClose">Close</button></div>
+<section>
+<article>
+<output id="orders" aria-live="polite"></output>
+<p>Choose the order of your first clears. Each row shows total XP, rank and available points if you save your upgrades.</p>
+<div class="row"><select id="sortMode" aria-label="Prioritize available stages">
+<option value="xp">Most XP first</option><option value="length">Fewest steps first</option>
+<option value="danger">Fewest exposed tiles first</option><option value="number">Stage number first</option>
+</select><button id="sortRoute">Reorder</button></div>
+<div id="planRows"></div>
+<p>Follow route sets the order for Next stage until you reset or load a campaign. You still have to earn each clear.</p>
+<div class="row"><button id="follow" class="primary">Follow route</button><button id="savePlan">Save plan</button></div>
+</article><aside>
+<h2>Map review</h2>
+<select id="analysisStage" aria-label="Review stage"></select>
+<p id="depends"></p>
+<canvas id="chart" role="img" aria-label="Stage map with a trail between the start and portal"></canvas>
+<p>Mint trail · Blue start · Lime portal · Gold tokens · Red threats</p>
+<output id="layout"></output><p id="objectives"></p>
+<progress id="exposure" aria-label="Exposed trail tiles" value="0" max="1"></progress>
+<p id="risk"></p><p id="suggest"></p>
+<p>Grid trails skip walls and spikes. Jumps, combat and detours need a playtest.</p>
+<button id="reviewEdit">Edit this map</button>
+</aside></section></dialog>
+</main>
 <script type="application/json" id="relay">@DATA@</script>
 <script>@SCRIPT@</script></body></html>"""
 
@@ -217,7 +257,9 @@ const blank=()=>({done:[],skills:{health:0,movement:0,combat:0}});
 let scene,active=0,progress=blank(),editing=false,clock=0,previous=0,accumulator=0;
 const stage=()=>stages[active];
 const unlocked=(i,p=progress)=>stages[i].needs.every(n=>p.done.includes(n));
-const nextStage=()=>stages.findIndex((s,i)=>unlocked(i)&&!progress.done.includes(i));
+let following=[];
+const nextStage=()=>following.find(i=>unlocked(i)&&!progress.done.includes(i))??
+  stages.findIndex((s,i)=>unlocked(i)&&!progress.done.includes(i));
 const notice=message=>$("status").textContent=message;
 function playerStats(p){
   let xp=p.done.reduce((sum,i)=>sum+stages[i].reward,0),level=1;
@@ -263,7 +305,7 @@ $("saveFile").onchange=async event=>{
     if(!file.size||file.size>65536)throw Error();
     const p=validateSave(JSON.parse(await file.text()));
     if(!p||editing)throw Error();
-    progress=p;
+    following=[];progress=p;
     launch(Math.max(0,nextStage()));
     notice("Progress restored. Continue with an unlocked stage.");
   }catch{notice("Use a progress file from this campaign with these exact maps.")}
@@ -278,7 +320,7 @@ $("clearSave").onclick=()=>{
     notice("Press Confirm reset to clear progress and upgrades. Maps stay intact.");
     return;
   }
-  forgetReset();progress=blank();launch(0);
+  forgetReset();following=[];progress=blank();launch(0);
 };
 $("clearSave").onblur=forgetReset;
 // Keep a pristine shell before any data is rendered. Only vetted grid strings
@@ -298,11 +340,12 @@ function panel(){
   $("meter").value=progress.done.length/stages.length;
   $("level").textContent="Rank "+level+" · "+xp+" XP";
   $("points").textContent=points+" pts";
+  const planned=following.length?nextStage():-1;
   $("stageList").replaceChildren();
   stages.forEach((s,i)=>{
     const button=document.createElement("button"),extra=document.createElement("span");
     const done=progress.done.includes(i),open=unlocked(i);
-    extra.textContent=done?"✓":open?"+"+s.reward:"Locked";
+    extra.textContent=done?"✓":i===planned?"Next":open?"+"+s.reward:"Locked";
     button.append(extra,s.code+"  "+s.level.title);
     button.title=open?s.level.genre:"Clear "+s.needs.map(id=>stages[id].level.title).join(" and ");
     button.disabled=!open||editing;
@@ -389,7 +432,7 @@ $("next").onclick=()=>{const i=nextStage();if(i>=0)launch(i)};
 // Dragon keyboard controls listen on window. Leave editor shortcuts,
 // button activation and OS commands to their actual target.
 document.addEventListener("keydown",e=>{
-  if(editing||e.metaKey||e.altKey||e.ctrlKey||
+  if(editing||$("planner").open||e.metaKey||e.altKey||e.ctrlKey||
      (e.code==="Space"&&e.target.tagName==="BUTTON")){
     e.stopPropagation();return;
   }
@@ -400,7 +443,7 @@ document.addEventListener("keydown",e=>{
 });
 function frame(now){
   const dt=previous?Math.min(.1,(now-previous)/1000):0;previous=now;
-  if(!editing){
+  if(!editing&&!$("planner").open){
     const wasWon=state.won,alive=state.player.alive;
     if(!state.paused&&alive&&!wasWon){
       accumulator=Math.min(.15,accumulator+dt);
@@ -426,8 +469,8 @@ const editWidth=()=>editSpec().grid[0].length;
 const editHeight=()=>editSpec().grid.length;
 stages.forEach((s,i)=>$("editStage").add(new Option(s.code+" / "+s.level.title,i)));
 function where(grid,symbol){return grid.join("").indexOf(symbol)}
-function inspect(grid){
-  const text=grid.join(""),w=editWidth(),h=editHeight();
+function inspect(grid,index=selection){
+  const text=grid.join(""),w=grid[0].length,h=grid.length;
   const count=c=>text.split(c).length-1;
   if(count("P")!==1||count("G")!==1)return {error:"A start and a portal are required."};
   if(count("C")>40||count("E")>12||count("^")>128)
@@ -442,7 +485,7 @@ function inspect(grid){
     }
   }
   if(!previous.has(goal))return {error:"Leave a route to the portal free of walls and spikes."};
-  const required=editSpec().genre==="action"?"CE":"C";
+  const required=stages[index].level.genre==="action"?"CE":"C";
   for(let i=0;i<text.length;i++){
     if(required.includes(text[i])&&!previous.has(i))return {error:"Connect the objective at "+(1+i%w)+", "+(1+Math.floor(i/w))+"."};
   }
@@ -540,7 +583,7 @@ $("mapFile").onchange=async event=>{
 function mode(edit){
   editing=edit;
   $("editor").hidden=!edit;$("player").hidden=$("pad").hidden=edit;
-  for(const id of ["save","load","share","clearSave","edit"])$(id).disabled=edit;
+  for(const id of ["save","load","share","clearSave","edit","plan"])$(id).disabled=edit;
   keys.clear();for(const k in touch)touch[k]=false;
   panel();
 }
@@ -556,9 +599,10 @@ function selectMap(i){
   notice("Move the start or portal by painting its new position on an empty tile.");
   redraw();paint.focus({preventScroll:true});
 }
-$("edit").onclick=()=>{
-  mode(true);pages=grids.map(grid=>({history:[grid],cursor:0}));selectMap(active);
-};
+function startEditor(i){
+  mode(true);pages=grids.map(grid=>({history:[grid],cursor:0}));selectMap(i);
+}
+$("edit").onclick=()=>startEditor(active);
 $("editStage").onchange=e=>{
   if(inspect(draft).error){
     $("editStage").value=String(selection);notice("Repair the current map before switching.");
@@ -576,9 +620,125 @@ $("apply").onclick=()=>{
   pages[selection].cursor=cursor;
   const edits=pages.map(p=>p.history[p.cursor]);
   if(JSON.stringify(edits)!==JSON.stringify(grids)){
-    grids.splice(0,grids.length,...edits);progress=blank();
+    grids.splice(0,grids.length,...edits);following=[];progress=blank();
   }
   mode(false);launch(selection,true);
+};
+'''
+
+
+_PLANNER = r'''
+// The reviewed state table accounts for first clears only. Geometry always
+// comes from the current maps so saved edits cannot inherit stale counts.
+const planner=$("planner"),states=campaign.planner.states;
+let route=[],readings=[];
+const maskOf=indices=>indices.reduce((m,i)=>m|(1<<i),0);
+function reading(grid,i){
+  const cells=grid.join(""),w=grid[0].length,count=c=>cells.split(c).length-1;
+  const tokens=count("C"),foes=count("E"),spikes=count("^"),action=stages[i].level.genre==="action";
+  const info=inspect(grid,i),trail=info.trail||[],danger=[];
+  for(let pos=0;pos<cells.length;pos++)if("E^".includes(cells[pos]))danger.push(pos);
+  const exposed=trail.filter(index=>danger.some(pos=>Math.abs(pos%w-index%w)+
+    Math.abs(Math.floor(pos/w)-Math.floor(index/w))<=2)).length;
+  const tips=[];
+  if(info.error)tips.push(info.error);
+  if(action&&tokens<4)tips.push("The token requirement has dropped. Add tokens to require four pickups.");
+  if(action&&foes<2)tips.push("Add foes to require two defeats before the portal opens.");
+  if(trail.length&&exposed/trail.length>.35)tips.push("Move foes or spikes away from the trail for a gentler approach.");
+  if(trail.length&&trail.length<10)tips.push("Move the portal farther from the start for a longer stage.");
+  if(!tips.length)tips.push(stages[i].level.genre==="exploration"?
+    "Check camera movement and tight corners while collecting tokens.":"Play through the jumps and test the landing areas.");
+  return {stage:stages[i].code,edited:grid.some((line,y)=>line!==original[i][y]),tokens,foes,spikes,
+    needTokens:action?Math.min(4,tokens):0,needFoes:action?Math.min(2,foes):0,
+    steps:trail.length?trail.length-1:null,exposed,trailTiles:trail.length,tips};
+}
+function drawAnalysis(i){
+  const grid=grids[i],h=grid.length,w=grid[0].length,chart=$("chart"),pen=chart.getContext("2d");
+  const step=12,info=readings[i];
+  chart.width=w*step;chart.height=h*step;
+  const routeCells=new Set(inspect(grid,i).trail||[]);
+  const ink={"#":"#384b63","C":"#ffd16a","E":"#ff687e","^":"#ff687e","P":"#6edbff","G":"#c7ff8a"};
+  [...grid.join("")].forEach((c,index)=>{
+    pen.fillStyle=ink[c]||(routeCells.has(index)?"#3eb891":"#101929");
+    pen.fillRect(index%w*step,Math.floor(index/w)*step,step-1,step-1);
+  });
+  $("analysisStage").value=String(i);
+  $("layout").textContent=stages[i].level.genre+" · "+(info.edited?"Edited":"Original")+
+    " · "+w+" × "+h+" · "+(info.steps===null?"No trail":info.steps+" grid steps");
+  $("objectives").textContent=info.tokens+" tokens · "+info.foes+" foes · "+info.spikes+" spikes. "+
+    (info.needTokens||info.needFoes?"Portal needs "+info.needTokens+" pickups and "+info.needFoes+" defeats.":"Portal starts open.");
+  $("exposure").max=Math.max(1,info.trailTiles);$("exposure").value=info.exposed;
+  $("risk").textContent=info.exposed+" of "+info.trailTiles+" trail tiles within two grid steps of a foe or spike.";
+  $("suggest").textContent=info.tips.join(" ");
+  const deps=stages[i].needs.map(n=>stages[n].code);
+  $("depends").textContent=deps.length?"Requires "+deps.join(" and "):"Available from the start";
+}
+function fillRoute(prefix,priority){
+  const proposed=prefix.slice();
+  let mask=maskOf(progress.done.concat(proposed));
+  while(states[mask].choices.length){
+    const choices=states[mask].choices;
+    const next=priority.find(i=>choices.includes(i))??choices[0];
+    proposed.push(next);mask|=1<<next;
+  }
+  return proposed;
+}
+function renderRoute(focus=-1){
+  const rows=$("planRows"),cleared=maskOf(progress.done);
+  rows.replaceChildren();
+  const choices=states[cleared].orders;
+  $("orders").textContent=route.length?choices.toLocaleString()+" remaining stage order"+(choices===1?"":"s"):
+    "All stages cleared";
+  $("follow").disabled=!route.length;$("sortRoute").disabled=!route.length;
+  let mask=cleared;
+  const spent=Object.values(progress.skills).reduce((a,b)=>a+b,0);
+  route.forEach((index,j)=>{
+    const line=document.createElement("div"),select=document.createElement("select"),label=document.createElement("span");
+    for(const id of states[mask].choices)select.add(new Option(stages[id].code+" · "+stages[id].level.title,id));
+    select.setAttribute("aria-label","Stage choice "+(j+1));select.value=String(index);
+    select.onchange=()=>{
+      const id=Number(select.value);
+      route=fillRoute([...route.slice(0,j),id],route);
+      drawAnalysis(id);renderRoute(j);
+    };
+    mask|=1<<index;
+    const result=states[mask];
+    label.textContent=result.xp+" XP · Rank "+result.rank+" · "+(result.points-spent)+" pts";
+    line.append(select,label);rows.append(line);
+    if(j===focus)select.focus();
+  });
+}
+stages.forEach((s,i)=>$("analysisStage").add(new Option(s.code+" · "+s.level.title,i)));
+$("analysisStage").onchange=e=>drawAnalysis(Number(e.target.value));
+$("sortRoute").onclick=()=>{
+  const value=$("sortMode").value;
+  const cost=i=>value==="xp"?-stages[i].reward:value==="length"?readings[i].steps??Infinity:
+    value==="danger"?readings[i].exposed:i;
+  route=fillRoute([],stages.map((s,i)=>i).sort((a,b)=>cost(a)-cost(b)));
+  renderRoute();drawAnalysis(route[0]??active);
+};
+$("plan").onclick=()=>{
+  if(editing)return;
+  keys.clear();for(const k in touch)touch[k]=false;
+  readings=grids.map(reading);
+  route=fillRoute([],following);renderRoute();drawAnalysis(active);planner.showModal();
+};
+$("planClose").onclick=()=>planner.close();
+$("follow").onclick=()=>{
+  following=route.slice();planner.close();
+  notice("Next stage follows your plan. You can still select any unlocked stage.");
+  panel();
+};
+$("reviewEdit").onclick=()=>{
+  const i=Number($("analysisStage").value);
+  planner.close();startEditor(i);
+};
+$("savePlan").onclick=()=>{
+  const detail={schema:"skeleton.arcade.plan.v1",campaign:campaign.campaign,grids,
+    cleared:progress.done.map(i=>stages[i].code),order:route.map(i=>stages[i].code),
+    skills:progress.skills,remainingOrders:states[maskOf(progress.done)].orders,stages:readings,
+    scope:"Planned first clears. Grid trails ignore jumping, enemies and detours."};
+  download("prism-plan.json",JSON.stringify(detail,null,2));
 };
 '''
 

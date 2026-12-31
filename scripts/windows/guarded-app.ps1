@@ -9,14 +9,18 @@ observes current readiness.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Open','Start','Stop','Status')][string]$Action = 'Open',
+    [ValidateSet('Open','Start','Stop','Status','Diagnose')][string]$Action = 'Open',
     [Parameter(Mandatory=$true)][string]$OperatorRoot,
     [Parameter(Mandatory=$true)][string]$ImagesEnv,
     [Parameter(Mandatory=$true)][string]$BuildReceipt,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceRef,
-    [string]$RepoRoot = (Join-Path $PSScriptRoot '..\..')
+    [string]$RepoRoot = (Join-Path $PSScriptRoot '..\..'),
+    [ValidateRange(1,10000)][int]$SourceLimit = 10000
 )
 $ErrorActionPreference = 'Stop'
+if ($Action -ne 'Diagnose' -and $PSBoundParameters.ContainsKey('SourceLimit')) {
+    throw 'SourceLimit requires -Action Diagnose.'
+}
 $repo = (Resolve-Path -LiteralPath $RepoRoot).Path
 $manager = Join-Path $repo 'scripts\manage_guarded_local.py'
 $bootstrap = Join-Path $repo 'scripts\windows\SkeletonFirstInstall.psm1'
@@ -90,6 +94,7 @@ try {
     $command = if ($Action -eq 'Open') { 'start' } else { $Action.ToLowerInvariant() }
     $arguments = @('-I', '-S', $manager, $command, '--repository', $repo, '--source-ref', $SourceRef,
         '--images-env', $ImagesEnv, '--build-receipt', $BuildReceipt, '--operator-root', $OperatorRoot)
+    if ($Action -eq 'Diagnose') { $arguments += @('--limit', [string]$SourceLimit) }
     $output = & $python @arguments
     if ($LASTEXITCODE -ne 0) {
         $output | Write-Output

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect, start or stop one completed exact guarded local installation.
+"""Inspect, diagnose, start or stop a guarded local installation.
 
 This deployment tool never creates an installation, changes its trust generation,
 renews account tokens, or recovers an uncertain source writer.
@@ -58,7 +58,9 @@ def _containers(operator):
 
 def _observe_replica(operator):
     identity = installer._read_owned(operator.root / "replica-set-identity.json")
-    if set(identity) != {"nonce", "replica_set_id"} or identity["nonce"] != operator.nonce:
+    if (set(identity) != {"nonce", "replica_set_id"} or identity["nonce"] != operator.nonce
+            or type(identity["replica_set_id"]) is not str
+            or not re.fullmatch("[0-9a-f]{24}", identity["replica_set_id"])):
         raise OperatorError("retained replica identity custody differs")
     def execute(service, source, timeout):
         return operator.compose("exec", "-T", service, *mongo.MONGOSH_COMMAND,
@@ -93,6 +95,114 @@ def _source_observation(operator):
         mounts=[(operator.volumes["engine_role"], "/run/skeleton", True, "volume")],
         image=operator.state["images"]["engine"], user="21028:21028",
         network=operator.project + "_guarded", timeout=30, memory="256m")
+
+
+_SOURCE_DIAGNOSTIC = """
+import json
+from skeleton.app.guarded_stack import diagnose_source_role
+print(json.dumps(diagnose_source_role(**operator_input), allow_nan=False))
+"""
+
+
+def _mongo_generation(operator):
+    """Require the same three running member processes on both sides of the scan."""
+    containers = _containers(operator)
+    generation = {}
+    for name in ("mongo-0", "mongo-1", "mongo-2"):
+        value = containers.get(name)
+        if not value or not _running(value) or not value.get("StartedAt"):
+            raise OperatorError("three retained Mongo members must already be running")
+        generation[name] = (value["id"], value["Pid"], value["StartedAt"])
+    return generation
+
+
+def _public_inventory(result, limit):
+    """Project only bounded counters. Keep role fingerprints out of public output."""
+    if (type(result) is not dict or set(result) != {"same_primary_observed", "inventory"}
+            or result["same_primary_observed"] is not True or type(result["inventory"]) is not dict):
+        raise OperatorError("both source observations required")
+    data = result["inventory"]
+    if (data.get("schema") != "skeleton.guarded-actor-epoch-inventory.v1"
+            or type(data.get("limit")) is not int or data["limit"] != limit
+            or any(data.get(key) is not False for key in (
+                "writes_performed", "migration_authorized", "writer_quiescence_verified", "guarded_local_ai_ready"))
+            or any(type(data.get(key)) is not bool for key in ("truncated", "complete"))):
+        raise OperatorError("unrecognized source observation")
+    keys = ("scanned", "invalid_source_rows", "actors", "stable", "missing", "unstable", "invalid_epochs")
+    if not all(key in data for key in keys):
+        raise OperatorError("missing source counts")
+    counts = {key: data[key] for key in keys}
+    if (any(type(counts[k]) is not int for k in keys[:2])
+            or not 0 <= counts["invalid_source_rows"] <= counts["scanned"] <= limit
+            or (data["truncated"] and counts["scanned"] != limit)):
+        raise OperatorError("invalid source population")
+    if data["truncated"] or counts["invalid_source_rows"]:
+        if data["complete"] or any(counts[k] is not None for k in keys[2:]):
+            raise OperatorError("partial source scan cannot establish actor counts")
+    elif (any(type(counts[k]) is not int or not 0 <= counts[k] <= counts["scanned"] for k in keys[2:])
+          or counts["actors"] != sum(counts[k] for k in keys[3:])
+          or bool(counts["actors"]) != bool(counts["scanned"])
+          or data["complete"] != (counts["invalid_epochs"] == 0)):
+        raise OperatorError("inconsistent actor counts")
+    return {"action": "diagnose", "same_primary_observed": True, "limit": limit, **counts,
+            "complete": data["complete"], "truncated": data["truncated"],
+            "status": "observed" if data["complete"] and counts["actors"] == counts["stable"] else "review",
+            "ready": False, "guarded_local_ai_ready": False, "writes_performed": False,
+            "migration_authorized": False, "writer_quiescence_verified": False}
+
+
+def diagnose(operator, *, limit=10000):
+    """Read the two roles separately, including after roles and before activation."""
+    if type(limit) is not int or not 1 <= limit <= 10000:
+        raise OperatorError("diagnostic source limit must be 1 to 10000")
+    phases = {}
+    for name in ("mongo", "roles"):
+        record = installer._read_owned(operator.root / f"phase-{name}-complete.json")
+        if (type(record) is not dict or set(record) != {"nonce", "phase", "observation"}
+                or record["nonce"] != operator.nonce or record["phase"] != name
+                or type(record["observation"]) is not dict):
+            raise OperatorError("original source and role receipts required")
+        phases[name] = record["observation"]
+    roles = phases["roles"]
+    if (roles.get("schema") != "skeleton.guarded-operator-roles.v1"
+            or roles.get("qualified") is not False
+            or roles.get("ca_private_key_mounted_in_consumer") is not False):
+        raise OperatorError("retained consumer role receipt differs")
+    generation = _mongo_generation(operator)
+    replica = _observe_replica(operator)
+    migration = phases["mongo"].get("migration")
+    if (type(migration) is not dict or migration.get("schema") != "skeleton.guarded-install-migration-receipt.v2"
+            or migration.get("install_nonce") != operator.nonce
+            or migration.get("replica_set_id") != replica["replica_set_id"]
+            or migration.get("scoped_principals_authenticated") is not True
+            or type(migration.get("binding_sha256")) is not str
+            or not re.fullmatch("[0-9a-f]{64}", migration["binding_sha256"])):
+        raise OperatorError("retained source deployment differs")
+
+    def observe(role, uid, backend=None):
+        return operator.job(_SOURCE_DIAGNOSTIC,
+            mounts=[(operator.volumes[role + "_role"], "/run/skeleton", True, "volume")],
+            image=operator.state["images"][role], user=f"{uid}:{uid}", network=operator.project + "_guarded",
+            timeout=90, memory="384m", data={"role": role, "expected_binding": migration["binding_sha256"],
+                                           "backend": backend, "limit": limit})
+
+    first = observe("backend", 21029)
+    # Pass only the fixed, non-secret observation format between jobs. The
+    # engine independently verifies freshness and the checksum inside its image.
+    digests = ("binding_sha256", "principal_sha256", "primary_sha256", "observation_sha256")
+    if (type(first) is not dict or set(first) != {
+            "schema", "code", "role", "observed_at_ms", "writes_performed", "guarded_local_ai_ready", *digests}
+            or first["schema"] != "skeleton.guarded-role-primary.v1"
+            or first["code"] != "primary_observed" or first["role"] != "backend"
+            or first["writes_performed"] is not False or first["guarded_local_ai_ready"] is not False
+            or type(first["observed_at_ms"]) is not int or not 0 < first["observed_at_ms"] < 2**63
+            or any(type(first[k]) is not str or not re.fullmatch("[0-9a-f]{64}", first[k]) for k in digests)
+            or first["binding_sha256"] != migration["binding_sha256"]):
+        raise OperatorError("backend observation unavailable")
+    report = _public_inventory(observe("engine", 21028, first), limit)
+    if _observe_replica(operator) != replica or _mongo_generation(operator) != generation:
+        raise OperatorError("replica changed during diagnosis")
+    return report
 
 
 def _ready():
@@ -267,6 +377,8 @@ def manage(args):
         if args.command == "start":
             _completed(operator)
             result = start(operator)
+        elif args.command == "diagnose":
+            result = diagnose(operator, limit=args.limit if args.limit is not None else 10000)
         elif args.command == "stop":
             result = stop(operator)
         else:
@@ -276,15 +388,21 @@ def manage(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("status", "start", "stop"))
+    parser.add_argument("command", choices=("status", "start", "stop", "diagnose"))
+    parser.add_argument("--limit", type=int, help="diagnose only, maximum total source rows (1 to 10000)")
     parser.add_argument("--repository", type=Path, default=ROOT)
     parser.add_argument("--source-ref", default="HEAD")
     for name in ("images-env", "build-receipt", "operator-root"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.limit is not None and (args.command != "diagnose" or not 1 <= args.limit <= 10000):
+        parser.error("--limit requires diagnose and an integer from 1 to 10000")
     try:
         with compose.local_session():
-            print(json.dumps(manage(args), sort_keys=True))
+            result = manage(args)
+            print(json.dumps(result, sort_keys=True))
+            if args.command == "diagnose" and result["status"] != "observed":
+                return 2
         return 0
     except (OperatorError, mongo.MongoOperatorError):
         print(json.dumps({"schema": SCHEMA, "action": args.command, "status": "held",

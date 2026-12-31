@@ -188,6 +188,38 @@ retrieval recovery, and original game build/play acceptance before reporting the
 installed application fully qualified. The command reports those remaining gates
 explicitly and keeps `full_stack_qualified` false.
 
+## Diagnose sources before activation
+
+After the `mongo` and `roles` phases, leave all three retained Mongo members
+running. To inspect the source state without starting the app, use the
+original checkout and its own image and operator records.
+
+```powershell
+python scripts/manage_guarded_local.py diagnose --limit 1000 `
+  --source-ref THE_ORIGINAL_40_CHARACTER_COMMIT `
+  --images-env C:\Users\Raymo\Skeleton-guarded-images\guarded-images.env `
+  --build-receipt C:\Users\Raymo\Skeleton-guarded-images\image-build-receipt.json `
+  --operator-root C:\Users\Raymo\Skeleton-guarded-operator
+```
+
+The Windows wrapper accepts `-Action Diagnose -SourceLimit 1000` with the
+same four installation arguments described below. The limit spans all
+source collections and defaults to 10,000 rows. Valid values are 1–10,000.
+Each job mounts only its own role volume read-only. The jobs check for
+distinct authenticated principals on the same primary. Only the engine
+job counts actors and checks their source epochs. Output omits account
+names, source values, identifiers and role fingerprints.
+
+An `observed` result (exit 0) means every actor found had a stable epoch,
+including an empty scan with zero actors. A `review` result (exit 2) flags
+missing, unstable or invalid epochs, malformed sources or a scan over the
+limit. Truncated scans and malformed sources omit actor totals by returning
+null. A `held` result (exit 2) means the checks could not be completed.
+Check the retained installation and member health before retrying. A
+larger limit can help a truncated scan. The reads are sequential and can
+overlap concurrent changes. No result proves writer quiescence, performs
+migration, authorizes activation or qualifies AI or reviewer readiness.
+
 ## Daily application controls
 
 After the original `roles`, `activate` and real-chat `verify` phases completed,
@@ -239,7 +271,7 @@ replica and writer are available. A forced prior exit still requires inspection
 even when all containers have since stopped.
 
 The Windows wrapper `scripts/windows/guarded-app.ps1` exposes `-Action Open`,
-`Start`, `Stop` and `Status`, with `-OperatorRoot`, `-ImagesEnv`, `-BuildReceipt`
+`Start`, `Stop`, `Status` and `Diagnose`, with `-OperatorRoot`, `-ImagesEnv`, `-BuildReceipt`
 and the exact `-SourceRef`. It uses the checkout's native Python environment
 when available and can run the daily controls with an existing system Python
 3.11 or newer, including an all-users Python installation. Keep each operator

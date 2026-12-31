@@ -71,11 +71,6 @@ def _stage(fields, index):
     base, _ = _level(SimpleNamespace(**values), None)
     level_map = studio_map(base)
     apply_studio_map(base, _encode(level_map))
-    balance = evaluate_game_balance(base)
-    if (balance.missing_reachability or balance.route_tiles < 2 or
-            balance.collectibles != values["pickups"] or
-            sum(row.count("E") for row in base.grid) != values["enemies"]):
-        raise ValueError("invalid Arcade stage")
     kit = fields["kit"]
     physics = base.physics_dict()
     extra = ()
@@ -93,6 +88,11 @@ def _stage(fields, index):
     mechanics = resolve_mechanic_dependencies((*base.mechanics, *extra))
     fingerprint = sha256(_encode([base.fingerprint, mechanics, physics])).hexdigest()
     adapted = replace(base, physics=tuple(sorted(physics.items())), mechanics=mechanics, fingerprint=fingerprint)
+    balance = evaluate_game_balance(adapted)
+    if (balance.missing_reachability or balance.route_tiles < 2 or
+            balance.collectibles != values["pickups"] or
+            sum(row.count("E") for row in adapted.grid) != values["enemies"]):
+        raise ValueError("invalid Arcade stage")
     return adapted, level_map, {key: str(value) for key, value in values.items()}, balance
 
 
@@ -104,6 +104,7 @@ def _files(fields):
         compose_game_campaign, plan_campaign_path,
     )
     from skeleton.app.arcade_player import browser, native
+    from skeleton.app.arcade_review import review
     from skeleton.app.creator_design import document
     from skeleton.app.creator_desktop import DRAGON
 
@@ -138,14 +139,16 @@ def _files(fields):
                 campaign=sha256(_encode([campaign.campaign_id, fields])).hexdigest())
     files["campaign.json"] = _encode(data)
     files["progression.json"] = _encode(dict(clear=order, finale=plan_campaign_path(campaign, chapters[-1].chapter_id)))
-    files["index.html"] = browser(data)
+    report = review(campaign, files)
+    files["review.json"] = _encode(report)
+    files["index.html"] = browser(dict(data, planner=report["planner"]))
     files["README.txt"] = _GUIDE.encode()
-    return files, hero
+    return files, hero, report["planner"]["states"]["0"]["orders"]
 
 
 def build(fields):
     fields = _settings(fields)
-    files, hero = _files(fields)
+    files, hero, orders = _files(fields)
     out = BytesIO()
     with ZipFile(out, "w") as archive:
         for name, data in sorted(files.items()):
@@ -162,7 +165,8 @@ def build(fields):
         f"{fields['theme'].title()}   /   {fields['kit'].title()}   /   Seed {fields['seed']}\n\n"
         f"{fields['pickups']} tokens and {fields['enemies']} foes per stage. "
         f"Clear the relay for {hero.experience} XP and {hero.skill_points} upgrade points.\n\n"
-        "Original Dragon grids and stage unlocks checked. Test jumps and combat in play. "
+        f"{orders:,} possible stage order{'s' if orders != 1 else ''}. Open Plan route for XP, "
+        "upgrades and a map review. Test jumps and combat in play. "
         "Edit levels and export a new game in the browser. The ZIP includes a Godot 4 campaign."
     )
 
@@ -181,6 +185,13 @@ Move with WASD or the arrow keys. Space jumps in side view. J attacks.
 Hold Shift to dash with Scout in side view. P pauses and R retries.
 Jumper grants a second jump or slower foes in exploration. Guardian adds
 two lives. Clearing stages earns XP once. Spend points between attempts.
+
+Plan route lets you compare remaining stage orders, review hazards and
+preview rank gains. Follow route changes the order of Next stage in this
+browser session. It never awards a clear. Save plan downloads a separate
+report for the current layouts. Grid steps assume four-way movement and
+ignore combat, jump physics and objective detours. Test each stage in play.
+The ZIP's review.json describes the original campaign and its source files.
 
 Save progress downloads a local JSON checkpoint between stages. Load it
 in the same campaign with the same maps. It is a local game save only.

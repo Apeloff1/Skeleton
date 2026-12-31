@@ -354,6 +354,46 @@ class GuardedBackendRoleConfig:
         )
 
 
+def diagnose_source_role(role, *, expected_binding, backend=None, limit=10000):
+    """Read only the mounted role. Never start or borrow either service's runtime."""
+    from pymongo import MongoClient
+    from skeleton.app.guarded_epoch_inventory import inspect_actor_epochs
+    from skeleton.app.guarded_role_probe import compare_role_primaries, inspect_role_primary
+
+    if (type(role) is not str or role not in ("backend", "engine")
+            or not _sha(expected_binding) or type(limit) is not int or not 1 <= limit <= 10000
+            or (role == "backend" and backend is not None)
+            or (role == "engine" and type(backend) is not dict)):
+        raise GuardedStackError("invalid diagnostic request")
+    loader = GuardedBackendRoleConfig if role == "backend" else GuardedEngineConfig
+    try:
+        config = loader.from_manifest(f"/run/skeleton/{role}.json").to_dict()
+        binding = _binding_and_mongo(config)
+        if binding.digest != expected_binding or config["profile"] != "full-guarded-local":
+            raise GuardedStackError("installation differs")
+        with MongoClient(config["mongo_uri"], retryReads=False, retryWrites=False,
+                         serverSelectionTimeoutMS=3000, connectTimeoutMS=2000, socketTimeoutMS=5000) as client:
+            initial = inspect_role_primary(client, binding, role=role)
+            if initial["code"] != "primary_observed":
+                raise GuardedStackError("primary observation unavailable")
+            if role == "backend":
+                return initial
+            if compare_role_primaries(backend, initial)["code"] != "same_primary_observed":
+                raise GuardedStackError("primary comparison held")
+            # Only the engine role has read access to all canonical sources
+            # without the backend's conversation and memory write grants.
+            counts = inspect_actor_epochs(client, binding, limit=limit)
+            final = inspect_role_primary(client, binding, role=role)
+            if (compare_role_primaries(backend, final)["code"] != "same_primary_observed"
+                    or initial["principal_sha256"] != final["principal_sha256"]):
+                raise GuardedStackError("source observation changed")
+            return {"same_primary_observed": True, "inventory": counts}
+    except Exception:
+        # Driver and manifest errors can include principal names or URI fragments.
+        pass
+    raise GuardedStackError("guarded source diagnostic unavailable")
+
+
 async def _drained_worker(function, *args):
     """Return a completed physical result plus any pending cancellation."""
     future = asyncio.get_running_loop().run_in_executor(None, partial(function, *args))
