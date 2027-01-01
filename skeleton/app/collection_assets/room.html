@@ -83,6 +83,12 @@ body.delve{--accent:#b3ecc5;--dim:#1d3f36}
 #packRows small{display:block;font-size:11px;color:var(--accent);margin:0}
 #buildPack{background:var(--accent);color:var(--bg)}
 header strong{white-space:normal;overflow-wrap:anywhere;max-width:min(68vw,440px)}
+body.sky.atlas{--accent:#f8cd86;--dim:#493422}
+#timing{border-top:1px solid var(--bd);margin-top:12px;padding:8px 0 0;font-size:14px}
+#timing summary{cursor:pointer;color:var(--accent);font-weight:600;width:fit-content}
+#timing p{color:var(--muted);margin:8px 0}
+#targetTime{width:106px;font-size:14px;padding:7px;color:var(--ink)}
+#elapsed{font-variant-numeric:tabular-nums}
 </style></head>
 <body><header>
 <div class="row"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><path d="M16 2 29 9v14l-13 7L3 23V9Z"/><path d="m3 9 13 7 13-7M16 16v14"/><path d="m9 5 14 8v7"/></g></svg><strong>Game room</strong></div>
@@ -97,6 +103,19 @@ header strong{white-space:normal;overflow-wrap:anywhere;max-width:min(68vw,440px
 <div class="split"><h1 id="title">Skeleton</h1><div class="row actions"><button id="design" disabled>Save design</button><button id="zip" disabled>Project ZIP</button><button id="save" disabled>Save HTML</button><button id="full" disabled>Full screen</button></div></div>
 <p id="tip"></p>
 <div class="bar"><div class="actions" id="modes"></div><div class="actions"><button id="restart" disabled>Reload</button></div></div>
+<details id="timing">
+ <summary>Playtest timer <span id="elapsed"></span></summary>
+ <p>Time the same task each run. Start when ready and finish at your goal. Keep this tab visible. Switching activities cancels an unfinished run.</p>
+ <div class="actions">
+  <label>Target in seconds <input id="targetTime" type="number" min="0.001" max="86400" step="0.001" value="60" required></label>
+  <button id="timeRun" disabled>Start timer</button>
+  <button id="cancelTime" disabled>Cancel</button>
+  <button id="undoTime" disabled>Undo last</button>
+  <button id="saveTimes" disabled>Save times</button>
+ </div>
+ <p id="timeStats" role="status"></p>
+ <small>Up to 256 runs per activity, in memory until you close or refresh. Save times and open the JSON in Game Creator → Playtests for a pacing report.</small>
+</details>
 <div id="stage"></div><p id="status" role="status">Use a current version of Edge, Chrome, Firefox or Safari. JavaScript must be enabled.</p>
 </article>
 </main>

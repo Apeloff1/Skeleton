@@ -58,7 +58,8 @@ def test_offline_browser_play_pin_export_and_reopen(tmp_path):
     exe = shutil.which("chromium") or shutil.which("google-chrome")
     if not exe:
         pytest.skip("requires Chromium")
-    paths = [design(tmp_path, ui.JEEVES), design(tmp_path, ui.DRAGON), design(tmp_path, ui.TIDES)]
+    paths = [design(tmp_path, ui.JEEVES), design(tmp_path, ui.DRAGON),
+             design(tmp_path, ui.SKY), design(tmp_path, ui.TIDES)]
     plan = library.preview(tuple(paths), authorized=True)
     html = library.render(plan, authorized=True, accepted=True)
     assert b"@SHELL@" not in html and b"<script>" in html
@@ -72,12 +73,41 @@ def test_offline_browser_play_pin_export_and_reopen(tmp_path):
         page.on("request", lambda req: errors.append(req.url) if req.url.startswith(("http:", "https:")) else None)
         page.set_content(html.decode())
         page.locator("#stage iframe").wait_for()
-        engine.expect(page.locator("#tabs button")).to_have_count(3)
+        engine.expect(page.locator("#tabs button")).to_have_count(4)
         page.frame_locator("#stage iframe").locator("#hint").click()
         page.locator("#star").click()
-        for tab in ["Dragon", "Tides"]:
+        page.locator("#timing summary").click()
+        page.locator("#targetTime").fill("9.25")
+        page.locator("#timeRun").click()
+        page.locator("#cancelTime").click()
+        engine.expect(page.locator("#saveTimes")).to_be_disabled()
+        for _ in range(5):
+            page.locator("#timeRun").click()
+            page.locator("#timeRun").click()
+        page.locator("#undoTime").click()
+        with page.expect_download() as times:
+            page.locator("#saveTimes").click()
+        source = tmp_path / "times.json"
+        times.value.save_as(source)
+        from skeleton.app.playtest_report import read_times
+        result = read_times(source, authorized=True)
+        assert result["runs"] == 4 and result["target_seconds"] == 9.25
+        assert result["project_sha256"] == plan.collection[0][0].digest
+        assert result["forecast_seconds"] is not None
+        page.locator("#timeRun").click()
+        page.locator("#restart").click()
+        engine.expect(page.locator("#timeRun")).to_have_text("Start timer")
+        engine.expect(page.locator("#timeStats")).to_contain_text("4 / 256")
+        for tab in ["Sky Atlas", "Dragon", "Sky Atlas", "Tides"]:
             page.locator(f'[data-group="{tab}"]').click()
             engine.expect(page.locator("#zip")).to_be_enabled()
+            engine.expect(page.locator("#saveTimes")).to_be_disabled()
+            if tab == "Sky Atlas":
+                frame = page.frame_locator("#stage iframe")
+                engine.expect(frame.locator("#title")).to_have_text("Make a promise")
+                frame.locator("#actions button").first.click()
+                engine.expect(frame.locator("#title")).not_to_have_text("Make a promise")
+                engine.expect(page.locator("#status")).to_contain_text("North")
             if tab == "Dragon":
                 page.get_by_role("button", name="Level editor").click()
                 engine.expect(page.locator("#save")).to_be_enabled()

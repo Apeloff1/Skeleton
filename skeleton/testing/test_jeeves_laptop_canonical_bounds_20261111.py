@@ -185,11 +185,13 @@ class TestBoundedJeevesCanonicalEvidence(unittest.TestCase):
             Path(__file__).resolve().parents[2]
             / ".github/workflows/jeeves-bounded-canonical-evidence.yml"
         ).read_text(encoding="utf-8")
-        expected_ref = 'ref: ${{ github.event.pull_request.head.sha }}'
+        # The reusable workflow also runs from pushes without a PR object.
+        immutable = '${{ github.event.pull_request.head.sha || github.sha }}'
+        expected_ref = 'ref: ' + immutable
         expected_guard = 'run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"'
         self.assertEqual(workflow.count(expected_ref), 1)
         self.assertEqual(workflow.count(expected_guard), 1)
-        self.assertIn('EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}', workflow)
+        self.assertEqual(workflow.count('EXPECTED_SHA: ' + immutable), 1)
         self.assertLess(workflow.index(expected_ref), workflow.index(expected_guard))
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("fetch-depth: 1", workflow)

@@ -218,6 +218,21 @@ the rebuilt projects, then approve the plan. Choose **Save as** to export.
   To edit one design use **Open design** on a file in `inputs/`. To
   rebuild everything, select the bundle ZIP with **Build collection**.
 
+To check pacing in Game Room, open **Playtest timer** above the game.
+Choose a target, time the same task each run and select **Finish run** at
+the goal. **Undo last** removes a mistaken finish. Each project activity
+keeps its own 256-run history in this tab. Hiding the page or switching
+activities cancels a live timer. Refreshing clears all times.
+
+Use **Save times**, then **Playtests** in Game Creator to open the JSON.
+The report shows the median, missed targets and, from four runs, an estimate
+for the next run. After twelve runs it uses previous prediction errors
+to estimate a range. Practice, different players and abandoned attempts
+can bias these estimates. Times are self-reported. The report cannot
+verify who played or certify completion. Playtest data stays out of shared
+collections. The console reads the same file with
+`python -m skeleton app playtest-times times.json --trusted-local-operator --json`.
+
 Bundles are unsigned. The reader checks the file inventory and hashes,
 then rebuilds from the inputs with the installed tools. No imported
 HTML or script runs in the builder. Review the new result before saving.

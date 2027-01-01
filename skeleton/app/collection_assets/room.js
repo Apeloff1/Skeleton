@@ -91,8 +91,20 @@ $('find').onclick=()=>$('designFile').click();
 $('designFile').onchange=findDesign;
 
 const fmt=s=>s.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());
-const products=['Jeeves','Dragon','Stories','Lab','Sprites','3D props','Frontier','Delve','Quest','Arcade','Tides'];
-const hints=['Collect the rune and reach the exit. Use H for a trail and U to undo. Save run keeps your progress.','Click to focus. Press P to pause, R to restart or T to save the playtest. Use the editor to change the map.','Choose a story, world, campaign or maze. Rehearsal lets you edit scene timing and export it.','Press 1, 2 or 3 to answer. The desktop lab supports custom integer inputs and game builds.',"Use the inspector to pause, change direction and download your PNG. Collect all six lights.","Rotate the prop and try wireframe. Save a GLB or use the complete project for physics in Godot 4.","Press H for a route and U to undo. Edit a campaign with Sprites and Frontier in the desktop builder.",'Use arrows or WASD. Collect numbered keys, find treasure and defeat the warden. H reveals a route, U undoes a move, M changes zoom and P replays your path.', 'Choose a reply and watch your fuel and alliances. Use the editor to customize your journey.', 'Unlock stages and adjust the maps with the editor. Save custom changes inside the game.', 'Steer through the gates. Watch the wind and collect rescue buoys.'];
+const hints=new Map([
+ ["Jeeves", "Collect the rune and reach the exit. Use H for a trail and U to undo. Save run keeps your progress."],
+ ["Dragon", "Click to focus. Press P to pause, R to restart or T to save the playtest. Use the editor to change the map."],
+ ["Stories", "Choose a story, world, campaign or maze. Rehearsal lets you edit scene timing and export it."],
+ ["Lab", "Press 1, 2 or 3 to answer. The desktop lab supports custom integer inputs and game builds."],
+ ["Sprites", "Use the inspector to pause, change direction and download your PNG. Collect all six lights."],
+ ["3D props", "Rotate the prop and try wireframe. Save a GLB or use the complete project for physics in Godot 4."],
+ ["Frontier", "Press H for a route and U to undo. Edit a campaign with Sprites and Frontier in the desktop builder."],
+ ["Delve", "Use arrows or WASD. Collect numbered keys, find treasure and defeat the warden. H reveals a route, U undoes a move, M changes zoom and P replays your path."],
+ ["Quest", "Choose a reply and watch your fuel and alliances. Use the editor to customize your journey."],
+ ["Arcade", "Unlock stages and adjust the maps with the editor. Save custom changes inside the game."],
+ ["Tides", "Steer through the gates. Watch the wind and collect rescue buoys."],
+ ["Sky Atlas", "Choose a promise, then follow the chart. North is at the top. Visit the harbor to start a new route."],
+]);
 async function unpack(data){
  const bytes=Uint8Array.from(atob(data),ch=>ch.charCodeAt(0));
  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
@@ -255,8 +267,68 @@ if(roomName){
  $('packTitle').value=roomName
 }
 
+// Only explicit stopwatch measurements leave this tab, via Save times.
+// Isolate each activity even if it shares a ZIP with another activity.
+const trials=new Map();
+let started=null,tick;
+function currentTrials(){
+ if(!content)return null;
+ const digest=projects[active].packs[category==='Jeeves'?mode:0].sha256,key=digest+'/'+mode;
+ if(!trials.has(key))trials.set(key,{schema:'skeleton.room.times.v1',project_sha256:digest,activity:mode,target_ms:60000,times_ms:[]});
+ return trials.get(key)
+}
+function renderTimes(message=''){
+ const row=currentTrials(),times=row?.times_ms||[],count=times.length,running=started!==null;
+ $('timeRun').disabled=!row||count>=256;
+ $('timeRun').textContent=running?'Finish run':'Start timer';
+ $('cancelTime').disabled=!running;
+ $('targetTime').disabled=!row||running;
+ $('saveTimes').disabled=$('undoTime').disabled=running||!count;
+ const summary=count?count+' / 256 recorded · Last '+(times[count-1]/1000)+' s · '+times.filter(ms=>ms<=row.target_ms).length+' within target.':row?'No runs yet.':'Choose a project.';
+ $('timeStats').textContent=message||summary
+}
+function stopClock(){
+ clearInterval(tick);started=null;$('elapsed').textContent=''
+}
+function selectTrials(){
+ stopClock();
+ $('targetTime').value=(currentTrials()?.target_ms||60000)/1000;
+ renderTimes()
+}
+function setTarget(){
+ const row=currentTrials(),input=$('targetTime');
+ if(!row||!input.reportValidity())return false;
+ row.target_ms=Math.round(input.valueAsNumber*1000);
+ renderTimes();return true
+}
+$('targetTime').onchange=setTarget;
+$('timeRun').onclick=()=>{
+ const row=currentTrials();
+ if(!row||row.times_ms.length>=256)return;
+ if(started===null){
+  if(!setTarget())return;
+  started=performance.now();
+  tick=setInterval(()=>{$('elapsed').textContent=' · '+((performance.now()-started)/1000).toFixed(1)+' s'},200);
+  renderTimes('Timing this run. Finish when you reach your goal.');frame.focus()
+ }else{
+  const ms=Math.round(performance.now()-started);stopClock();
+  if(ms<1||ms>86400000){renderTimes('Run discarded. Time a task between 1 ms and 24 hours.');return}
+  row.times_ms.push(ms);renderTimes()
+ }
+};
+$('cancelTime').onclick=()=>{stopClock();renderTimes()};
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden&&started!==null){stopClock();renderTimes('Timer cancelled because the page was hidden.')}
+});
+$('undoTime').onclick=()=>{currentTrials().times_ms.pop();renderTimes()};
+$('saveTimes').onclick=()=>{
+ if(!setTarget())return;
+ const row=currentTrials();
+ download(new Blob([JSON.stringify(row,null,2)+'\n'],{type:'application/json'}),'Playtest-'+row.project_sha256.slice(0,12)+'-'+mode+'.json')
+};
+
 async function show(id,index=0){
- const request=++ticket;active=id;mode=index;content='';
+ const request=++ticket;active=id;mode=index;content='';selectTrials();
  const item=all[id];updatePins();setMenu();$('save').disabled=$('restart').disabled=$('full').disabled=true;
  $('modes').replaceChildren();$('stage').replaceChildren();$('status').setAttribute('role','status');
  for(const el of $('list').children)el.setAttribute('aria-pressed',String(Number(el.dataset.id)===id));
@@ -268,12 +340,12 @@ async function show(id,index=0){
   const selected=await getMode(id,index);
   if(ticket!==request)return;
   if(!selected)throw Error();
-  content=selected;setMenu();
+  content=selected;setMenu();selectTrials();
   frame=document.createElement('iframe');frame.title=item.title+' • '+item.modes[index];
   frame.setAttribute('sandbox','allow-scripts allow-downloads');
   frame.srcdoc=content;$('stage').append(frame);
   $('save').disabled=$('restart').disabled=$('full').disabled=false;
-  $('status').textContent=item.modes[index]==='Routes'?'These are witness routes for the campaign challenge. The story uses separate checkpoints.':item.modes[index]==='Level editor'?'Edit the map and export the changes inside the editor. Save HTML keeps the original editor.':hints[products.indexOf(category)];
+  $('status').textContent=item.modes[index]==='Routes'?'These are witness routes for the campaign challenge. The story uses separate checkpoints.':item.modes[index]==='Level editor'?'Edit the map and export the changes inside the editor. Save HTML keeps the original editor.':(hints.get(category)||'Open the project to see its controls.');
  }catch{if(ticket===request)warn()}
 }
 function filter(){
@@ -301,7 +373,9 @@ function choose(group){
  filter()
 }
 async function start(){
- all=await unpack(inventory);if(all.length!==projects.length||hints.length!==products.length)throw Error();
+ all=await unpack(inventory);if(!all.length||all.length!==projects.length)throw Error();
+ // Include every reviewed project even when it has no workshop-specific hint.
+ const products=new Set([...hints.keys(),...all.map(row=>row.product)]);
  for(const group of products){
   if(!all.some(row=>row.product===group))continue;
   const b=btn($('tabs'),group,()=>{if(group!==category)choose(group)},false);

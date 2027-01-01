@@ -191,7 +191,8 @@ class EnduranceProductionHistoryTests(unittest.TestCase):
             record_execution_run(self.order, self.campaign, attempt, authorized=False)
         path = self.campaign / "qualification_history.json"
         content = json.loads(path.read_text())
-        content["entries"][0]["blocked_stage_attempts"] = 0
+        # A successful source-only run has no blocked attempts. Always change the value.
+        content["entries"][0]["blocked_stage_attempts"] += 1
         path.write_text(json.dumps(content))
         with self.assertRaises(StudioQualificationHistoryError):
             inspect_execution_history(

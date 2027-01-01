@@ -441,7 +441,9 @@ class Creator:
         self.save_design.pack(side="left")
         self.collection_button = ttk.Button(top, text="Build collection", command=self.collection)
         self.collection_button.pack(side="left", padx=6)
-        ttk.Label(top, text="SKELETON    /    OFFLINE", style="Mark.TLabel").pack(side="right")
+        self.times_button = ttk.Button(top, text="Playtests", command=self.playtest_times)
+        self.times_button.pack(side="left")
+        ttk.Label(top, text="OFFLINE", style="Mark.TLabel").pack(side="right")
         nav = ttk.Frame(root, style="Base.TFrame")
         nav.grid(row=1, column=0, columnspan=2, sticky="ew", padx=18, pady=(0, 8))
         for column in range(len(_HELP)):
@@ -705,6 +707,7 @@ class Creator:
         for widget in [*self.tabs, self.permission]:
             widget.configure(state="disabled" if self.busy else "normal")
         self.open_design.configure(state="normal" if self.authorized.get() and not self.busy else "disabled")
+        self.times_button.configure(state="normal" if self.authorized.get() and not self.busy else "disabled")
         self.collection_button.configure(state="normal" if ready else "disabled")
         self.save_design.configure(state="normal" if ready else "disabled")
         self.build.configure(state="normal" if ready else "disabled")
@@ -764,6 +767,25 @@ class Creator:
     def sprite_settings(self):
         defaults = {key: value for key, _, _, value in workshop(SPRITE).options()}
         return dict(self.drafts.get(SPRITE, defaults))
+
+    def playtest_times(self):
+        from tkinter import filedialog, messagebox
+        from skeleton.app import playtest_report
+
+        if self.busy or not self.authorized.get():
+            return
+        path = filedialog.askopenfilename(parent=self.root, title="Open times from the Game Room playtest timer",
+                                          filetypes=[("Playtest times", "*.json")])
+        if not path or self.busy or not self.authorized.get():
+            return
+
+        def finish(result):
+            if self.authorized.get():
+                self.status.set("Pacing report ready. Your current project is unchanged.")
+                messagebox.showinfo("Playtest pacing", playtest_report.describe(result), parent=self.root)
+
+        self.work(lambda: playtest_report.read_times(Path(path), authorized=True), finish,
+                  "Reviewing local playtest times...", invalid=playtest_report.INVALID_TIMES)
 
     def collection(self):
         from tkinter import filedialog
