@@ -1,22 +1,25 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {AppState,Text,TouchableOpacity,View} from 'react-native';
-import {getAuthToken} from '../../auth/gameforgeAuth';
+import {getAuthToken,subscribeAuthChanges} from '../../auth/gameforgeAuth';
 import {listMedia,revokeMedia,type MediaRecord} from '../../product/dragonMediaArchiveClient';
 import type {GameSource} from '../../product/dragonGameCorpusClient';
 import DragonMediaPlayer from './DragonMediaPlayer';
 import DragonMediaImport from './DragonMediaImport';
 import s from './CrawlerWorkspace.styles';
 
-export default function DragonMediaLibrary({game,source,canWrite,disabled}:{game:string;source:GameSource;canWrite:boolean;disabled:boolean}){
+type LibraryProps={game:string;source:GameSource;canWrite:boolean;disabled:boolean};
+export default function DragonMediaLibrary(props:LibraryProps){
+ return <SourceLibrary key={JSON.stringify([props.game,props.source.source_id])} {...props}/>;
+}
+function SourceLibrary({game,source,canWrite,disabled}:LibraryProps){
  const [open,setOpen]=useState(false),[rows,setRows]=useState<MediaRecord[]>([]),[selected,setSelected]=useState<MediaRecord|null>(null);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[confirm,setConfirm]=useState('');
  const ctrl=useRef<AbortController|null>(null),epoch=useRef(0);
  function reset(){epoch.current++;ctrl.current?.abort();ctrl.current=null;setSelected(null);setRows([]);setOpen(false);setError('');setConfirm('');setBusy(false);}
  useEffect(()=>{
-  const token=getAuthToken();
+  const unsubscribe=subscribeAuthChanges(reset);
   const sub=AppState.addEventListener('change',x=>{if(x!=='active')reset();});
-  const timer=setInterval(()=>{if(token!==getAuthToken())reset();},500);
-  return()=>{epoch.current++;ctrl.current?.abort();clearInterval(timer);sub.remove();};
+  return()=>{epoch.current++;ctrl.current?.abort();unsubscribe();sub.remove();};
  },[game,source.source_id]);
  function run(work:(signal:AbortSignal,valid:()=>boolean)=>Promise<void>){
   if(busy||disabled||ctrl.current)return;

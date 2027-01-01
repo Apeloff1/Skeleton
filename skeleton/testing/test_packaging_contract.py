@@ -19,6 +19,16 @@ def test_legacy_setup_entrypoint_matches_canonical_pyproject() -> None:
     assert f"skeleton-dev = {canonical}" in setup_cfg
 
 
+def test_game_builder_ships_browser_replay_probe_next_to_qualification() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    package = "skeleton.ai.game_builder"
+    probe = "studio_browser_probe.js"
+    assert probe in project["tool"]["setuptools"]["package-data"][package]
+    module = ROOT.joinpath(*package.split("."), "studio_runtime_qualification.py")
+    assert module.is_file()
+    assert module.with_name(probe).read_bytes()
+
+
 def test_native_assembly_sources_and_header_are_package_data() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     package_data = pyproject["tool"]["setuptools"]["package-data"]["skeleton.native"]

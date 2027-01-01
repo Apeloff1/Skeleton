@@ -175,6 +175,11 @@ uses your local browser for play. No account or running model is required.
   file separately. The ZIP includes a progression review.
   Grid paths show connectivity only. Test jumps and combat during play.
   Godot progress lasts for the session.
+- **Sky** builds a Sky Atlas archipelago. Choose five to nine islands,
+  chart aids, terrain detail, foliage, shadows and a Godot control profile.
+  Pick a promise and steer by compass in the browser to find three endings.
+  Explore freely in the separate Godot 4 project. The ZIP includes the
+  session histories and replay checks. These leave device approval open.
 - **Tides** builds a sailing course. Choose a coastline, light, wind,
   boat, course length, difficulty, sail color and seed. Steer between
   the markers and rescue the crew in your browser or Godot 4.
@@ -239,6 +244,7 @@ python -m skeleton app workshop frontier --trusted-local-operator --editor --out
 python -m skeleton app workshop delve --trusted-local-operator --set layout=graph --set terrain=atoll --out atoll.zip
 python -m skeleton app workshop quest --trusted-local-operator --set length=saga --out journey.zip
 python -m skeleton app workshop arcade --trusted-local-operator --set chapters=7 --out relay.zip
+python -m skeleton app workshop sky --trusted-local-operator --set navigation=guided --out atlas.zip
 python -m skeleton app workshop tides --trusted-local-operator --set coast=atoll --out regatta.zip
 python -m skeleton app collection journey.zip relay.zip regatta.zip --trusted-local-operator --json
 python -m skeleton app expedition --resume run.json --godot --out continued.zip
@@ -376,11 +382,47 @@ A cycle may have no root. An isolated file can still depend on linked code.
 This second graph never supplies evidence for the strict checks. The trace
 records declarations and imports. Confirm execution with a real workflow.
 
+To follow an entire integration review across revisions, keep the original
+inventory in a separate trusted folder. Run this in the new checkout.
+
+```sh
+python -m skeleton app paths --review-against ../previous-inventory --output ../current-inventory --require-integrated
+```
+
+Read `launch-review.jsonl` alongside `review.jsonl`. Each old path and each
+new gap appears once. A path that vanished or changed role stays blocked.
+The group column assigns shared dependencies to one nearest starting point
+and includes exact pinned copies. For cycles the starting point is the first
+path in lexical order. The original graph preserves other callers.
+Python test and tool references are pointers for validation only. The command
+checks the old review against its manifest digest but cannot authenticate
+a manifest from an unknown source. Exit 2 leaves the report available when
+gaps or trace issues remain. A clean trace alone cannot authorize a launch.
+
 When maintaining a declared mirror, stage the reviewed source and copy first.
 Run `python scripts/reconcile_ai_tree_source_pins.py --check --all-mappings`
 to compare the index against all declared Git objects. After reviewing any
 drift, use `--write --all-mappings` to refresh pins and review the manifest
 diff before staging it. Refreshing a pin cannot fix a divergent copy.
+
+### Use the local studio and inspection commands
+
+Run `python -m skeleton app studio-tools --list` for game authoring, Dragon
+lessons, captions, accessibility labels, story checkpoints and campaign
+checks. Use `local-audit --list` for the Jeeves and inference diagnostics.
+Use the tool name and `--help` to see individual requirements. Acknowledge
+local control before the name to run the tool. Its own permission flags,
+source checks and review steps still apply.
+
+```sh
+python -m skeleton app studio-tools captions --help
+python -m skeleton app local-audit --trusted-local-operator laptop --catalog
+python -m skeleton app local-audit --trusted-local-operator trust selftest
+python -m skeleton app resource-check --sample-recovery --json
+```
+
+The resource report samples local pressure and estimates background capacity.
+Missing readings remain unknown. The report never changes worker limits.
 
 ### Check Jeeves before starting a model
 

@@ -69,6 +69,7 @@ def test_all_tabs_round_trip_design_buttons(app, monkeypatch, tmp_path):
         ui.DELVE: ("seed", "422"),
         ui.QUEST: ("seed", "912"),
         ui.ARCADE: ("seed", "912"),
+        ui.SKY: ("islands", "8"),
         ui.TIDES: ("seed", "912"),
     }
     assert {str(tab.cget("value")) for tab in app.tabs} == set(changes)
@@ -109,6 +110,7 @@ def test_all_tabs_round_trip_design_buttons(app, monkeypatch, tmp_path):
     (ui.DELVE, "seed", "375", "Enter dungeon"),
     (ui.QUEST, "seed", "375", "Play adventure"),
     (ui.ARCADE, "seed", "375", "Play stages"),
+    (ui.SKY, "seed", "375", "Navigate the atlas"),
     (ui.TIDES, "seed", "375", "Sail the course"),
 ])
 def test_review_edit_play_and_save_exact_workshop(app, mode, field, value, activity,

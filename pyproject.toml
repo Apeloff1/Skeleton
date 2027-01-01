@@ -24,6 +24,7 @@ include = ["skeleton*"]
 "skeleton" = ["*/*/caps/INDEX.csv"]
 "skeleton.acquired.gaming" = ["*.json", "*.jsonl"]
 "skeleton.ai.game_builder" = [
+  "studio_browser_probe.js",
   "platform_catalog.json", "evolution_lineages.json", "legal_authorities.json",
   "catalogs/studio_ecosystem/v1/index.json", "catalogs/studio_ecosystem/v1/*/*.json",
   "catalogs/dragon_sources_20261010/manifest.json", "catalogs/dragon_sources_20261010/sources-*.jsonl",

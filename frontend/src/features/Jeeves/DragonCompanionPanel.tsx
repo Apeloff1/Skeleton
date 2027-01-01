@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import type { CrawlSession, DragonCompanion } from '../../product/crawlerClient';
 import s, { colors } from './CrawlerWorkspace.styles';
+import EmeraldCrawlerStage from './companion/EmeraldCrawlerStage';
+import type { EmeraldProjection } from './companion/emeraldCapture';
 import AnimatedDragon from './companion/DragonCompanion';
 import {evidenceLevel} from './companion/dragonLevelProfile';
 import { companionFromEvidence, companionEvidenceCosmetics } from './companion/dragonCompanionState';
@@ -49,8 +51,9 @@ function Meter({ value, title, tint = colors.accent }: { value: number; title: s
   </View>;
 }
 
-export default function DragonCompanionPanel({ session, lastEventKind }: { session: CrawlSession; lastEventKind?: string }) {
+export default function DragonCompanionPanel({ session, lastEventKind, emerald }: { session: CrawlSession; lastEventKind?: string; emerald?: EmeraldProjection }) {
   const d = session.companion;
+  const [showEmerald, setShowEmerald] = useState(false);
   const [details, setDetails] = useState(false);
   const [habitatsOpen, setHabitatsOpen] = useState(true);
   const [questbookOpen, setQuestbookOpen] = useState(true);
@@ -60,6 +63,10 @@ export default function DragonCompanionPanel({ session, lastEventKind }: { sessi
   const power = usePowerAwareness();
   const disableMotion = reduceMotion || power.shouldReduceAnimations || screenReader;
   if (!d) return <View style={s.card}><Text style={s.heading}>Dragon companion</Text><Text style={s.small}>No validated companion projection is available from this backend.</Text></View>;
+  const canShowEmerald = Platform.OS === 'web' && emerald?.sessionId === session.session_id;
+  const actor = <AnimatedDragon state={companionFromEvidence(session, lastEventKind)} evolutionStage={d.stage}
+          level={evidenceLevel(d.growth)} unlocked={companionEvidenceCosmetics(session)} researchMode
+          screenReader={screenReader} motion={disableMotion ? 'off' : 'gentle'} reducedMotion={disableMotion} />;
   const quest = QUESTS[d.quest];
   const next = STAGES[Math.min(d.stage + 1, STAGES.length - 1)];
   const previous = STAGES[d.stage];
@@ -70,9 +77,13 @@ export default function DragonCompanionPanel({ session, lastEventKind }: { sessi
     <Text style={s.eyebrow}>DRAGON · LIVING RESEARCH COMPANION</Text>
     <View style={local.hero}>
       <View style={local.actor}>
-        <AnimatedDragon state={companionFromEvidence(session, lastEventKind)} evolutionStage={d.stage}
-          level={evidenceLevel(d.growth)} unlocked={companionEvidenceCosmetics(session)} researchMode
-          screenReader={screenReader} motion={disableMotion ? 'off' : 'gentle'} reducedMotion={disableMotion} />
+        {showEmerald && canShowEmerald
+          ? <EmeraldCrawlerStage projection={emerald} reducedMotion={disableMotion} fallback={actor} />
+          : actor}
+        {canShowEmerald && <TouchableOpacity accessibilityRole="button" accessibilityState={{ selected: showEmerald }}
+          onPress={() => setShowEmerald(value => !value)} style={s.button}>
+          <Text style={s.buttonText}>{showEmerald ? 'Return to companion' : 'Use local Emerald art pack'}</Text>
+        </TouchableOpacity>}
       </View>
       <View style={local.heroInfo}>
         <Text style={s.heading}>{FORMS[d.stage]}</Text>

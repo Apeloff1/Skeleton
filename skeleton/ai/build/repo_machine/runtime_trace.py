@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 import json
 from pathlib import PurePosixPath
+import posixpath
 import re
 import warnings
 
@@ -31,6 +32,9 @@ _STUDIO_ROUTER = "backend/routes/gameforge_studio.py"
 _ROUTE_REGISTRY = "backend/core/routes_registry.py"
 _SURFACES = "frontend/src/product/surfaceAtlas.ts"
 _WEB_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
+# Expo 55 getBareExtensions, followed by the CJS and CSS defaults.
+_METRO_EXTENSIONS = (".ts", ".tsx", ".mjs", ".js", ".jsx", ".json", ".cjs", ".scss", ".sass", ".css")
+_METRO_PLATFORMS = frozenset(("android", "ios", "web"))
 _SOURCE = (".py", *_WEB_EXTENSIONS)
 _BATCH_BYTES = 16 * 1024 * 1024
 _BATCH_FILES = 1024
@@ -73,6 +77,7 @@ def _loader_names(module: ast.Module) -> dict[str, str]:
                 elif value in {
                     "builtins.__import__", "importlib", "importlib.import_module",
                     "importlib.resources", "importlib.resources.files",
+                    "sys", "sys.executable", "subprocess", "subprocess.Popen", "subprocess.run",
                 }:
                     names[key] = value
                 else:
@@ -83,6 +88,8 @@ def _loader_names(module: ast.Module) -> dict[str, str]:
             blocked.add(node.id)
         elif isinstance(node, ast.arg):
             blocked.add(node.arg)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            blocked.add(node.name)
     return {key: value for key, value in names.items() if key not in blocked}
 
 
@@ -143,6 +150,54 @@ def _resource_read(node: ast.Call, bindings: dict[str, str]) -> str | None:
     return "/".join([package.replace(".", "/"), *parts])
 
 
+def _python_launches(module: ast.Module, bindings: dict[str, str]) -> Iterator[str]:
+    """Recognise literal interpreter argv, including the isolation worker's guarded launch.
+
+    Only consume a local command assignment at the next statement (possibly
+    the first statement of a try block). Never infer a command from metadata.
+    """
+    # A local import in an unrelated function cannot supply either binding.
+    imports = {alias.asname or alias.name.split(".")[0] for node in module.body
+               if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+    bindings = {name: value for name, value in bindings.items() if name in imports}
+    for node in ast.walk(module):
+        if (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
+                and _qualified_name(node, bindings) in {"sys.executable", "subprocess.run", "subprocess.Popen"}):
+            return
+    for scope in ast.walk(module):
+        if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for index, statement in enumerate(scope.body):
+            first = statement.body[0] if isinstance(statement, ast.Try) else statement
+            if not isinstance(first, (ast.Assign, ast.AnnAssign, ast.Expr, ast.Return)):
+                continue
+            call = first.value
+            if not isinstance(call, ast.Call) or len(call.args) != 1:
+                continue
+            if _qualified_name(call.func, bindings) not in {"subprocess.Popen", "subprocess.run"}:
+                continue
+            if any(k.arg in {None, "args", "shell", "executable"} for k in call.keywords):
+                continue
+            argv = call.args[0]
+            if isinstance(argv, ast.Name) and index:
+                previous = scope.body[index - 1]
+                if (not isinstance(previous, ast.Assign) or len(previous.targets) != 1
+                        or not isinstance(previous.targets[0], ast.Name) or previous.targets[0].id != argv.id):
+                    continue
+                if any(isinstance(n, ast.Name) and n.id == argv.id for k in call.keywords for n in ast.walk(k)):
+                    continue
+                argv = previous.value
+            if not isinstance(argv, (ast.Tuple, ast.List)) or len(argv.elts) < 3:
+                continue
+            if _qualified_name(argv.elts[0], bindings) != "sys.executable":
+                continue
+            args = [_literal(n) for n in argv.elts[1:]]
+            if args[0] == "-u":
+                args = args[1:]
+            if len(args) >= 2 and args[0] == "-m" and _MODULE.fullmatch(args[1]) and all(args):
+                yield args[1]
+
+
 def _has_studio_loader(module: ast.Module) -> bool:
     """Verify the Gameforge router's specific optional loader still imports its argument."""
     definitions = [node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_try"]
@@ -166,7 +221,11 @@ def _python_imports(path: str, content: bytes) -> Iterator[tuple[str, str]]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         module = ast.parse(content.decode("utf-8-sig"))
-    bindings = _loader_names(module) if b"importlib" in content or b"__import__" in content else {}
+    launches = b"subprocess" in content and b"executable" in content and b"-m" in content
+    bindings = _loader_names(module) if launches or b"importlib" in content or b"__import__" in content else {}
+    if launches:
+        for name in _python_launches(module, bindings):
+            yield name, "python-module-launch"
     studio = path == _STUDIO_ROUTER and "__import__" in bindings and _has_studio_loader(module)
     for node in ast.walk(module):
         if isinstance(node, ast.Import):
@@ -319,6 +378,29 @@ def _declared_data(config: dict, paths: set[str]) -> tuple[dict[str, list[str]],
                         counts[spec] += 1
                         matches.setdefault(path, []).append(spec)
     return matches, counts
+
+
+def _metro_target(name: str, source: str, paths: set[str], platform: str) -> str | None:
+    """Resolve one local Expo import. Metro tries suffixes inside each extension."""
+    if not name.startswith(("./", "../")):
+        return None
+    base = posixpath.normpath(posixpath.join(posixpath.dirname(source), name))
+    if base in {".", ".."} or base.startswith("../"):
+        return None
+    if base in paths:
+        return base
+    if base.endswith(_METRO_EXTENSIONS):
+        return None
+    suffixes = (".web", "") if platform == "web" else ("." + platform, ".native", "")
+    for prefix in (base, base + "/index"):
+        if prefix != base and base + "/package.json" in paths:
+            return None  # Package entrypoints need their own manifest resolution.
+        for extension in _METRO_EXTENSIONS:
+            for suffix in suffixes:
+                candidate = prefix + suffix + extension
+                if candidate in paths:
+                    return candidate
+    return None
 
 
 def _href(path: str) -> str:
@@ -560,6 +642,8 @@ class RuntimeTrace:
             "limits": [
                 "Imports include conditional and function-local statements, and may include type references.",
                 "Web imports use literal lexical matching. Computed targets and external packages are unresolved.",
+                "Local Expo imports use web, Android and iOS defaults along the retained shortest route only.",
+                "Python module launches require literal sys.executable argv with a recognised subprocess call.",
                 "A trace does not prove execution or admission. Absence of a trace does not prove dead code.",
                 "Only pinned-source-linked confirms matching Git bytes and mode plus a clean path to the source.",
                 "Facade evidence checks a top-level owner import and current pin only. It gives no byte, caller or behavior equivalence.",
@@ -691,6 +775,9 @@ def trace_runtime(
         raise ValueError("missing application entrypoint")
     trace.parents = {path: ("", role) for path, role in trace.entries.items()}
     aliases = ts["compilerOptions"]["paths"]
+    # A web-specific import cannot reach a native variant through a shared
+    # intermediate. Keep platforms valid for the same shortest path we report.
+    route_platforms: dict[str, set[str]] = defaultdict(set)
 
     def edges(path: str, data: bytes, issues: dict[str, set[str]]) -> Iterator[tuple[str, str]]:
         if path.endswith(".py"):
@@ -705,6 +792,10 @@ def trace_runtime(
                         issues["missing-resource"].add(name)
                     continue
                 target = _python_target(name, path, paths)
+                if kind == "python-module-launch" and target and target.endswith("/__init__.py"):
+                    # python -m package executes package.__main__, unlike importing the package.
+                    main = target.removesuffix("__init__.py") + "__main__.py"
+                    target = main if main in paths else None
                 if target:
                     yield target, kind
                 elif kind in ("backend-registry", "studio-optional-loader"):
@@ -738,9 +829,17 @@ def trace_runtime(
                     source = "frontend/tsconfig.ts"
                     name = values[0].replace("*", name[len(prefix)-1:])
                     break
-            target = _internal_target(name, source, paths)
-            if target:
-                yield target, "web-import"
+            if path.startswith("frontend/"):
+                for platform in route_platforms.get(path, _METRO_PLATFORMS):
+                    target = _metro_target(name, source, paths, platform)
+                    if target:
+                        if issues is trace.issues and target not in trace.parents:
+                            route_platforms[target].add(platform)
+                        yield target, "web-import"
+            else:
+                target = _internal_target(name, source, paths)
+                if target:
+                    yield target, "web-import"
 
     def batches(frontier: list[str], issues: dict[str, set[str]]) -> Iterator[list[str]]:
         batch: list[str] = []

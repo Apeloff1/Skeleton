@@ -72,10 +72,10 @@ class EnergyHysteresis:
         # Reject replay in the *decision*, shedding any previous worker grant.
         replayed = self.last_sampled_ns is not None and sampled_ns <= self.last_sampled_ns
         invalid_clock = sampled_ns > now_ns or now_ns - sampled_ns > self.policy.max_sample_age_ns
-        if replayed:
-            target, reason = 0, "replayed_source_telemetry"
-        elif invalid_clock:
+        if invalid_clock:
             target, reason = 0, "stale_or_future_telemetry"
+        elif replayed:
+            target, reason = 0, "replayed_source_telemetry"
         else:
             target = candidate.allowed_workers
             reason = candidate.reason if target == 0 else "within_measured_energy_limit"

@@ -312,7 +312,8 @@ func _install_soundscape() -> void:
     sound_player.stream = wav
     sound_player.volume_db = -18.0
     add_child(sound_player)
-    sound_player.play()
+    if DisplayServer.get_name() != "headless":
+        sound_player.play()
     print("EXPEDITION_AUDIO_READY " + str(world.get("world_digest", "")))
 
 func _advance_quests() -> void:

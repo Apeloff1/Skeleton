@@ -12,13 +12,15 @@ DELVE = "Delve"
 QUEST = "Quest"
 ARCADE = "Arcade"
 TIDES = "Tides"
+SKY = "Sky Atlas"
 MODES = {
     "sprite": SPRITE, "mesh": MESH, "frontier": FRONTIER, "delve": DELVE,
-    "quest": QUEST, "arcade": ARCADE, "tides": TIDES,
+    "quest": QUEST, "arcade": ARCADE, "tides": TIDES, "sky": SKY,
 }
 ACTIVITIES = {
     SPRITE: "Animate character", MESH: "Inspect model", FRONTIER: "Play campaign",
     DELVE: "Enter dungeon", QUEST: "Play adventure", ARCADE: "Play stages", TIDES: "Sail the course",
+    SKY: "Navigate the atlas",
 }
 
 
@@ -42,6 +44,9 @@ def workshop(mode):
     if mode == ARCADE:
         from skeleton.app import arcade_workshop
         return arcade_workshop
+    if mode == SKY:
+        from skeleton.app import sky_workshop
+        return sky_workshop
     if mode == TIDES:
         from skeleton.app import tides_workshop
         return tides_workshop
@@ -50,7 +55,7 @@ def workshop(mode):
 
 def add_parser(sub):
     parser = sub.add_parser("workshop", allow_abbrev=False,
-                            help="create characters, props, dungeons, adventures, arcade games or sailing courses")
+                            help="create characters, props, dungeons, adventures, arcade games, sailing courses or sky voyages")
     parser.add_argument("kind", choices=tuple(MODES))
     parser.add_argument("--list", action="store_true", help="show controls and their supported values")
     parser.add_argument("--set", metavar="NAME=VALUE", action="append", default=[],

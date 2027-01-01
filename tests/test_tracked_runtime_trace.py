@@ -182,6 +182,44 @@ class TrackedRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(TrackedAtlasError, "owner-unresolved"):
             build_from_git(self.root, require_facade=(dest,))
 
+    def test_launch_cohort_accounts_for_changes_cycles_and_new_sources(self):
+        from skeleton.repo_machine.tracked_inventory import publish
+        self.write("skeleton/alpha.py", "from . import beta\n")
+        self.write("skeleton/beta.py", "from . import alpha\n")
+        self.write("skeleton/start.py", "pass\n")
+        self.commit()
+        with tempfile.TemporaryDirectory() as temp:
+            previous = Path(temp) / "old"
+            output = Path(temp) / "new"
+            publish(build_from_git(self.root, review_gaps=True), previous)
+            self.write("skeleton/tools.py", "import skeleton.start\n")
+            self.write("skeleton/added.py", "pass\n")
+            self.write("scripts/ref.py", "import skeleton.alpha\n")
+            (self.root / "frontend/src/dead.ts").unlink()
+            self.commit()
+            args = ["--root", str(self.root), "--output", str(output),
+                    "--review-against", str(previous), "--require-integrated"]
+            self.assertEqual(main(args), 2)
+            report = json.loads((output / "manifest.json").read_bytes())["launch_review"]
+            rows = {r["path"]: r for r in map(json.loads, (output / "launch-review.jsonl").read_bytes().splitlines())}
+            self.assertEqual(report["total"], len(rows))
+            self.assertEqual(report["blocked"], len(rows) - 1)
+            self.assertEqual(report["added"], 1)
+            self.assertIsNone(rows["skeleton/added.py"]["baseline_oid"])
+            self.assertEqual(rows["skeleton/start.py"]["route"][-2]["path"], "skeleton/tools.py")
+            self.assertFalse(rows["skeleton/start.py"]["blocked"])
+            self.assertTrue(rows["frontend/src/dead.ts"]["blocked"])
+            self.assertIsNone(rows["frontend/src/dead.ts"]["oid"])
+            self.assertEqual(rows["skeleton/beta.py"]["group"], "skeleton/alpha.py")
+            self.assertEqual(rows["skeleton/alpha.py"]["group_paths"], 2)
+            self.assertEqual(rows["skeleton/alpha.py"]["references"], {"tooling": ["scripts/ref.py"]})
+            self.assertEqual(rows["core/owner.py"]["references"], {"test": ["tests/test_unused.py"]})
+            self.assertTrue(rows["core/owner.py"]["blocked"])
+            self.assertEqual(main([*args, "--check"]), 2)
+            with (previous / "review.jsonl").open("ab") as f:
+                f.write(b"\n")
+            self.assertEqual(main(args), 1)
+
     def test_review_components_are_separate_from_production_routes(self):
         first, second, third = ("skeleton/" + key + ".py" for key in ("first", "second", "third"))
         self.write(first, 'import skeleton.second\nif __name__ == "__main__":\n    raise SystemExit(1)\n')

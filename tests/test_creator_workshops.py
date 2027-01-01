@@ -30,7 +30,7 @@ def test_portable_settings_round_trip(mode, tmp_path):
 
 
 @pytest.mark.parametrize("kind,change", [
-    ("quest", "seed=952"), ("arcade", "seed=952"), ("tides", "seed=952"),
+    ("sky", "seed=952"), ("quest", "seed=952"), ("arcade", "seed=952"), ("tides", "seed=952"),
     ("mesh", "shape=tile"), ("frontier", "seed=99999"), ("sprite", "actor=owl"), ("delve", "layout=graph"),
 ])
 def test_console_and_application_reproduce_same_review(kind, change, tmp_path, capsys):

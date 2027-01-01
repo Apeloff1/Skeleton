@@ -14,7 +14,7 @@ from zipfile import ZipFile
 
 from skeleton.app import jeeves_studio_tools as expedition
 from skeleton.app.creator_workshops import (
-    ACTIVITIES, ARCADE, DELVE, FRONTIER, MESH, QUEST, SPRITE, TIDES, workshop,
+    ACTIVITIES, ARCADE, DELVE, FRONTIER, MESH, QUEST, SKY, SPRITE, TIDES, workshop,
 )
 
 JEEVES = "Jeeves Expedition"
@@ -386,6 +386,10 @@ _HELP = {
         "Dragon Arcade\n\nBuild a multi-stage game. Choose a style, chapter count, progression path "
         "and starting kit. Play the campaign or edit individual stages."
     ),
+    SKY: (
+        "Sky Atlas\n\nBuild an archipelago, choose a promise and chart a route to one of three endings. "
+        "The project also includes a free-roaming Godot expedition."
+    ),
     TIDES: (
         "Tides\n\nDesign a sailing course. Set the coastline, weather, light, hull and difficulty. "
         "Sail between the markers and bring the rescue crew home."
@@ -443,7 +447,7 @@ class Creator:
         for column in range(len(_HELP)):
             nav.columnconfigure(column, weight=1, uniform="modes")
         for mode in _HELP:
-            label = {JEEVES: "Jeeves", DRAGON: "Dragon", STORY: "Stories"}.get(mode, mode)
+            label = {JEEVES: "Jeeves", DRAGON: "Dragon", STORY: "Stories", SKY: "Sky"}.get(mode, mode)
             tab = ttk.Radiobutton(nav, text=label, value=mode, variable=self.mode,
                                   command=self.switch, style="Tab.TRadiobutton")
             tab.grid(row=0, column=len(self.tabs), sticky="ew", padx=2)

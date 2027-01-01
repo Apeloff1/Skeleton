@@ -401,7 +401,7 @@ if ($FieldReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $FieldZip -Algor
     $FieldReceipt.input.family -cne "combat" -or $FieldReceipt.input.variant -ne 2) {
     throw "Frozen Mechanic Lab output did not match the selected rule"
 }
-foreach ($Workshop in @("sprite", "mesh", "frontier", "delve", "quest", "arcade", "tides")) {
+foreach ($Workshop in @("sprite", "mesh", "frontier", "delve", "quest", "arcade", "tides", "sky")) {
     $WorkshopZip = Join-Path $BuildRoot "$Workshop-sample.zip"
     $WorkshopPreview = & $ConsoleExe workshop $Workshop --trusted-local-operator --out $WorkshopZip --json
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $WorkshopZip -PathType Leaf)) {

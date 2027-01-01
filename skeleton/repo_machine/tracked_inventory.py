@@ -272,10 +272,15 @@ def build_from_git(
     require_mirror: tuple[str, ...] = (),
     require_facade: tuple[str, ...] = (),
     review_gaps: bool = False,
+    review_against: str | Path | None = None,
     explain: tuple[str, ...] = (),
     require_package_data: tuple[str, ...] = (),
 ) -> dict[str, bytes]:
     """Pin HEAD before scanning and fail if it changes before publication."""
+    if review_against is not None:
+        from .launch_review import baseline, reconcile, supporting_imports
+        previous_commit, previous = baseline(review_against, SCHEMA)
+        review_gaps = True
     git = _PinnedIndex(root, max_files=max_files, timeout_seconds=90)
     commit = git._git(("rev-parse", "--verify", "HEAD")).decode("ascii").strip()
     tree = git._git(("rev-parse", "--verify", commit + "^{tree}")).decode("ascii").strip()
@@ -318,6 +323,34 @@ def build_from_git(
                 reason = runtime.mirror_status.get(path, "no complete application path")
                 raise TrackedAtlasError(f"unresolved implementation for {path!r} ({reason})")
     result = build_artifacts(records, config, commit=commit, tree=tree, object_format=fmt, trace=runtime)
+    if review_against is not None and runtime is not None:
+        refs, skipped = supporting_imports(
+            by_path, read, previous.keys() | runtime.review.keys(), min(config.max_file_bytes, 2_000_000)
+        )
+        rows = []
+        actions = Counter()
+        blocked = 0
+        for entry in reconcile(runtime, previous, refs):
+            path = entry["path"]
+            record = by_path.get(path)
+            entry["oid"] = record["oid"] if record else None
+            if record:
+                entry["owner"] = placement_for_path(config, path).owner
+            blocked += int(entry["blocked"])
+            actions[entry["action"]] += 1
+            rows.append(_json_bytes(entry))
+        manifest = json.loads(result["manifest.json"])
+        manifest["launch_review"] = {
+            "baseline": previous_commit, "baseline_paths": len(previous), "total": len(rows),
+            "added": len(runtime.review.keys() - previous.keys()), "blocked": blocked,
+            "actions": dict(actions), "skipped_support_files": skipped,
+            "scope": "Static review only. Supporting Python imports, owner assignment and routing "
+                     "provide no evidence of test results, execution, approval or release readiness.",
+        }
+        data = b"".join(rows)
+        result["launch-review.jsonl"] = data
+        manifest["artifacts"]["launch-review.jsonl"] = {"size": len(data), "sha256": sha256(data).hexdigest()}
+        result["manifest.json"] = _json_bytes(manifest)
     if explain and runtime is not None:
         paths = {row["path"] for row in records}
         if any(name not in paths for name in explain):
@@ -364,6 +397,10 @@ def main(argv: list[str] | None = None) -> int:
                              "a traced canonical source. Use --require-trace to require the direct route.")
     parser.add_argument("--review-gaps", action="store_true",
                         help="map unresolved sources, references and declared copies to review.jsonl without granting coverage")
+    parser.add_argument("--review-against", metavar="PRIOR_INVENTORY",
+                        help="reconcile every prior gap plus new gaps, including cycles and test/tool references")
+    parser.add_argument("--require-integrated", action="store_true",
+                        help="exit nonzero after reporting if unresolved paths or trace issues remain")
     parser.add_argument("--require-facade", action="append", default=[], metavar="PATH",
                         help="check a declared wrapper for a top-level import of its pinned, linked source. "
                              "Does not prove byte equality or a direct route to the wrapper.")
@@ -377,10 +414,13 @@ def main(argv: list[str] | None = None) -> int:
                              "pattern (repeatable, implies --trace-runtime). Does not check wheel contents.")
     args = parser.parse_args(argv)
     try:
+        if args.review_against and Path(args.output).resolve() == Path(args.review_against).resolve():
+            raise TrackedAtlasError("choose an output separate from the review baseline")
         artifacts = build_from_git(args.root, max_files=args.max_files, trace=args.trace_runtime,
                                    require_trace=tuple(args.require_trace),
                                    require_implementation=tuple(args.require_implementation),
-                                   require_facade=tuple(args.require_facade), review_gaps=args.review_gaps,
+                                   require_facade=tuple(args.require_facade), review_gaps=args.review_gaps or args.require_integrated,
+                                   review_against=args.review_against,
                                    require_mirror=tuple(args.require_mirror), explain=tuple(args.explain),
                                    require_package_data=tuple(args.require_package_data))
         publish(artifacts, args.output, check=args.check)
@@ -391,6 +431,7 @@ def main(argv: list[str] | None = None) -> int:
             "exact_duplicate_groups": summary["exact_duplicate_groups"],
             "groups": summary["groups"],
             "checked": args.check,
+            **({"launch_review": summary["launch_review"]} if "launch_review" in summary else {}),
             **({"routes": json.loads(artifacts["routes.json"])["paths"]} if args.explain else {}),
             **({
                 "trace": summary["runtime_trace"]["states"],
@@ -402,6 +443,12 @@ def main(argv: list[str] | None = None) -> int:
                 "unmatched_package_data": summary["runtime_trace"]["package_data"]["unmatched"],
             } if "runtime_trace" in summary else {}),
         }, sort_keys=True))
+        if args.require_integrated and (
+            summary["review"]["paths"] or any(summary["runtime_trace"]["issues"].values())
+            or summary.get("launch_review", {}).get("blocked")
+        ):
+            print("tracked atlas: unresolved integration evidence", file=sys.stderr)
+            return 2
     except (TrackedAtlasError, GitIndexError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"tracked atlas: {exc}", file=sys.stderr)
         return 1

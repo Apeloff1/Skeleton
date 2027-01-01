@@ -31,7 +31,7 @@ export default function EmeraldCrawlerStage({projection,reducedMotion,fallback}:
     {ready&&<View accessibilityLiveRegion="polite" style={styles.status}>
       <Text style={styles.title}>Emerald · {projection.availability==='live'?'recorded crawler activity':projection.availability==='stale'?'connection unavailable':'resting'}</Text>
       {target&&projection.availability!=='stale'&&<Text selectable style={styles.note}>{target.captured?'Capture recorded (not reviewed or learned): ':'Observed target: '}{target.url??'source'}</Text>}
-      <Text style={styles.note}>Decorative motion only. No new network requests, review or XP authority.</Text>
+      <Text style={styles.note}>Local art only. Replaying a capture does not review it or award XP.</Text>
     </View>}
   </View>;
 }

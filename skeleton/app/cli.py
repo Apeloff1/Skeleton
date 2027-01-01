@@ -38,6 +38,9 @@ def _parser() -> argparse.ArgumentParser:
         ("world-tools", "preview, execute and replay reviewed Jeeves world graphs"),
         ("scene-schedule", "compile and verify private story scene schedules"),
         ("model-lab", "check AI policies and measure or train offline model candidates"),
+        ("studio-tools", "author original games, review stories, captions and campaign evidence"),
+        ("local-audit", "inspect local Jeeves evidence, health and trust gates"),
+        ("resource-check", "inspect local worker capacity, energy and pressure"),
         ("paths", "trace pinned source files and verify their declared mirrors"),
         ("workspace", "manage original projects, review edits and archive demos"),
         ("editor", "configure game systems, rehearse actions and replay reviewed scenes"),
@@ -461,6 +464,12 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
         if name == "model-lab":
             from skeleton.app.local_operators import model_lab
             return model_lab(rest)
+        if name in ("studio-tools", "local-audit"):
+            from skeleton.app.operator_commands import dispatch
+            return dispatch(name, rest)
+        if name == "resource-check":
+            from skeleton.app.local_operators import resource_check
+            return resource_check(rest)
         if name == "paths":
             from skeleton.repo_machine.tracked_inventory import main as paths
             return paths(["--trace-runtime", *rest])
