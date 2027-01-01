@@ -237,6 +237,19 @@ Bundles are unsigned. The reader checks the file inventory and hashes,
 then rebuilds from the inputs with the installed tools. No imported
 HTML or script runs in the builder. Review the new result before saving.
 
+To test a crafting recipe before adding it to a game, try the offline economy lab.
+
+```sh
+python -m skeleton app economy-lab --quantity 5 --ore 100 --coal 40 --tick 100 --price 50
+```
+
+Each ingot costs three ore and one coal before waste. Vary
+`--waste-bps` (1000 means 10 percent), stock, time and unit price to see
+which constraint prevents a trade. Try `--price 80` to see how a refused
+sale affects the seller's inventory. Use `--json` for automated checks.
+Exit code 0 indicates a sale, 1 a blocked scenario and 2 invalid settings.
+Each run uses a fresh local economy.
+
 Signal Deep keeps a timeline in the browser and Godot. Undo across rooms
 with U, redo with Y or revisit a room you reached. Moving in a new
 direction replaces the later path. Save a run to keep the selected moves.

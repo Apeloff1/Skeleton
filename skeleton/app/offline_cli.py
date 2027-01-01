@@ -36,7 +36,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="SkeletonOffline",
         description="Build games offline or run Skeleton AI using a trusted local checkpoint or GGUF deployment.",
         epilog="Run SkeletonOffline creator for the desktop builder. Other standalone commands include "
-               "expedition, dragon-game, story, workshop, collection, playtest-times, world-tools, scene-schedule, mechanic-game, "
+               "expedition, dragon-game, story, workshop, collection, playtest-times, economy-lab, world-tools, scene-schedule, mechanic-game, "
                "inspect-build and godot-check. "
                "Use a command followed by --help for its options.",
     )

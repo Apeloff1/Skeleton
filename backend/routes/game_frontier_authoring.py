@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import Field
 
 from core import game_frontier_authoring as studio
@@ -66,6 +66,272 @@ def _write_scope(user):
             "message": "Project editor role required for source modification.",
         })
     return scope
+
+
+class BookAssessment(Request):
+    answers: list[str] = Field(min_length=4, max_length=10)
+
+
+class ManifestBookRequest(Request):
+    generation: str = Field(min_length=3, max_length=24)
+    index: int = Field(ge=0, lt=9_000_000_000, strict=True)
+
+
+class BookManifestBatch(Request):
+    books: list[ManifestBookRequest] = Field(min_length=1, max_length=4)
+
+
+@router.get("/curriculum/path/{generation}/{index}")
+def jeeves_complete_curriculum_path(
+    generation: str, index: int, user=Depends(get_current_user),
+):
+    """List the prerequisite lessons in order."""
+    _scope(user)
+    from skeleton.jeeves.game_frontier_curriculum_path import learning_path
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return learning_path(generation, index)
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "invalid_jeeves_learning_path",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/curriculum/worklist")
+def jeeves_curriculum_worklist(
+    generation: str, index: int = 0, sessions: int = 8,
+    stride: int = 1, user=Depends(get_current_user),
+):
+    """Prepare a study plan without queuing work."""
+    _scope(user)
+    from skeleton.jeeves.game_frontier_curriculum_path import batch_program
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return batch_program(generation, index, sessions=sessions, stride=stride)
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "invalid_jeeves_study_worklist",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/curriculum")
+def jeeves_book_curriculum_catalog(user=Depends(get_current_user)):
+    """Seven source-derived levels, exact reference bounds, and truthful training state."""
+    _scope(user)
+    from skeleton.jeeves.game_frontier_book_curriculum import curriculum_catalog
+    return curriculum_catalog()
+
+
+@router.get("/curriculum/book/{generation}/{index}")
+def jeeves_source_book_reference(
+    generation: str, index: int, user=Depends(get_current_user),
+):
+    _scope(user)
+    from skeleton.jeeves.game_frontier_book_curriculum import reference
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return reference(generation, index)
+    except StudioError as exc:
+        raise HTTPException(404, detail={"code": "unknown_jeeves_source_book",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/curriculum/lesson/{generation}/{index}")
+def jeeves_source_book_lesson(
+    generation: str, index: int, user=Depends(get_current_user),
+):
+    _scope(user)
+    from skeleton.jeeves.game_frontier_book_curriculum import lesson
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return lesson(generation, index)
+    except StudioError as exc:
+        raise HTTPException(404, detail={"code": "unknown_jeeves_source_lesson",
+                                         "message": str(exc)}) from exc
+
+
+@router.post("/curriculum/assess/{generation}/{index}")
+def assess_source_book_lesson(
+    generation: str, index: int, body: BookAssessment,
+    user=Depends(get_current_user),
+):
+    _scope(user)
+    from skeleton.jeeves.game_frontier_book_curriculum import assessment
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return assessment(generation, index, body.answers)
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "invalid_jeeves_curriculum_attempt",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/curriculum/manifest/{generation}/{index}")
+def manifest_jeeves_source_book(
+    generation: str, index: int, user=Depends(get_current_user),
+):
+    _scope(user)
+    from skeleton.jeeves.game_frontier_book_curriculum import manifest
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return manifest(generation, index)
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "book_manifestation_failed",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/curriculum/download/{generation}/{index}")
+def download_jeeves_source_book(
+    generation: str, index: int, user=Depends(get_current_user),
+):
+    """Actually materialize one verified Markdown volume as a ZIP download."""
+    _scope(user)
+    from skeleton.jeeves.game_frontier_book_curriculum import materialize_archive
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        archive, evidence = materialize_archive([
+            {"generation": generation, "index": index},
+        ])
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "book_archive_failed",
+                                         "message": str(exc)}) from exc
+    return Response(archive, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="forgebook_{generation}_{index}.zip"',
+        "X-Content-SHA256": evidence["archive_sha256"],
+        "Cache-Control": "private, no-store",
+    })
+
+
+@router.post("/curriculum/download")
+def download_selected_jeeves_source_books(
+    body: BookManifestBatch, user=Depends(get_current_user),
+):
+    """Make real reproducible source-book ZIPs without untrusted paths or file stores."""
+    _scope(user)
+    from skeleton.jeeves.game_frontier_book_curriculum import materialize_archive
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        archive, evidence = materialize_archive(
+            [record.model_dump() for record in body.books])
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "book_archive_failed",
+                                         "message": str(exc)}) from exc
+    return Response(archive, media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="jeeves_forge_books.zip"',
+        "X-Content-SHA256": evidence["archive_sha256"],
+        "Cache-Control": "private, no-store",
+    })
+
+
+@router.get("/epic-handbooks")
+def search_epic_handbooks(
+    domain: str = "", treatment: str = "", director: str = "",
+    worldline: str = "", phase: str = "", campaign: str = "",
+    chronicle: str = "", epoch: str = "", saga: str = "", epic: str = "",
+    offset: int = 0, limit: int = 32, user=Depends(get_current_user),
+):
+    """Browse the indexed Epic catalog."""
+    _scope(user)
+    from skeleton.forge.game_frontier_studio_epic_handbooks import list_books
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return list_books(domain=domain, treatment=treatment, director=director,
+                          worldline=worldline, phase=phase, campaign=campaign,
+                          chronicle=chronicle, epoch=epoch, saga=saga, epic=epic,
+                          offset=offset, limit=limit)
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "invalid_epic_manual_search",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/epic-handbooks/rank/{domain}/{treatment}/{director}/{worldline}/{phase}/{campaign}/{chronicle}/{epoch}/{saga}")
+def rank_epic_handbooks(
+    domain: str, treatment: str, director: str, worldline: str, phase: str,
+    campaign: str, chronicle: str, epoch: str, saga: str,
+    sort: str = "quality", user=Depends(get_current_user),
+):
+    """Rank ten actually rendered longform worlds on source evidence and length."""
+    _scope(user)
+    from skeleton.forge.game_frontier_studio_epic_handbooks import rank_variants
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return rank_variants(domain, treatment, director, worldline, phase,
+                             campaign, chronicle, epoch, saga, sort=sort)
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "invalid_epic_manual_ranking",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/epic-handbooks/{domain}/{treatment}/{director}/{worldline}/{phase}/{campaign}/{chronicle}/{epoch}/{saga}/{epic}")
+def read_epic_handbook(
+    domain: str, treatment: str, director: str, worldline: str, phase: str,
+    campaign: str, chronicle: str, epoch: str, saga: str, epic: str,
+    user=Depends(get_current_user),
+):
+    """Return Markdown with its source digest."""
+    _scope(user)
+    from skeleton.forge.game_frontier_studio_epic_handbooks import receipt
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return receipt(domain, treatment, director, worldline, phase,
+                       campaign, chronicle, epoch, saga, epic)
+    except StudioError as exc:
+        raise HTTPException(404, detail={"code": "unknown_epic_manual",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/saga-handbooks")
+def search_saga_handbooks(
+    domain: str = "", treatment: str = "", director: str = "",
+    worldline: str = "", phase: str = "", campaign: str = "",
+    chronicle: str = "", epoch: str = "", saga: str = "",
+    offset: int = 0, limit: int = 32, user=Depends(get_current_user),
+):
+    """Browse the indexed Saga catalog."""
+    _scope(user)
+    from skeleton.forge.game_frontier_studio_saga_handbooks import list_books
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return list_books(domain=domain, treatment=treatment,
+                          director=director, worldline=worldline,
+                          phase=phase, campaign=campaign, chronicle=chronicle,
+                          epoch=epoch, saga=saga, offset=offset, limit=limit)
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "invalid_saga_document_search",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/saga-handbooks/rank/{domain}/{treatment}/{director}/{worldline}/{phase}/{campaign}/{chronicle}/{epoch}")
+def rank_saga_handbooks(
+    domain: str, treatment: str, director: str, worldline: str, phase: str,
+    campaign: str, chronicle: str, epoch: str, sort: str = "quality",
+    user=Depends(get_current_user),
+):
+    """Compare ten actually rendered variants with shared source context."""
+    _scope(user)
+    from skeleton.forge.game_frontier_studio_saga_handbooks import rank_variants
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return rank_variants(domain, treatment, director, worldline, phase,
+                             campaign, chronicle, epoch, sort=sort)
+    except StudioError as exc:
+        raise HTTPException(422, detail={"code": "invalid_saga_document_ranking",
+                                         "message": str(exc)}) from exc
+
+
+@router.get("/saga-handbooks/{domain}/{treatment}/{director}/{worldline}/{phase}/{campaign}/{chronicle}/{epoch}/{saga}")
+def read_saga_handbook(
+    domain: str, treatment: str, director: str, worldline: str, phase: str,
+    campaign: str, chronicle: str, epoch: str, saga: str,
+    user=Depends(get_current_user),
+):
+    """Source-derived SHA-addressed manual, never a production certification."""
+    _scope(user)
+    from skeleton.forge.game_frontier_studio_saga_handbooks import receipt
+    from skeleton.forge.game_frontier_studio import StudioError
+    try:
+        return receipt(domain, treatment, director, worldline, phase,
+                       campaign, chronicle, epoch, saga)
+    except StudioError as exc:
+        raise HTTPException(404, detail={"code": "unknown_saga_document",
+                                         "message": str(exc)}) from exc
 
 
 @router.get("/continuity-handbooks")

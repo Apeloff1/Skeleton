@@ -153,7 +153,17 @@ def test_loop_draw_by_turn_cap_and_terminal_step():
     s = make_state()
     loop = GameLoop(s, Climber(0), WinLossDetector(max_turns=3))
     assert loop.run() is Outcome.DRAW
-    assert loop.steps[-1].version_before == loop.steps[-1].version_after
+    # The third committed move reaches the cap. Only a subsequent attempt
+    # observes the terminal state without making another move.
+    assert [(step.version_before, step.version_after) for step in loop.steps] == [(0, 1), (1, 2), (2, 3)]
+    assert loop.steps[-1].accepted and loop.steps[-1].outcome is Outcome.DRAW
+    snapshot = s.snapshot()
+    terminal = loop.step()
+    assert terminal is loop.steps[-1]
+    assert terminal.outcome is Outcome.DRAW and terminal.note == "max_turns"
+    assert terminal.verified and not terminal.accepted
+    assert terminal.version_before == terminal.version_after == 3
+    assert s.snapshot() == snapshot
 
 
 def test_loop_verify_failure_counts():

@@ -8,9 +8,6 @@
 //! - get_sync_db removed: a sync facade that block_on's inside the runtime
 //!   is a deadlock with a good suit on. Async spine, async only.
 
-use std::sync::Arc;
-use tokio::sync::RwLock;
-
 /// The empire's single digest contract (F1): SHA-256, hex-encoded.
 /// Quorum verdicts, LAFS addresses, and fabric hash-chains all answer to
 /// this one function — no court rolls its own crypto.
@@ -86,7 +83,10 @@ pub mod db {
             opts.max_pool_size = Some(settings.max_mongo_connections);
             opts.min_pool_size = Some(10);
             opts.max_idle_time = Some(std::time::Duration::from_secs(300));
-            opts.wait_queue_timeout = Some(std::time::Duration::from_secs(5));
+            // MongoDB 3.x has no pool wait timeout. Bound server selection
+            // without overriding a stricter timeout from the connection URI.
+            let ceiling = std::time::Duration::from_secs(5);
+            opts.server_selection_timeout = Some(opts.server_selection_timeout.unwrap_or(ceiling).min(ceiling));
             let client = Client::with_options(opts)?;
             Ok(Arc::new(client))
         }).await.cloned()
@@ -127,7 +127,7 @@ pub mod guard {
         key: &str,
     ) -> anyhow::Result<bool> {
         doc.insert("idempotency_key", key);
-        doc.insert("idempotency_created", chrono::Utc::now());
+        doc.insert("idempotency_created", mongodb::bson::DateTime::now());
         match coll.insert_one(doc).await {
             Ok(_) => Ok(true),
             Err(e) if is_duplicate_key(&e) => Ok(false),
@@ -253,7 +253,8 @@ pub mod outbox {
 }
 
 pub mod bus {
-    use tokio::sync::broadcast;
+    use std::sync::Arc;
+    use tokio::sync::{broadcast, RwLock};
     use serde::{Serialize, Deserialize};
     use chrono::{DateTime, Utc};
 

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import argparse
 
-COMMANDS = ("creator", "collection", "playtest-times", "workshop", "expedition", "dragon-game", "story", "mechanic-game", "inspect-build", "godot-check")
+COMMANDS = ("creator", "collection", "playtest-times", "economy-lab", "workshop", "expedition", "dragon-game", "story", "mechanic-game", "inspect-build", "godot-check")
 
 
 def add_creator_parsers(sub) -> None:
-    from skeleton.app import creator_collection, creator_workshops, playtest_report
+    from skeleton.app import creator_collection, creator_economy, creator_workshops, playtest_report
     from skeleton.app.build_inspection import add_inspection_parser
     from skeleton.app.dragon_tools import add_dragon_parser
     from skeleton.app.jeeves_studio_tools import add_expedition_parser
@@ -19,6 +19,7 @@ def add_creator_parsers(sub) -> None:
     desktop.add_argument("--check", action="store_true", help="construct and close the desktop without opening a game")
     creator_collection.add_parser(sub)
     playtest_report.add_parser(sub)
+    creator_economy.add_parser(sub)
     creator_workshops.add_parser(sub)
     add_expedition_parser(sub)
     add_dragon_parser(sub)
@@ -35,6 +36,9 @@ def run_creator(args: argparse.Namespace) -> int:
     if args.command == "collection":
         from skeleton.app import creator_collection
         return creator_collection.run(args)
+    if args.command == "economy-lab":
+        from skeleton.app import creator_economy
+        return creator_economy.run(args)
     if args.command == "playtest-times":
         from skeleton.app import playtest_report
         return playtest_report.run(args)

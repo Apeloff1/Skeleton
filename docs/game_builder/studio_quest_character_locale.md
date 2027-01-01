@@ -11,7 +11,8 @@ source/session/ending digests, unreviewed lines and missing player consent.
    dialogue, stage localization, achievements, pacing and content advisories.
 2. Translate the original dialogue into the **same locale** as the stage
    localization, with explicit review on every line.
-3. Save all eight receipts in private 0600 JSON. Run
+3. Save all eight receipts as private JSON files with mode 0600. Each input
+   and the published handoff must fit the 384 KiB private file limit. Run
    `python -m scripts.studio_quest_character_locale_cli --project PROJECT
    --branch-file /private/branch.json --npc-file /private/npc.json
    --dialogue-file /private/dialogue.json

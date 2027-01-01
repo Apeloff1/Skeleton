@@ -189,19 +189,50 @@ class GameplayEconomy(EconomySim):
 
     def consume_items(self, sink: str, owner: str, item_id: str, qty: int = 1) -> int:
         """Item sink: ``qty`` of ``item_id`` is destroyed (used, crafted, decayed)."""
-        _req_id(sink, "item sink")
-        if sink in _RESERVED_ITEM_FLOWS:
-            raise EconomySimError("reserved item sink")
-        _req_int(qty, "qty", minimum=1)
+        return self.consume_items_batch(owner, ((sink, item_id, qty),))
+
+    def consume_items_batch(self, owner: str, operations: Iterable[tuple[str, str, int]]) -> int:
+        """Burn (sink, item, quantity) rows together and return the total units removed.
+
+        An item may fund several sinks in one build. Check their combined demand
+        against a single inventory state before changing stock, bindings or flows.
+        """
+        _req_id(owner, "owner")
+        if isinstance(operations, (str, bytes, Mapping)):
+            raise EconomySimError("invalid item batch")
+        try:
+            rows = iter(operations)
+        except TypeError as exc:
+            raise EconomySimError("invalid item batch") from exc
+
+        # Finish reading caller-supplied iterators before entering the mutation.
+        required: dict[str, int] = {}
+        burns: dict[tuple[str, str], int] = {}
+        for row in rows:
+            if not isinstance(row, (tuple, list)) or len(row) != 3:
+                raise EconomySimError("expected (sink, item, qty)")
+            sink, item_id, qty = row
+            _req_id(sink, "item sink")
+            if sink in _RESERVED_ITEM_FLOWS:
+                raise EconomySimError("reserved item sink")
+            _req_id(item_id, "item id")
+            _req_int(qty, "qty", minimum=1)
+            required[item_id] = required.get(item_id, 0) + qty
+            key = (item_id, sink)
+            burns[key] = burns.get(key, 0) + qty
+
         with self._lock:
-            self._item(item_id)
             inv = self._owner(owner)
-            if inv.count(item_id) < qty:
-                raise EconomySimError("not enough items")
-            self._unbind_for_removal(owner, item_id, qty)
-            self._take(inv, item_id, qty)
-            self._record_burn(item_id, qty, sink)
-            return qty
+            for item_id, qty in required.items():
+                self._item(item_id)
+                if inv.count(item_id) < qty:
+                    raise EconomySimError("not enough items")
+            for item_id, qty in required.items():
+                self._unbind_for_removal(owner, item_id, qty)
+                self._take(inv, item_id, qty)
+            for (item_id, sink), qty in burns.items():
+                self._record_burn(item_id, qty, sink)
+            return sum(required.values())
 
     def move_items(self, src: str, dst: str, item_id: str, qty: int = 1) -> int:
         """Gift/transfer items between owners. Bound and untradeable items stay put."""
