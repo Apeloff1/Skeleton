@@ -416,10 +416,17 @@ source checks and review steps still apply.
 
 ```sh
 python -m skeleton app studio-tools captions --help
+python -m skeleton app studio-tools --trusted-local-operator consoles summary
+python -m skeleton app local-audit --trusted-local-operator events --input capture.jsonl
 python -m skeleton app local-audit --trusted-local-operator laptop --catalog
 python -m skeleton app local-audit --trusted-local-operator trust selftest
 python -m skeleton app resource-check --sample-recovery --json
 ```
+
+The console catalog describes declared profiles. It never downloads firmware or starts a core.
+The events command checks a local JSONL capture with one v1 envelope per line.
+It reports recovery signals and channel counts without printing payloads.
+A filtered capture cannot establish that all events arrived.
 
 The resource report samples local pressure and estimates background capacity.
 Missing readings remain unknown. The report never changes worker limits.

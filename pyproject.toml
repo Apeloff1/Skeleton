@@ -29,6 +29,7 @@ include = ["skeleton*"]
   "catalogs/studio_ecosystem/v1/index.json", "catalogs/studio_ecosystem/v1/*/*.json",
   "catalogs/dragon_sources_20261010/manifest.json", "catalogs/dragon_sources_20261010/sources-*.jsonl",
 ]
+"skeleton.jeeves" = ["fleet_database_v2.json", "fleet_database_v3.json"]
 "skeleton.native" = ["asm/*.S", "asm/*.md", "asm/*.h"]
 "skeleton.app" = ["manifest.json", "local_studio_assets/*", "remix_assets/*", "collection_assets/*"]
 "skeleton.forge" = [

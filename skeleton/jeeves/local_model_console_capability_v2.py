@@ -8,21 +8,17 @@ from __future__ import annotations
 
 import csv
 import io
-import json
+import os
+import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-try:
-    from skeleton.jeeves.game_emulator_catalog import (
-        EmulatorCatalogError,
-        load_registry_from_env_or_path,
-    )
-except ImportError:  # sandbox / standalone
-    EmulatorCatalogError = type("EmulatorCatalogError", (ValueError,), {})
-    def load_registry_from_env_or_path(_path):  # type: ignore
-        return None
+from skeleton.jeeves.game_emulator_catalog import (
+    ApprovedEmulatorCore, EmulatorCatalogError, GameEmulatorRegistry,
+    MAX_MANIFEST_BYTES, REGISTRY_ENV, _json, _read_file,
+)
 
 
 CAPABILITY_SCHEMA = "skeleton.local_model.console_emulator_capability.v2"
@@ -44,51 +40,69 @@ class CoreRecord:
 
 
 class LocalModelConsoleCapabilityV2:
-    """10× expanded bridge: query, filter, plan, export, and inject for the full fleet."""
+    """Read-only fleet metadata with optional operator-approved installation checks."""
 
     def __init__(self, db_path: str | Path | None = None, registry_path: str | Path | None = None):
         self._db_path = Path(db_path) if db_path else Path(__file__).with_name(FLEET_DB_NAME)
         self._records: dict[str, CoreRecord] = {}
-        self._registry = None
+        self._registry_checked = False
         self._load_static_db()
         self.load_registry(registry_path)
 
     def _load_static_db(self) -> None:
-        if not self._db_path.exists():
-            return
-        data = json.loads(self._db_path.read_text(encoding="utf-8"))
-        for name, info in data.get("cores", {}).items():
+        data = _json(_read_file(self._db_path.absolute(), MAX_MANIFEST_BYTES))
+        schemas = ("skeleton.local_model.console_emulator_fleet.v2",
+                   "skeleton.local_model.console_emulator_fleet.v3")
+        if not isinstance(data, dict) or data.get("schema") not in schemas:
+            raise ValueError("unsupported console database")
+        cores = data.get("cores")
+        if (not isinstance(cores, dict) or not 1 <= len(cores) <= 512
+                or type(data.get("total_cores")) is not int or data["total_cores"] != len(cores)):
+            raise ValueError("invalid console inventory")
+
+        def text(value: Any) -> str:
+            if (not isinstance(value, str) or not 1 <= len(value) <= 512 or not value.isprintable()
+                    or value != value.strip() or value.startswith(("=", "+", "-", "@"))
+                    or any(char in value for char in "|<>")):
+                raise ValueError("invalid console metadata")
+            return value
+
+        fields = {"hardware", "era", "category", "bios_required", "accuracy", "notes"}
+        for name, info in cores.items():
+            if (not re.fullmatch("[a-z0-9_]{1,80}", name)
+                    or not isinstance(info, dict) or set(info) != fields
+                    or not isinstance(info["hardware"], list) or not 1 <= len(info["hardware"]) <= 64
+                    or type(info["bios_required"]) is not bool):
+                raise ValueError("invalid console entry")
             self._records[name] = CoreRecord(
-                name=name,
-                hardware=tuple(info.get("hardware", (name,))),
-                era=info.get("era", "unknown"),
-                category=info.get("category", "unknown"),
-                bios_required=bool(info.get("bios_required", False)),
-                accuracy=info.get("accuracy", "unknown"),
-                notes=info.get("notes", ""),
+                name=name, hardware=tuple(text(item) for item in info["hardware"]),
+                era=text(info["era"]), category=text(info["category"]),
+                bios_required=info["bios_required"], accuracy=text(info["accuracy"]),
+                notes=text(info["notes"]),
             )
 
     def load_registry(self, registry_path: str | Path | None = None) -> None:
-        try:
-            self._registry = load_registry_from_env_or_path(str(registry_path) if registry_path else None)
-        except Exception:
-            self._registry = None
-        # Overlay live status if registry exposes cores (best-effort)
-        if self._registry and hasattr(self._registry, "cores"):
-            for name, core in getattr(self._registry, "cores", {}).items():
-                if name in self._records:
-                    rec = self._records[name]
-                    self._records[name] = CoreRecord(
-                        name=rec.name,
-                        hardware=rec.hardware,
-                        era=rec.era,
-                        category=rec.category,
-                        bios_required=rec.bios_required,
-                        accuracy=rec.accuracy,
-                        notes=rec.notes,
-                        installed=bool(getattr(core, "installed", False) or getattr(core, "library_path", None)),
-                        qualified=bool(getattr(core, "qualified", False)),
-                    )
+        """Inspect approved bytes only. Installation is never proof of execution."""
+        self._registry_checked = False
+        self._records = {name: replace(record, installed=False, qualified=False)
+                         for name, record in self._records.items()}
+        if registry_path is None and not os.environ.get(REGISTRY_ENV, "").strip():
+            return
+        registry = (GameEmulatorRegistry.from_environment() if registry_path is None
+                    else GameEmulatorRegistry(registry_path))
+        installed = {}
+        for name, record in self._records.items():
+            try:
+                binding = registry.resolve_core(name)
+            except EmulatorCatalogError:
+                continue
+            if (isinstance(binding, ApprovedEmulatorCore) and binding.core_id == name
+                    and binding.registry_digest == registry.registry_digest):
+                installed[name] = replace(record, installed=True)
+        if registry.live_manifest_digest != registry.registry_digest:
+            raise ValueError("registry changed during inspection")
+        self._records.update(installed)
+        self._registry_checked = True
 
     # ── basic queries ──────────────────────────────────────────────
     def list_cores(self) -> list[str]:
@@ -116,7 +130,9 @@ class LocalModelConsoleCapabilityV2:
             "coverage_percent": round(100.0 * qualified / max(total, 1), 1),
             "by_era": dict(by_era),
             "by_category": dict(by_cat),
-            "note": "Orchestrate-only until operator-approved registry marks cores installed/qualified.",
+            "registry_checked": self._registry_checked,
+            "execution_checked": False,
+            "note": "Installation requires registry and byte checks. This catalog never qualifies cores.",
         }
 
     def validate_fleet(self) -> dict[str, Any]:
@@ -124,6 +140,7 @@ class LocalModelConsoleCapabilityV2:
         return {
             "total": len(cores),
             "unique": len(set(cores)),
+            "scope": "static_catalog",
             "healthy": len(cores) >= 70 and len(cores) == len(set(cores)),
             "bios_required": sum(1 for r in self._records.values() if r.bios_required),
             "cycle_accurate": sum(1 for r in self._records.values() if "cycle" in r.accuracy),
@@ -198,13 +215,19 @@ class LocalModelConsoleCapabilityV2:
         prefer_accuracy: bool = False,
     ) -> dict[str, Any]:
         candidates = self.filter(hardware_contains=hardware) if hardware else list(self._records.values())
+        if hardware:
+            # Prefer exact hardware so a request for NES never silently selects SNES.
+            exact = [r for r in candidates if any(h.casefold() == hardware.casefold() for h in r.hardware)]
+            candidates = exact or candidates
         if prefer_accuracy:
             candidates = sorted(candidates, key=lambda r: (0 if "cycle" in r.accuracy else 1, r.name))
         names = [r.name for r in candidates[:8]]
         return {
             "schema": CAPABILITY_SCHEMA,
             "objective": "governed learning episode",
-            "recommended_cores": names or self.recommend_for_learning("general"),
+            "recommended_cores": names,
+            "status": "plan_only" if names else "no_matching_hardware",
+            "execution_authorized": False,
             "max_steps": max(1, min(max_steps, 10000)),
             "constraints": [
                 "operator-approved registry only",
@@ -213,7 +236,7 @@ class LocalModelConsoleCapabilityV2:
                 "content must pass catalog inspection (CRC, path, size)",
                 "local model orchestrates only",
             ],
-            "bios_warning": any(r.bios_required for r in candidates[:5]),
+            "bios_warning": any(r.bios_required for r in candidates[:8]),
             "success_criteria": "episode evidence hashes present; no silent reference-sim fallback",
         }
 
@@ -315,7 +338,7 @@ class LocalModelConsoleCapabilityV2:
     def build_model_tool_schema(self) -> dict[str, Any]:
         return {
             "name": "console_emulator_capability",
-            "description": "Query, filter, plan, and export the 83-core operator-approved libretro fleet. Read-only; no native execution or downloads.",
+            "description": "Query, filter, plan, and export the declared libretro fleet. Read-only; no native execution or downloads.",
             "parameters": {
                 "type": "object",
                 "properties": {

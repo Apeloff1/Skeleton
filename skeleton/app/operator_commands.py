@@ -7,6 +7,7 @@ import sys
 
 COMMANDS = {
     "studio-tools": {
+        "consoles": "Browse console profiles and plan original homebrew sessions",
         "create": "Build an original game from an intent or an authored Tiled world",
         "story-check": "Inspect a story checkpoint and its source",
         "story-merge": "Merge two offline story checkpoints against their ancestor",
@@ -25,6 +26,7 @@ COMMANDS = {
         "story": "Work with a living story blueprint",
     },
     "local-audit": {
+        "events": "Check an exported event journal without sending any data",
         "laptop": "Check first-laptop source evidence or request a bounded host observation",
         "diagnose": "Diagnose Jeeves operations from bounded JSON input",
         "operations": "Audit native evidence or print a portable observation",
@@ -41,6 +43,9 @@ def _owner(group, tool):
     # The dispatcher accepts only these command names. No module path comes
     # from the command line, a project document or a downloaded manifest.
     if group == "studio-tools":
+        if tool == "consoles":
+            from skeleton.jeeves.local_model_console_capability_cli import main
+            return main
         if tool == "create":
             from skeleton.ai.game_builder.original_game_studio_cli import main
             return main
@@ -90,6 +95,9 @@ def _owner(group, tool):
             from skeleton.ai.game_builder.living_story_blueprint_cli import main
             return main
     if group == "local-audit":
+        if tool == "events":
+            from skeleton.app.event_review import main
+            return main
         if tool == "laptop":
             from skeleton.jeeves.native_fabric.laptop_ops.batch.cli import main
             return main

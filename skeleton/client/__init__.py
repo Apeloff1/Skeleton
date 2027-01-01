@@ -17,6 +17,7 @@ from skeleton.client.errors import (
     SkeletonTimeoutError,
     SkeletonTransportError,
 )
+from skeleton.client.events import EventsClient
 from skeleton.client.gateway import GatewayClient
 from skeleton.client.memory import MemoryClient
 from skeleton.client.projects import (
@@ -40,6 +41,7 @@ __all__ = [
     "AuthClient",
     "BuildsClient",
     "CancelToken",
+    "EventsClient",
     "GatewayClient",
     "MemoryClient",
     "Project",
@@ -61,7 +63,3 @@ __all__ = [
     "SkeletonTransportError",
     "StreamEvent",
 ]
-
-class EventsClient:
-    def __init__(self, *args, **kwargs):
-        pass
