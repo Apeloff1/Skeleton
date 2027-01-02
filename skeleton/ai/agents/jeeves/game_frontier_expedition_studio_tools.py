@@ -117,15 +117,20 @@ def expedition_studio_handlers(
 
     def release_inspect(command,context):
         world,traveler=owner(command)
-        from .game_frontier_expedition_qa import run_expedition_qa
-        report=run_expedition_qa(
-            world.project_id,world.source_digest,
-            seeds=(11,),islands=6,alternatives=2)
-        files=emit_expedition_godot_project(world,traveler)
+        seed = command.payload.get("seed", 11)
+        islands = command.payload.get("islands", 6)
+        if type(islands) is not int or not 3 <= islands <= 16:
+            raise ExpeditionError("release review requires 3 to 16 islands")
+        report = run_expedition_qa(
+            world.project_id, world.source_digest,
+            seeds=(seed,), islands=islands, alternatives=2)
+        files = emit_expedition_godot_project(world, traveler, include_autoplay=True)
         result=evaluate_expedition_release(world,traveler,files,report)
         return {
             "schema":result["schema"],"source_digest":result["source_digest"],
             "status":result["status"],"axes":result["axes"],
+            "candidate_receipt": result["candidate_receipt"],
+            "qa_receipt": report["receipt_digest"],
             "blocked_axes":result["blocked_axes"],
             "receipt":result["receipt_digest"],
             "production_release_approved":False,
@@ -178,7 +183,7 @@ def expedition_studio_handlers(
         leaf=command.payload.get("folder")
         if type(leaf) is not str or not _EXPORT_ID.fullmatch(leaf):
             raise ExpeditionError("export requires safe original project folder name")
-        from scripts.build_original_expedition import export_new_game
+        from .game_frontier_expedition_godot import export_new_game
         files=emit_expedition_godot_project(
             world,traveler,include_autoplay=True)
         proof=verify_expedition_godot_project(

@@ -5,10 +5,27 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Callable, Mapping
+from functools import lru_cache
 from typing import Any
 
 from core.game_learning import GameLearningError, _public, workspace
-from skeleton.jeeves.game_studio_tools import OPERATIONS, StudioCommand, register_studio_tools
+from skeleton.jeeves.game_studio_tools import OPERATIONS, StudioCommand, register_studio_tools, studio_command_catalog
+
+
+@lru_cache(maxsize=1)
+def application_operations() -> frozenset[str]:
+    """Use this host's request forms. Other hosts own expedition and review journals."""
+    return frozenset(studio_application_schemas()).intersection(OPERATIONS)
+
+
+def application_catalog(*, writable: bool = True) -> dict:
+    catalog = studio_command_catalog()
+    enabled = application_operations()
+    for key in ("read_operations", "write_operations"):
+        catalog[key] = [name for name in catalog[key] if name in enabled]
+    if not writable:
+        catalog["write_operations"] = []
+    return catalog
 
 
 def _only(payload, allowed, *, required=()):
@@ -328,6 +345,10 @@ async def execute_studio_command(scope: Mapping[str, str], command: StudioComman
     if not isinstance(command, StudioCommand):
         raise TypeError("A typed studio command is required")
     scope = workspace._scope(scope["tenant_id"], scope["owner_id"])
+    if command.operation not in application_operations():
+        raise GameLearningError(
+            "studio_host_required", "This command requires a separately configured local studio host.", 422
+        )
     project = await workspace._project(command.project_id, scope)
     operation, payload = command.operation, dict(command.payload)
     # Stopping owned issued work remains possible after its source is withdrawn.
@@ -340,61 +361,43 @@ async def execute_studio_command(scope: Mapping[str, str], command: StudioComman
         # Real Forge editor operations use the canonical authenticated project
         # workspace. No model-injected database, project owner or file path.
         from core import game_frontier_authoring as forge_author
+        from routes import game_frontier_authoring as forms
+
         if operation == "game.studio.author.inspect":
             _only(payload, ())
             return await forge_author.document(scope, command.project_id)
-        if operation == "game.studio.author.copy":
-            _only(payload, ("layer", "x", "y", "width", "height"),
-                  required=("layer", "x", "y", "width", "height"))
-            return await forge_author.copy_tiles(
-                scope, command.project_id, **payload)
-        if operation in {"game.studio.author.preview", "game.studio.author.edit"}:
-            writer = operation.endswith(".edit")
-            allowed = ("expected_revision", "expected_sha256", "steps", "idempotency_key")
-            _only(payload, allowed, required=allowed if writer else allowed[:-1])
-            command_body = {
-                "expected_version": payload["expected_revision"],
-                "expected_sha256": payload["expected_sha256"],
-                "steps": payload["steps"],
-                "idempotency_key": payload.get("idempotency_key", "preview-only"),
-            }
-            return await forge_author.edit(
-                scope, command.project_id, command_body, preview=not writer)
         if operation == "game.studio.author.compile":
+            from skeleton.jeeves.game_frontier_studio_authoring_tools import studio_authoring_handlers
+
             _only(payload, ())
-            return await forge_author.document(scope, command.project_id)
+            owner, authored = await forge_author._source(scope, command.project_id)
+            handlers = studio_authoring_handlers({command.project_id: lambda: (owner["version"], authored)})
+            return handlers[operation](command, None)
+        if operation == "game.studio.author.copy":
+            return await forge_author.copy_tiles(scope, command.project_id, **_model(forms.TileSelection, payload))
+        if operation in {"game.studio.author.preview", "game.studio.author.edit", "game.studio.author.export"}:
+            # Studio commands call this field expected_revision. Never admit a
+            # second version alongside it when adapting to the REST owner.
+            if "expected_version" in payload or "expected_revision" not in payload:
+                raise GameLearningError("studio_revision_required", "Use the exact expected revision.", 422)
+            payload["expected_version"] = payload.pop("expected_revision")
+            if operation == "game.studio.author.export":
+                return await forge_author.export_native_project(
+                    scope, command.project_id, _model(forms.NativeExport, payload)
+                )
+            preview = operation == "game.studio.author.preview"
+            if preview:
+                payload.setdefault("idempotency_key", "preview-only")
+            return await forge_author.edit(
+                scope, command.project_id, _model(forms.EditorMutation, payload), preview=preview
+            )
         if operation == "game.studio.author.game":
             _only(payload, ("seed", "islands"))
-            return await forge_author.compile_game(
-                scope, command.project_id,
-                seed=payload.get("seed", 42),
-                islands=payload.get("islands", 12),
-                include_godot=False,
-            )
+            return await forge_author.compile_game(scope, command.project_id, **_model(forms.NativeBuild, payload))
         if operation == "game.studio.author.gameplay":
-            _only(payload, ("position_xyz_m", "mass_kg", "now_ms",
-                            "current_signals", "previous_signals", "flags"),
-                  required=("position_xyz_m",))
             return await forge_author.simulate_gameplay(
-                scope, command.project_id, {
-                    "position_xyz_m": payload["position_xyz_m"],
-                    "mass_kg": payload.get("mass_kg", 75.0),
-                    "now_ms": payload.get("now_ms", 0),
-                    "current_signals": payload.get("current_signals", {}),
-                    "previous_signals": payload.get("previous_signals", {}),
-                    "flags": payload.get("flags", {}),
-                })
-        if operation == "game.studio.author.export":
-            required = ("expected_revision", "expected_sha256", "idempotency_key")
-            _only(payload, (*required, "seed", "islands"), required=required)
-            return await forge_author.export_native_project(
-                scope, command.project_id, {
-                    "expected_version": payload["expected_revision"],
-                    "expected_sha256": payload["expected_sha256"],
-                    "idempotency_key": payload["idempotency_key"],
-                    "seed": payload.get("seed", 42),
-                    "islands": payload.get("islands", 12),
-                })
+                scope, command.project_id, _model(forms.GameplayProbe, payload)
+            )
         raise GameLearningError("studio_operation_unknown",
                                 "Unknown original Forge Studio authoring action.", 422)
     if operation in {"job.resume", "job.cancel"}:
@@ -439,11 +442,10 @@ async def execute_studio_command(scope: Mapping[str, str], command: StudioComman
     if operation == "catalog":
         offset, limit = _page(payload)
         from core.game_console_studio import profiles
-        from skeleton.jeeves.game_studio_tools import studio_command_catalog
 
         rows = profiles()
         return {
-            **studio_command_catalog(),
+            **application_catalog(),
             "profiles": rows[offset : offset + limit],
             "total_profiles": len(rows),
             "offset": offset,
@@ -877,7 +879,8 @@ def studio_application_schemas() -> dict[str, Any]:
         ArtifactPreview,
     )
     from routes.game_console_studio import EditConsoleProject
-    from routes.game_learning import PlayRequest, SimulationRequest, TrainRequest, WriteRequest
+    from routes.game_frontier_authoring import EditorMutation, GameplayProbe, NativeBuild, NativeExport, TileSelection
+    from routes.game_learning import PlayControl, PlayInput, PlayRequest, SimulationRequest, TrainRequest, WriteRequest
     from routes.game_studio_learning import (
         CampaignCreate,
         CampaignControl,
@@ -1096,7 +1099,8 @@ def studio_application_schemas() -> dict[str, Any]:
     }
     for name in ("campaign.pulse", "campaign.pause", "campaign.resume", "campaign.cancel"):
         shapes[name] = CampaignControl.model_json_schema()
-        shapes[name]["properties"]["campaign_id"] = {"type": "string", "maxLength": 128}
+        shapes[name]["properties"]["campaign_id"] = {"type": "string", "minLength": 1, "maxLength": 128}
+        shapes[name]["required"].append("campaign_id")
     shapes.update(
         {
             "project.inspect": {
@@ -1159,6 +1163,36 @@ def studio_application_schemas() -> dict[str, Any]:
             },
         }
     )
+    shapes["catalog"] = {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 32},
+        },
+    }
+    for name, model in (("play.input", PlayInput), ("play.control", PlayControl), ("play.inspect", None)):
+        shape = model.model_json_schema() if model else {
+            "type": "object", "additionalProperties": False, "properties": {}
+        }
+        shape["properties"]["play_id"] = {"type": "string", "minLength": 1, "maxLength": 128}
+        shape.setdefault("required", []).append("play_id")
+        shapes[name] = shape
+    for name in ("game.studio.author.inspect", "game.studio.author.compile"):
+        shapes[name] = {"type": "object", "additionalProperties": False, "properties": {}}
+    shapes["game.studio.author.copy"] = TileSelection.model_json_schema()
+    shapes["game.studio.author.gameplay"] = GameplayProbe.model_json_schema()
+    build = NativeBuild.model_json_schema()
+    del build["properties"]["include_godot"]
+    shapes["game.studio.author.game"] = build
+    for action, model in (("edit", EditorMutation), ("preview", EditorMutation), ("export", NativeExport)):
+        shape = model.model_json_schema()
+        fields = shape["properties"]
+        fields["expected_revision"] = {**fields.pop("expected_version"), "title": "Expected Revision"}
+        shape["required"].remove("expected_version")
+        shape["required"].append("expected_revision")
+        if action == "preview":
+            shape["required"].remove("idempotency_key")
+        shapes["game.studio.author." + action] = shape
     shapes.update(_curriculum_shapes())
     return shapes
 
@@ -1211,5 +1245,5 @@ def register_application_studio_tools(
             raise
 
     return register_studio_tools(
-        registry, handlers={name: dispatch for name in OPERATIONS}, authorize=permitted
+        registry, handlers={name: dispatch for name in application_operations()}, authorize=permitted
     )

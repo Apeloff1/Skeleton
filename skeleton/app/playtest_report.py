@@ -1,4 +1,4 @@
-"""Read a single Game Room stopwatch export for the desktop or offline console."""
+"""Read or compare Game Room stopwatch exports for the desktop or offline console."""
 from __future__ import annotations
 
 import json
@@ -9,11 +9,14 @@ import sys
 INVALID_TIMES = "Choose a local Game Room times JSON with 1 to 256 completed runs from one activity."
 
 
-def read_times(path: Path, *, authorized: bool) -> dict:
+INVALID_PAIR = ("Choose earlier and later times from the same project and activity. "
+                "The later export must contain new times.")
+
+
+def _capture(path: Path, *, authorized: bool) -> dict:
     if authorized is not True:
         raise PermissionError("local operator acknowledgement required")
     from skeleton.app.creator_design import _read
-    from skeleton.app.playtest_timing import analyze_times
     from skeleton.jeeves.native_fabric.laptop_ops.strict_json import decode
 
     data = decode(_read(path, ".json", 8192), maximum=8192)
@@ -26,7 +29,21 @@ def read_times(path: Path, *, authorized: bool) -> dict:
             or type(data["times_ms"]) is not list or not 1 <= len(data["times_ms"]) <= 256
             or any(type(v) is not int or not 1 <= v <= 86400000 for v in [data["target_ms"], *data["times_ms"]])):
         raise ValueError(INVALID_TIMES)
+    return data
+
+
+def read_times(path: Path, *, authorized: bool, baseline: Path | None = None) -> dict:
+    from skeleton.app.playtest_timing import analyze_times, compare_times
+
+    data = _capture(path, authorized=authorized)
+    if baseline is not None:
+        previous = _capture(baseline, authorized=authorized)
+        if any(previous[key] != data[key] for key in ("project_sha256", "activity")):
+            raise ValueError(INVALID_PAIR)
+        change = compare_times(previous["times_ms"], data["times_ms"], data["target_ms"])
     result = analyze_times([t / 1000 for t in data["times_ms"]], data["target_ms"] / 1000)
+    if baseline is not None:
+        result["comparison"] = change
     return dict(result, project_sha256=data["project_sha256"], activity=data["activity"], self_reported=True)
 
 
@@ -37,6 +54,12 @@ def describe(report: dict) -> str:
         f"Median {report['median_seconds']} s   ·   Fastest {report['fastest_seconds']} s   ·   "
         f"Slowest {report['slowest_seconds']} s",
     ]
+    pacing = report["pacing"]
+    lines.append(f"On time {pacing['on_time_percent']}%   ·   90th percentile {pacing['p90_seconds']} s")
+    if report["runs"] >= 4:
+        lines.append("Time limits to cover recorded runs")
+        lines.append("   ·   ".join(f"{item['percent']}% in {item['seconds']} s"
+                                   for item in pacing["observed_limits"]))
     if report["forecast_seconds"] is not None:
         lines.append(f"Next run estimate   {report['forecast_seconds']} s")
     if report["interval_seconds"]:
@@ -46,6 +69,17 @@ def describe(report: dict) -> str:
     if check["predictions"]:
         lines.append(f"Average absolute error   {check['mean_absolute_error_seconds']} s "
                      f"across {check['predictions']} past estimates")
+    if change := report.get("comparison"):
+        label = "new runs only" if change["mode"] == "appended" else "separate sessions"
+        lines.extend([
+            "",
+            f"Earlier {change['previous_runs']} vs later {change['current_runs']} runs ({label})",
+            f"At {change['common_target_seconds']} s   ·   {change['previous_on_time_percent']}% to "
+            f"{change['current_on_time_percent']}% on time",
+            f"Median change {change['median_change_seconds']:+} s   ·   "
+            f"90th percentile change {change['p90_change_seconds']:+} s",
+            "Negative time changes mean faster runs. Players and practice may differ.",
+        ])
     lines.extend(["", report["guidance"], "", "Times are self-reported.", *report["cautions"]])
     return "\n".join(lines)
 
@@ -53,15 +87,17 @@ def describe(report: dict) -> str:
 def add_parser(sub):
     p = sub.add_parser("playtest-times", allow_abbrev=False, help="review a local Game Room times export")
     p.add_argument("file", type=Path, help="times JSON saved from the Playtest timer")
+    p.add_argument("--baseline", type=Path, help="earlier times JSON for the same project and activity")
     p.add_argument("--trusted-local-operator", action="store_true")
     p.add_argument("--json", action="store_true", dest="as_json")
 
 
 def run(args) -> int:
     try:
-        report = read_times(args.file, authorized=args.trusted_local_operator)
+        report = read_times(args.file, authorized=args.trusted_local_operator, baseline=args.baseline)
     except (ValueError, OSError, TypeError, ArithmeticError, RecursionError):
-        print(INVALID_TIMES if args.trusted_local_operator else "Confirm local access with --trusted-local-operator.",
+        invalid = INVALID_PAIR if args.baseline is not None else INVALID_TIMES
+        print(invalid if args.trusted_local_operator else "Confirm local access with --trusted-local-operator.",
               file=sys.stderr)
         return 2
     print(json.dumps(report, allow_nan=False, sort_keys=True) if args.as_json else describe(report))

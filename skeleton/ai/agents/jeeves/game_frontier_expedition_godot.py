@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import tempfile
 from typing import Mapping
 
 from .game_frontier_expedition import (
@@ -988,3 +990,25 @@ def attach_expedition_godot_project(
             raise ExpeditionError("existing native game source would be overwritten")
         output[path] = text
     return output
+
+
+def export_new_game(destination: Path, files: Mapping[str, str]) -> None:
+    """Publish a new game from verified UTF-8 source, preserving its exact bytes."""
+    if not isinstance(destination, Path):
+        raise ExpeditionError("export destination must be a path")
+    target = destination.absolute()
+    if target.exists() or target.is_symlink():
+        raise ExpeditionError("destination exists, game source not replaced")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".original-expedition-") as folder:
+        root = Path(folder)
+        for relative, source in files.items():
+            path = PurePosixPath(relative)
+            if (path.is_absolute() or ".." in path.parts or not path.parts
+                    or "\\" in relative or ":" in relative or PureWindowsPath(relative).is_reserved()):
+                raise ExpeditionError("unsafe generated game file path")
+            output = root / path
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with output.open("xb") as stream:
+                stream.write(source.encode("utf-8"))
+        os.rename(root, target)

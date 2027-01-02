@@ -70,6 +70,60 @@ def _forecast(times: list[float]) -> tuple[float | None, list[float] | None, dic
     return estimate, interval, backtest
 
 
+def _pacing(times: list[float], target: float) -> dict:
+    """Summarize recorded completions, without assuming independent players."""
+    from skeleton.ai.mathematics import median_absolute_deviation, quantile
+
+    ordered = sorted(times)
+    # A recommendation must cover the requested share in the observed
+    # sample. An interpolated percentile between observations can miss it.
+    limits = []
+    for share in (50, 75, 90, 95):
+        index = (len(times) * share + 99) // 100 - 1
+        limit = ordered[index]
+        limits.append({
+            "percent": share,
+            "seconds": limit,
+            "covered_runs": sum(t <= limit for t in times),
+        })
+    return {
+        "on_time_percent": round(100 * sum(t <= target for t in times) / len(times), 2),
+        "median_absolute_deviation_seconds": round(median_absolute_deviation(times), 4),
+        "p90_seconds": round(quantile(times, 0.9), 4),
+        "observed_limits": limits,
+    }
+
+
+def compare_times(previous_ms: list[int], current_ms: list[int], target_ms: int) -> dict:
+    """Compare two validated sessions at a single deadline, in milliseconds."""
+    from skeleton.ai.mathematics import median as midpoint, quantile, wasserstein_distance_1d
+
+    before, after = previous_ms, current_ms
+    if before == after or before[:len(after)] == after:
+        raise ValueError("The second export must contain new times.")
+    # The Game Room exports the full timer history. A later snapshot of
+    # the same run list must not count earlier observations a second time.
+    appended = after[:len(before)] == before
+    if appended:
+        after = after[len(before):]
+
+    def percent(values):
+        return 100 * sum(t <= target_ms for t in values) / len(values)
+
+    return {
+        "mode": "appended" if appended else "separate",
+        "previous_runs": len(before),
+        "current_runs": len(after),
+        "common_target_seconds": target_ms / 1000,
+        "previous_on_time_percent": round(percent(before), 2),
+        "current_on_time_percent": round(percent(after), 2),
+        "on_time_change_points": round(percent(after) - percent(before), 2),
+        "median_change_seconds": round((midpoint(after) - midpoint(before)) / 1000, 4),
+        "p90_change_seconds": round((quantile(after, 0.9) - quantile(before, 0.9)) / 1000, 4),
+        "wasserstein_seconds": round(wasserstein_distance_1d(before, after) / 1000, 4),
+    }
+
+
 def analyze_times(seconds: list[int | float], target_seconds: int | float) -> dict:
     """Review 1–256 ordered completions. A finish at the time limit counts as on time."""
     if type(seconds) is not list or not 1 <= len(seconds) <= 256:
@@ -103,6 +157,7 @@ def analyze_times(seconds: list[int | float], target_seconds: int | float) -> di
         "forecast_seconds": estimate,
         "interval_seconds": interval,
         "backtest": backtest,
+        "pacing": _pacing(times, target),
         "guidance": guidance,
         "cautions": cautions,
     }

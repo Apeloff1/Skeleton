@@ -80,3 +80,47 @@ def test_desktop_review_is_separate_from_project_approval(tmp_path, monkeypatch)
         assert app.review is None and not app.accepted.get()
     finally:
         root.destroy()
+
+
+def test_appended_runs_share_the_later_deadline_and_do_not_recount_history(tmp_path, capsys):
+    previous = tmp_path / "before.json"
+    current = tmp_path / "after.json"
+    previous.write_text(capture(times_ms=[1000, 2000], target_ms=1000))
+    current.write_text(capture(times_ms=[1000, 2000, 1500, 2500]))
+    command = ["playtest-times", str(current), "--baseline", str(previous)]
+    assert main(command) == 2 and "local access" in capsys.readouterr().err
+    assert main(command + ["--trusted-local-operator", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["runs"] == 4
+    assert report["comparison"] == {
+        "mode": "appended", "previous_runs": 2, "current_runs": 2, "common_target_seconds": 2,
+        "previous_on_time_percent": 100, "current_on_time_percent": 50, "on_time_change_points": -50,
+        "median_change_seconds": 0.5, "p90_change_seconds": 0.5, "wasserstein_seconds": 0.5,
+    }
+    assert "new runs only" in playtest_report.describe(report)
+    assert report["pacing"]["on_time_percent"] == 75
+    assert report["pacing"]["median_absolute_deviation_seconds"] == 0.5
+    assert [v["seconds"] for v in report["pacing"]["observed_limits"]] == [1.5, 2, 2.5, 2.5]
+
+
+def test_separate_sessions_preserve_ties_and_unequal_sizes(tmp_path):
+    earlier, later = tmp_path / "earlier.json", tmp_path / "later.json"
+    earlier.write_text(capture(times_ms=[3000, 3000, 3000]))
+    later.write_text(capture(times_ms=[2000, 2000]))
+    report = playtest_report.read_times(later, authorized=True, baseline=earlier)
+    assert report["comparison"]["mode"] == "separate"
+    assert report["comparison"]["median_change_seconds"] == -1
+    assert report["comparison"]["wasserstein_seconds"] == 1
+    assert report["comparison"]["on_time_change_points"] == 100
+    assert all(item["covered_runs"] == 2 for item in report["pacing"]["observed_limits"])
+
+
+@pytest.mark.parametrize("changed", [
+    {"project_sha256": "b" * 64}, {"activity": 1}, {"times_ms": [100, 200]}, {"times_ms": [100]},
+])
+def test_reject_wrong_project_activity_duplicate_and_reversed_snapshot(tmp_path, changed):
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    before.write_text(capture(times_ms=[100, 200]))
+    after.write_text(capture(**changed))
+    with pytest.raises(ValueError):
+        playtest_report.read_times(after, authorized=True, baseline=before)

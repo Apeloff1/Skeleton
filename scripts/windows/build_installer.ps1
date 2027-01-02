@@ -116,6 +116,7 @@ $RuntimePaths = @(
     "docs/AI_APP_CONSTRUCTION_MANUAL.md",
     # Lifecycle refusals must point to recovery guidance in the installed payload.
     "docs/APP_ASSEMBLY.md",
+    "docs/GAME_CREATOR_CLI.md",
     # Installed guarded-role commands must retain their exact public guide.
     "docs/install",
     "docs/ai/FIRST_INSTALL_AI_AND_CRAWLER.md",
@@ -390,6 +391,40 @@ $ExpeditionZip = Join-Path $BuildRoot "jeeves-sample.zip"
 & $ConsoleExe expedition --seed 84 --rooms 5 --godot --out $ExpeditionZip --json | Out-Null
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ExpeditionZip -PathType Leaf)) {
     throw "Frozen Jeeves expedition replay or ZIP publication failed"
+}
+# Verify the installed command graphs and actual outputs. A missing evidence
+# section must keep release certification closed even when simulation succeeds.
+$QualityJson = & $ConsoleExe quality-lab $ExpeditionZip --trusted-local-operator --json
+if ($LASTEXITCODE -ne 0) { throw "Frozen Jeeves project review failed" }
+$Quality = $QualityJson | ConvertFrom-Json
+if ($Quality.source_sha256 -ne (Get-FileHash -LiteralPath $ExpeditionZip -Algorithm SHA256).Hash -or
+    $Quality.release_certified -ne $false -or $Quality.simulation.extracted -ne $true) {
+    throw "Frozen Jeeves review did not match the generated expedition"
+}
+$EncounterJson = & $ConsoleExe encounter-lab --seed 9 --route direct --json
+if ($LASTEXITCODE -ne 0 -or ($EncounterJson | ConvertFrom-Json).status -cne "escaped") {
+    throw "Frozen encounter replay failed"
+}
+$TradeJson = & $ConsoleExe economy-lab --json
+if ($LASTEXITCODE -ne 0 -or ($TradeJson | ConvertFrom-Json).status -cne "traded") {
+    throw "Frozen crafting and market simulation failed"
+}
+$VoyageJson = & $ConsoleExe frontier-voyage preview --json
+if ($LASTEXITCODE -ne 0 -or ($VoyageJson | ConvertFrom-Json).receipt.result.won -ne $true) {
+    throw "Frozen voyage did not reach its destination"
+}
+$TimesPath = Join-Path $BuildRoot "timer-sample.json"
+$TimesSample = @{
+    schema = "skeleton.room.times.v1"
+    project_sha256 = $Quality.source_sha256
+    activity = 0
+    target_ms = 2000
+    times_ms = @(1800, 2000, 2500, 1900)
+}
+[IO.File]::WriteAllText($TimesPath, ($TimesSample | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+$PacingJson = & $ConsoleExe playtest-times $TimesPath --trusted-local-operator --json
+if ($LASTEXITCODE -ne 0 -or ($PacingJson | ConvertFrom-Json).pacing.on_time_percent -ne 75) {
+    throw "Frozen Game Room timer analysis failed"
 }
 $FieldZip = Join-Path $BuildRoot "jeeves-field.zip"
 $FieldPreview = & $ConsoleExe mechanic-game combat --variant 2 --genre puzzle --out $FieldZip --json

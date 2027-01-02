@@ -11,10 +11,10 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import Field, StrictInt, model_validator
 
-from core.game_studio_tools import execute_studio_command
+from core.game_studio_tools import application_catalog, execute_studio_command
 from routes.game_learning import Request, _call, _scope, _write_scope
 from routes.gameforge_auth import get_current_user
-from skeleton.jeeves.game_studio_tools import MAX_RESULT, StudioCommand, studio_command_catalog
+from skeleton.jeeves.game_studio_tools import MAX_RESULT, StudioCommand
 
 router = APIRouter(prefix="/game-studio-tools", tags=["Jeeves studio commands"])
 log = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ class StudioToolRequest(Request):
 @router.get("/catalog")
 async def catalog(user=Depends(get_current_user)):
     _scope(user)
-    return studio_command_catalog()
+    return application_catalog(writable=user.get("role") in {"editor", "admin"})
 
 
 @router.get("/playtest")
@@ -119,13 +119,10 @@ def build_mechanic(body: MechanicBuildRequest, user=Depends(get_current_user)):
 @router.post("/execute")
 async def execute(body: StudioToolRequest, user=Depends(get_current_user)):
     command = StudioCommand(body.operation, body.project_id, body.payload)
-    if (command.operation == "game.studio.curriculum.automation.commit"
-            and user.get("role") not in {"editor", "admin"}):
-        raise HTTPException(403, detail={
-            "code": "jeeves_training_write_denied",
-            "message": "A project editor must authorize this exact source change.",
-        })
-    result = jsonable_encoder(await _call(execute_studio_command(_scope(user), command)))
+    scope = _write_scope(user) if command.mutates else _scope(user)
+    result = jsonable_encoder(await _call(execute_studio_command(scope, command)))
+    if command.operation == "catalog" and user.get("role") == "viewer":
+        result["write_operations"] = []
     raw = json.dumps(
         result, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     ).encode()

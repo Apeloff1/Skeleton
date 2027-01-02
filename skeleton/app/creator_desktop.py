@@ -443,6 +443,8 @@ class Creator:
         self.collection_button.pack(side="left", padx=6)
         self.times_button = ttk.Button(top, text="Playtests", command=self.playtest_times)
         self.times_button.pack(side="left")
+        self.labs_button = ttk.Button(top, text="Labs", command=self.labs, width=5)
+        self.labs_button.pack(side="left", padx=6)
         ttk.Label(top, text="OFFLINE", style="Mark.TLabel").pack(side="right")
         nav = ttk.Frame(root, style="Base.TFrame")
         nav.grid(row=1, column=0, columnspan=2, sticky="ew", padx=18, pady=(0, 8))
@@ -708,6 +710,7 @@ class Creator:
             widget.configure(state="disabled" if self.busy else "normal")
         self.open_design.configure(state="normal" if self.authorized.get() and not self.busy else "disabled")
         self.times_button.configure(state="normal" if self.authorized.get() and not self.busy else "disabled")
+        self.labs_button.configure(state="normal" if self.authorized.get() and not self.busy else "disabled")
         self.collection_button.configure(state="normal" if ready else "disabled")
         self.save_design.configure(state="normal" if ready else "disabled")
         self.build.configure(state="normal" if ready else "disabled")
@@ -767,6 +770,12 @@ class Creator:
     def sprite_settings(self):
         defaults = {key: value for key, _, _, value in workshop(SPRITE).options()}
         return dict(self.drafts.get(SPRITE, defaults))
+
+    def labs(self):
+        from skeleton.app.creator_labs import Labs
+
+        if not self.busy and self.authorized.get():
+            self.workbench = Labs(self)
 
     def playtest_times(self):
         from tkinter import filedialog, messagebox
