@@ -153,7 +153,7 @@ def studio_authoring_handlers(
             include_godot=write,
         )
         if write:
-            from scripts.build_original_expedition import export_new_game
+            from .game_frontier_expedition_godot import export_new_game
             destination = root / leaf
             if destination.parent.resolve() != root:
                 raise StudioError("export folder escaped authorized host root")

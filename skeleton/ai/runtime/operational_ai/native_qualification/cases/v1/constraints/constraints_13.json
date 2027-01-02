@@ -3,14 +3,14 @@
   "id": "constraints_13",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 13",
+  "objective": "Select by position and change case.",
   "steps": [
     {
-      "prompt": "Convert the word \"cedar\" to uppercase ASCII. Reply with only the uppercase word.",
+      "prompt": "From \"cedar maple spruce\", take the middle word. Return only its first three letters in uppercase.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "CEDAR"
+          "expected": "MAP"
         }
       ],
       "intermediate": false

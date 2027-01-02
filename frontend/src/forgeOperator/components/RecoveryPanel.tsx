@@ -7,7 +7,6 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Banner, Button, Card, SectionTitle, StatusPill } from '../../skeletonForge/components/primitives';
 import { C } from '../../skeletonForge/components/theme';
 import type { OperatorError } from '../errors';
-import { isTransient } from '../errors';
 import type { RunPhase, RunSource } from '../hooks';
 
 export interface RecoveryPanelProps {
@@ -34,7 +33,6 @@ export default function RecoveryPanel({
   testID,
 }: RecoveryPanelProps) {
   const running = phase === 'running';
-  const transient = operatorError ? isTransient(operatorError) : false;
 
   return (
     <View testID={testID}>
@@ -45,13 +43,12 @@ export default function RecoveryPanel({
             tone={running ? 'idle' : phase === 'error' ? 'bad' : phase === 'done' ? 'ok' : 'idle'}
             label={running ? `Running (${source ?? '…'})` : phase}
           />
-          <StatusPill tone={sealPresent ? 'warn' : 'idle'} label={sealPresent ? 'Seal in memory' : 'No seal'} />
+          <StatusPill tone={sealPresent ? 'warn' : 'idle'} label={sealPresent ? 'Direct operator seal' : 'Account gateway'} />
         </View>
         {error ? <Banner tone="bad">{error}</Banner> : null}
         {operatorError ? (
           <Text style={st.hint}>
             {operatorError.kind}
-            {transient ? ' · transient — safe to retry' : ''}
             {operatorError.requestId ? ` · rid ${operatorError.requestId}` : ''}
           </Text>
         ) : (

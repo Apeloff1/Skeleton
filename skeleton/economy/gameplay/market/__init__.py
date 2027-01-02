@@ -3,6 +3,7 @@
 A deterministic, integer-money exchange layered on
 :class:`~skeleton.economy.gameplay.core.GameplayEconomy`:
 
+* :mod:`.guard` — reference prices, round trips and velocity for direct trades.
 * :mod:`.book` — price-time-priority order book (sell offers, buy requests).
 * :mod:`.exchange` — :class:`PlayerMarket`: escrow, matching, settlement,
   listing fees and sales taxes burned through declared economy sinks.
@@ -18,6 +19,7 @@ Network sync and UI are owned elsewhere and deliberately absent.
 
 from skeleton.economy.gameplay.market.book import BUY, SELL, Order, OrderBook
 from skeleton.economy.gameplay.market.errors import MarketError
+from skeleton.economy.gameplay.market.guard import Fill, MarketGuard, MarketIntegrityError
 from skeleton.economy.gameplay.market.exchange import (
     ESCROW_OWNER,
     MarketConfig,
@@ -28,6 +30,9 @@ __all__ = [
     "BUY",
     "ESCROW_OWNER",
     "SELL",
+    "Fill",
+    "MarketGuard",
+    "MarketIntegrityError",
     "MarketConfig",
     "MarketError",
     "Order",

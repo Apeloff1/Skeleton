@@ -574,7 +574,13 @@ export async function exportForge(projectId: string, doc: ForgeDocument,
 }
 
 
+type ProbeInput = {
+  position_xyz_m: number[]; current_signals: Record<string, number>; flags: Record<string, boolean>;
+  mass_kg: 75; now_ms: 50000;
+};
 export type ForgeGameplayProbe = {
+  schema: 'skeleton.game.frontier_studio_gameplay_reference.v1';
+  project_id: string; source_version: number; input: ProbeInput;
   source_sha256: string; occupied_zones: { zone_id: string; action_kind: string }[];
   field_forces: { field_id: string; force_xyz_n: number[] }[];
   net_force_xyz_n: number[];
@@ -582,12 +588,112 @@ export type ForgeGameplayProbe = {
   missing_sensor_signals: string[]; native_engine_executed: false;
   receipt_sha256: string;
 };
+type ProbeCheckpoint = Pick<ForgeGameplayProbe,
+  'project_id' | 'source_version' | 'source_sha256' | 'input' | 'receipt_sha256'>;
+type ProbeSource = Pick<ForgeDocument, 'project_id' | 'source_sha256' | 'expected_version'>;
+const PROBE_SLOT = 'forge-simulation';
+const validDigest = (value: unknown): value is string => typeof value === 'string' && SHA.test(value);
+const xyz = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+function validInput(value: unknown): value is ProbeInput {
+  return object(value) && xyz(value.position_xyz_m) && value.position_xyz_m.every(v => Math.abs(v) <= 1e7)
+    && value.mass_kg === 75 && value.now_ms === 50000 && object(value.current_signals)
+    && Object.keys(value.current_signals).length <= 128 && Object.values(value.current_signals).every(Number.isFinite)
+    && object(value.flags) && Object.keys(value.flags).length <= 512
+    && Object.values(value.flags).every(flag => typeof flag === 'boolean');
+}
+function probeSession() {
+  const token = getAuthToken(), epoch = getAuthEpoch();
+  if (!token) throw new ChatClientError('Sign in to use project simulations.', { kind: 'authorization' });
+  return () => {
+    if (getAuthToken() !== token || getAuthEpoch() !== epoch) throw new ChatClientError(
+      'Account changed. Reopen your project before continuing.', { kind: 'authorization' });
+  };
+}
+function matchProbeSource(doc: ProbeSource, snapshot: ProbeCheckpoint) {
+  if (snapshot.project_id !== doc.project_id || snapshot.source_sha256 !== doc.source_sha256
+      || snapshot.source_version !== doc.expected_version) throw new ChatClientError(
+    'This simulation belongs to a different source revision. Refresh the project and simulate again.',
+    { kind: 'conflict' });
+}
 export async function previewForgeGameplay(projectId: string, position_xyz_m: number[],
                                           current_signals: Record<string, number>,
                                           flags: Record<string, boolean> = {}): Promise<ForgeGameplayProbe> {
-  return data(api.post<ForgeGameplayProbe>(route(projectId) + '/gameplay/simulate', {
-    position_xyz_m, mass_kg: 75, now_ms: 50000, current_signals, flags,
-  }, options()), 'Could not evaluate authored gameplay at this position.');
+  const checkAccount = probeSession();
+  const input: ProbeInput = { position_xyz_m: [...position_xyz_m], current_signals: { ...current_signals },
+    flags: { ...flags }, mass_kg: 75, now_ms: 50000 };
+  if (!validInput(input)) throw new ChatClientError('Check position and sensor values.', { kind: 'validation' });
+  const value = await data(api.post<unknown>(route(projectId) + '/gameplay/simulate', input, options()),
+    'Could not evaluate authored gameplay at this position.');
+  checkAccount();
+  if (!object(value) || value.schema !== 'skeleton.game.frontier_studio_gameplay_reference.v1'
+      || value.project_id !== projectId || !Number.isSafeInteger(value.source_version) || Number(value.source_version) < 1
+      || !validDigest(value.source_sha256) || !validDigest(value.receipt_sha256) || value.native_engine_executed !== false
+      || !xyz(value.position_xyz_m) || !value.position_xyz_m.every((v, i) => v === input.position_xyz_m[i])
+      || value.mass_kg !== input.mass_kg || !xyz(value.net_force_xyz_n)
+      || !Array.isArray(value.occupied_zones) || !value.occupied_zones.every(row =>
+        object(row) && typeof row.zone_id === 'string' && typeof row.action_kind === 'string')
+      || !Array.isArray(value.field_forces) || !Array.isArray(value.environment_accepted)
+      || !Array.isArray(value.missing_sensor_signals) || !value.missing_sensor_signals.every(v => typeof v === 'string')) {
+    throw new ChatClientError('The simulation response did not match this project and position.');
+  }
+  return { ...value, input } as ForgeGameplayProbe;
+}
+
+export async function saveForgeProbe(doc: ProbeSource, probe: ForgeGameplayProbe, sequence: number) {
+  const checkAccount = probeSession();
+  matchProbeSource(doc, probe);
+  if (!Number.isSafeInteger(sequence) || sequence < 1 || !validInput(probe.input)
+      || !validDigest(probe.receipt_sha256)) throw new ChatClientError('Run a fresh simulation first.');
+  const { project_id, source_version, source_sha256, input, receipt_sha256 } = probe;
+  const body = { sequence, sections: { simulation: { project_id, source_version, source_sha256, input, receipt_sha256 } } };
+  const result = await api.post<unknown>(route(project_id) + '/saves/' + PROBE_SLOT, body, options());
+  checkAccount();
+  if (!result.ok) {
+    if (result.status === 409) throw new ChatClientError(
+      'Checkpoint conflict. Refresh checkpoints before saving a new one.', { kind: 'conflict', status: 409 });
+    throw chatApiError(result, 'Save unconfirmed. Refresh checkpoints to check what was stored.');
+  }
+  const saved = result.data;
+  if (!object(saved) || saved.project_id !== project_id || saved.slot !== PROBE_SLOT
+      || saved.schema !== 'skeleton.game.frontier_save.v1' || saved.sequence !== sequence
+      || !validDigest(saved.seal) || saved.receipt_root !== null) {
+    throw new ChatClientError('Save unconfirmed. Refresh checkpoints to inspect the stored simulation.');
+  }
+  return { sequence, seal: saved.seal };
+}
+
+export async function readForgeProbe(doc: ProbeSource, sequence?: number) {
+  const checkAccount = probeSession();
+  if (sequence !== undefined && (!Number.isSafeInteger(sequence) || sequence < 1))
+    throw new ChatClientError('Select a valid checkpoint.');
+  const value = await data(api.get<unknown>(route(doc.project_id) + '/saves/' + PROBE_SLOT
+    + (sequence === undefined ? '' : '?sequence=' + sequence), options()), 'Cannot read simulation checkpoints.');
+  checkAccount();
+  const invalid = () => new ChatClientError('The returned checkpoint did not match the requested simulation.');
+  if (!object(value) || value.project_id !== doc.project_id || value.slot !== PROBE_SLOT
+      || value.schema !== 'skeleton.game.frontier_restore.v1' || !validDigest(value.seal)
+      || !Number.isSafeInteger(value.sequence) || (sequence !== undefined && value.sequence !== sequence)
+      || !Array.isArray(value.backups) || value.backups.length > 8 || !value.backups.includes(value.sequence)
+      || !value.backups.every((n, i, all) => Number.isSafeInteger(n) && n > 0 && (!i || n > all[i - 1]))
+      || !object(value.sections)) throw invalid();
+  const state = value.sections.simulation;
+  if (!object(state) || state.project_id !== doc.project_id || !validDigest(state.receipt_sha256)
+      || !validDigest(state.source_sha256) || !Number.isSafeInteger(state.source_version)
+      || Number(state.source_version) < 1 || !validInput(state.input)) throw invalid();
+  return { sequence: Number(value.sequence), backups: value.backups as number[], seal: value.seal,
+    snapshot: state as ProbeCheckpoint };
+}
+
+/** Re-evaluate saved inputs against the actual project instead of displaying stored output. */
+export async function replayForgeProbe(doc: ProbeSource, snapshot: ProbeCheckpoint) {
+  matchProbeSource(doc, snapshot);
+  const { position_xyz_m, current_signals, flags } = snapshot.input;
+  const fresh = await previewForgeGameplay(doc.project_id, position_xyz_m, current_signals, flags);
+  matchProbeSource(doc, fresh);
+  if (fresh.receipt_sha256 !== snapshot.receipt_sha256)
+    throw new ChatClientError('Simulation results changed. Original inputs and results were left untouched.');
+  return fresh;
 }
 
 export type ForgeEpochRank = {
@@ -751,4 +857,212 @@ export async function auditForgeEpicRoutes(
       {kind: 'protocol', retryable: false});
   }
   return result;
+}
+
+/** Source-tile route replay. This checks deterministic reference movement,
+ * not native engine execution or shipping-grade playthrough certification. */
+export type ForgeRouteScenario = {
+  scenario_id: string; layer: string; start: [number, number];
+  goal: [number, number]; require_alternate: boolean;
+};
+export type ForgeRouteWitness = {
+  reachable: boolean; steps: number | null; path_sha256: string | null;
+  path_sample: [number, number][]; sample_truncated: boolean;
+};
+export type ForgeRouteAudit = {
+  schema: 'skeleton.forge.route_playthrough_assurance.v1';
+  project_id: string; project_sha256: string; source_version: number;
+  scenario_count: number; passed_count: number; failed_count: number;
+  scenarios: (ForgeRouteScenario & {
+    source_layer_sha256: string; primary: ForgeRouteWitness;
+    alternate: ForgeRouteWitness | null; passed: boolean; failure: string | null;
+  })[];
+  receipt_sha256: string;
+  verified_against_authoritative_source: true;
+  reference_source_replay: true;
+  native_engine_executed: false; release_certified: false;
+};
+function boundedTilePoint(point: readonly number[]): boolean {
+  return Array.isArray(point) && point.length === 2 &&
+    point.every(value => Number.isInteger(value) && value >= 0 && value <= 255);
+}
+function checkRouteWitness(value: unknown): value is ForgeRouteWitness {
+  if (!object(value) || typeof value.reachable !== 'boolean'
+      || typeof value.sample_truncated !== 'boolean'
+      || !Array.isArray(value.path_sample) || value.path_sample.length > 256
+      || !value.path_sample.every(boundedTilePoint)) return false;
+  return value.reachable
+    ? Number.isSafeInteger(value.steps) && Number(value.steps) >= 1
+      && typeof value.path_sha256 === 'string' && SHA.test(value.path_sha256)
+      && value.path_sample.length >= 2
+    : value.steps === null && value.path_sha256 === null && value.path_sample.length === 0;
+}
+export async function auditForgeRoutes(
+  projectId: string, scenarios: ForgeRouteScenario[], signal?: AbortSignal,
+): Promise<ForgeRouteAudit> {
+  if (!Array.isArray(scenarios) || scenarios.length < 1 || scenarios.length > 100 ||
+      scenarios.some(row => !object(row) || typeof row.scenario_id !== 'string'
+        || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(row.scenario_id) ||
+        typeof row.layer !== 'string' || row.layer.length < 1 || row.layer.length > 128 ||
+        !boundedTilePoint(row.start) || !boundedTilePoint(row.goal) ||
+        (row.start[0] === row.goal[0] && row.start[1] === row.goal[1]) ||
+        typeof row.require_alternate !== 'boolean') ||
+      new Set(scenarios.map(row => row.scenario_id)).size !== scenarios.length) {
+    throw new ChatClientError('Invalid bounded source-route inspection request.',
+      { kind: 'protocol', retryable: false });
+  }
+  const requested: ForgeRouteScenario[] = scenarios.map(row => ({
+    scenario_id: row.scenario_id, layer: row.layer,
+    start: [row.start[0], row.start[1]], goal: [row.goal[0], row.goal[1]],
+    require_alternate: row.require_alternate,
+  }));
+  const report = await data(api.post<ForgeRouteAudit>(
+    route(projectId) + '/routes/audit', {scenarios: requested}, options(undefined, signal)),
+    'Could not verify authored routes.');
+  if (!report || report.schema !== 'skeleton.forge.route_playthrough_assurance.v1' ||
+      report.project_id !== projectId || !SHA.test(report.project_sha256) ||
+      !SHA.test(report.receipt_sha256) || !Number.isSafeInteger(report.source_version) || report.source_version < 1 ||
+      !Number.isSafeInteger(report.passed_count) || report.passed_count < 0 ||
+      !Number.isSafeInteger(report.failed_count) || report.failed_count < 0 ||
+      report.scenario_count !== requested.length ||
+      report.passed_count + report.failed_count !== report.scenario_count ||
+      report.verified_against_authoritative_source !== true ||
+      report.reference_source_replay !== true ||
+      report.native_engine_executed !== false || report.release_certified !== false ||
+      !Array.isArray(report.scenarios) || report.scenarios.length !== requested.length ||
+      report.scenarios.some((entry, index) => !object(entry) || entry.scenario_id !== requested[index].scenario_id ||
+        entry.layer !== requested[index].layer ||
+        entry.require_alternate !== requested[index].require_alternate ||
+        !boundedTilePoint(entry.start) || !boundedTilePoint(entry.goal) ||
+        entry.start.join(',') !== requested[index].start.join(',') ||
+        entry.goal.join(',') !== requested[index].goal.join(',') ||
+        !SHA.test(entry.source_layer_sha256) ||
+        !checkRouteWitness(entry.primary) ||
+        (entry.require_alternate
+          ? !checkRouteWitness(entry.alternate)
+          : entry.alternate !== null) ||
+        typeof entry.passed !== 'boolean' ||
+        entry.passed !== (entry.primary.reachable && (!entry.require_alternate || entry.alternate?.reachable === true))) ||
+      report.passed_count !== report.scenarios.filter(entry => entry.passed).length) {
+    throw new ChatClientError('Forge route replay returned inconsistent or unverified evidence.',
+      { kind: 'protocol', retryable: false });
+  }
+  return report;
+}
+
+export type ForgeSagaRank = {
+  rank: number; saga: string; path: string; quality_score: number;
+  quality_max: number; quality_kind: string; words: number; characters: number;
+  bytes: number; content_sha256: string; criteria: Record<string, boolean>;
+};
+export type ForgeSagaRanking = {
+  schema: 'skeleton.forge.saga_handbook_ranking.v1';
+  sort: 'quality' | 'length';
+  scope: 'ten_rendered_saga_variants_for_one_exact_epoch_context';
+  compared: 10; items: ForgeSagaRank[];
+};
+
+/** Strict client contract for an actually rendered source-grounded Saga manual. */
+export async function readForgeSagaHandbook(
+  domain: string, treatment: string, director: string, worldline: string,
+  phase: string, campaign: string, chronicle: string, epoch: string, saga: string,
+): Promise<{ markdown: string; score: number; words: number }> {
+  const parts = [domain, treatment, director, worldline, phase, campaign, chronicle, epoch, saga];
+  if (parts.some(part => !/^[a-z][a-z_]{0,40}$/.test(part)))
+    throw new Error('Invalid exact source-backed saga identity.');
+  const book = await data(api.get<{schema: string; markdown: string; content_sha256: string;
+    quality_score: number; words: number; covered_commands: number}>(
+    ROOT + '/saga-handbooks/' + parts.map(encodeURIComponent).join('/'), options()),
+    'Unable to read original-game saga documentation.');
+  if (!book || book.schema !== 'skeleton.forge.saga_handbook.v1'
+      || !SHA.test(book.content_sha256) || book.covered_commands !== 5000
+      || typeof book.markdown !== 'string' || book.markdown.length > 384000
+      || !Number.isSafeInteger(book.words) || book.words < 1
+      || !Number.isFinite(book.quality_score) || book.quality_score < 0
+      || book.quality_score > 100)
+    throw new Error('Saga handbook failed source protocol checks.');
+  return {markdown: book.markdown, score: book.quality_score, words: book.words};
+}
+
+export async function rankForgeSagaHandbooks(
+  domain: string, treatment: string, director: string, worldline: string,
+  phase: string, campaign: string, chronicle: string, epoch: string,
+  sort: 'quality' | 'length' = 'quality',
+): Promise<ForgeSagaRanking> {
+  const parts = [domain, treatment, director, worldline, phase, campaign, chronicle, epoch];
+  if (parts.some(part => !/^[a-z][a-z_]{0,40}$/.test(part)))
+    throw new Error('Invalid exact comparison context for Saga manuals.');
+  const ranking = await data(api.get<ForgeSagaRanking>(
+    ROOT + '/saga-handbooks/rank/' + parts.map(encodeURIComponent).join('/')
+      + '?sort=' + sort, options()), 'Unable to rank real saga manuscripts.');
+  if (!ranking || ranking.schema !== 'skeleton.forge.saga_handbook_ranking.v1'
+      || ranking.scope !== 'ten_rendered_saga_variants_for_one_exact_epoch_context'
+      || ranking.sort !== sort || ranking.compared !== 10
+      || !Array.isArray(ranking.items) || ranking.items.length !== 10
+      || ranking.items.some(item => !SHA.test(item.content_sha256)
+        || !Number.isFinite(item.quality_score) || item.quality_score < 0
+        || item.quality_score > 100 || !Number.isSafeInteger(item.words)
+        || item.words < 1))
+    throw new Error('Saga manuscript ranking failed protocol validation.');
+  return ranking;
+}
+
+export type ForgeEpicRank = {
+  rank: number; epic: string; path: string;
+  quality_score: number; quality_max: number; quality_kind: string;
+  words: number; characters: number; bytes: number; content_sha256: string;
+  criteria: Record<string, boolean>;
+};
+export type ForgeEpicRanking = {
+  schema: 'skeleton.forge.epic_handbook_ranking.v1';
+  sort: 'quality' | 'length';
+  scope: 'ten_actually_rendered_epic_variants_with_exact_saga_context';
+  compared: 10; items: ForgeEpicRank[];
+};
+
+export async function readForgeEpicHandbook(
+  domain: string, treatment: string, director: string, worldline: string,
+  phase: string, campaign: string, chronicle: string, epoch: string,
+  saga: string, epic: string,
+): Promise<{ markdown: string; score: number; words: number }> {
+  const parts = [domain, treatment, director, worldline, phase,
+    campaign, chronicle, epoch, saga, epic];
+  if (parts.some(p => !/^[a-z][a-z_]{0,40}$/.test(p)))
+    throw new Error('Exact registered Epic manual identity required.');
+  const doc = await data(api.get<{
+    schema: string; markdown: string; content_sha256: string;
+    quality_score: number; words: number; covered_commands: number;
+  }>(ROOT + '/epic-handbooks/' + parts.map(encodeURIComponent).join('/'),
+     options()), 'Unable to read Epic world-production handbook.');
+  if (!doc || doc.schema !== 'skeleton.forge.epic_handbook.v1'
+      || !SHA.test(doc.content_sha256) || doc.covered_commands !== 5000
+      || typeof doc.markdown !== 'string' || doc.markdown.length > 512000
+      || !Number.isFinite(doc.quality_score) || doc.quality_score < 0
+      || doc.quality_score > 100 || !Number.isSafeInteger(doc.words) || doc.words < 1)
+    throw new Error('Epic handbook failed typed integrity checks.');
+  return {markdown: doc.markdown, score: doc.quality_score, words: doc.words};
+}
+
+export async function rankForgeEpicHandbooks(
+  domain: string, treatment: string, director: string, worldline: string,
+  phase: string, campaign: string, chronicle: string, epoch: string,
+  saga: string, sort: 'quality' | 'length' = 'quality',
+): Promise<ForgeEpicRanking> {
+  const parts = [domain, treatment, director, worldline, phase,
+    campaign, chronicle, epoch, saga];
+  if (parts.some(p => !/^[a-z][a-z_]{0,40}$/.test(p)))
+    throw new Error('Exact context needed for Epic manual comparison.');
+  const response = await data(api.get<ForgeEpicRanking>(
+    ROOT + '/epic-handbooks/rank/' + parts.map(encodeURIComponent).join('/')
+      + '?sort=' + sort, options()), 'Unable to compare Epic manuals.');
+  if (!response || response.schema !== 'skeleton.forge.epic_handbook_ranking.v1'
+      || response.scope !== 'ten_actually_rendered_epic_variants_with_exact_saga_context'
+      || response.compared !== 10 || response.sort !== sort
+      || !Array.isArray(response.items) || response.items.length !== 10
+      || response.items.some(item => !SHA.test(item.content_sha256)
+        || !Number.isFinite(item.quality_score) || item.quality_score < 0
+        || item.quality_score > 100 || !Number.isSafeInteger(item.words)
+        || item.words < 1))
+    throw new Error('Epic handbook ranking violates strict source contract.');
+  return response;
 }

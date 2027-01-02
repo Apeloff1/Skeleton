@@ -8,6 +8,7 @@ export const MAX_BRIEF_CHARS = 4000;
 export const TERMINAL = ['succeeded', 'failed', 'cancelled', 'dead_letter'] as const;
 
 export interface BuildAck {
+  gateway?: { schema: string };
   execution_id: string;
   job_id?: string;
   status: string;
@@ -16,6 +17,7 @@ export interface BuildAck {
 }
 
 export interface BuildView {
+  gateway?: { schema: string };
   execution_id: string;
   status: string;
   progress?: number | null;
@@ -68,7 +70,7 @@ export function summarise(view: BuildView | null | undefined): BuildSummary {
   const spec = (result.spec && typeof result.spec === 'object' ? result.spec : {}) as Record<string, unknown>;
   const playtest = result.playtest && typeof result.playtest === 'object' ? str((result.playtest as Record<string, unknown>).status) : null;
   const stubbed = Array.isArray(result.stubbed) ? result.stubbed.filter((s): s is string => typeof s === 'string').slice(0, 20) : [];
-  const builtOk = status === 'succeeded' && result.ok !== false;
+  const builtOk = status === 'succeeded' && result.ok === true;
   const phase: Phase = builtOk ? 'succeeded'
     : isTerminal(status) ? 'failed'
       : status === 'queued' ? 'queued' : 'running';

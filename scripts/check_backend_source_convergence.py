@@ -93,7 +93,7 @@ def validate_text(source: str) -> list[str]:
     install = named("Install reviewed isolated backend test dependencies")
     deps = install.get("run", "")
     for package in ("pytest-asyncio", "PyJWT==2.15.1",
-                    "zstandard==0.25.0", "PyYAML"):
+                    "zstandard==0.26.0", "PyYAML"):
         if package not in deps:
             errors.append(f"missing reviewed backend test import: {package}")
     vertical = named("Qualify typed Jeeves, Dragon continuity and durable Forge source")

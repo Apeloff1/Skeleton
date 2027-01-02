@@ -52,8 +52,13 @@ python -m skeleton helix
 python -m skeleton recall mem0
 ```
 
-HTTP: `GET /cortex/{product,health,next,ready,caps,lattice,banks,wiki}`
-`POST /cortex/{organismer,galaxy,social,seed,contact,pulse,walk}`
+The engine exposes `GET /cortex/status`. Use the local CLI for operator actions.
+`python -m skeleton pulse "ridge rescue" --json` follows the current decision.
+Only `pulse` and `contact` run the processing stages. A hold stops work,
+tightening trims in memory, binding seeds the field and dreaming consolidates it.
+`python -m skeleton orgwalk -n 3 --json` stops early on a hold, tightening or
+failure. Inspect `stopped` and the exit status before retrying a failed walk.
+A failed stage may already have changed local state.
 
 Version stamp lives on the product card (`version`).
 

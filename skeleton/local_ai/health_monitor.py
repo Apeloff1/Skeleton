@@ -1,23 +1,22 @@
-"""
-Operational Health Monitor. Continuous check of engine, loader, and seams. Fail-closed alerts.
-Fills the liveness gap.
-"""
-from typing import Dict
-from .operational_engine import get_engine
-from .model_loader import ModelLoader
+"""Read-only compatibility health. A catalog count cannot prove inference."""
 from .doctor import doctor
+from .operational_engine import get_engine
+
 
 class HealthMonitor:
     def __init__(self):
         self.engine = get_engine()
-        self.loader = ModelLoader()
 
-    def check(self) -> Dict:
-        eng = self.engine.status()
-        doc = doctor()
+    def check(self) -> dict:
+        engine = self.engine.status()
+        report = doctor()
+        operational = engine.get("operational") is True
+        ready = engine.get("inference_ready") is True and report.get("inference_ready") is True
         return {
-            "engine": eng["operational"],
-            "doctor": doc["doctor"],
-            "seams": eng["facade"]["seams"],
-            "healthy": eng["operational"] and doc["doctor"] == "passed"
+            "engine": operational,
+            "doctor": report["doctor"],
+            "seams": report["loaded_seams"],
+            "inference_ready": ready,
+            "readiness_code": engine["readiness_code"],
+            "healthy": operational and ready and report["doctor"] == "passed",
         }

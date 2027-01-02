@@ -173,3 +173,84 @@ def synthesize(patch: SoundPatch) -> RenderedSound:
                        patch.duration_ms, len(encoded))
     AudioLimits(30000, 1, 48000, MAX_WAV_BYTES).admit(asset)
     return RenderedSound(patch, encoded, asset, sha256(encoded).hexdigest())
+
+# One timbre per Forge era, with 320 deterministic variations per family.
+# Each tuple supplies the era, its attack in milliseconds and an optional
+# oscillator for tonal cues. Impacts remain noise in every game.
+_FORGE_VOICES = {
+    "arcade_golden_age": ("pong", 1, "square"),
+    "metroidvania": ("psg", 2, "square"),
+    "indie_experimental": ("sid", 3, "saw"),
+    "boomer_shooter": ("fm", 2, "saw"),
+    "roguelike": ("wave", 4, ""),
+    "jrpg": ("tracker", 3, ""),
+    "crpg": ("cdda", 6, ""),
+    "mmorpg": ("stream", 4, ""),
+    "immersive_sim": ("spatial", 5, ""),
+    "grand_strategy": ("stem", 5, ""),
+    "bullet_heaven": ("bus", 2, ""),
+    "visual_novel": ("voice", 7, ""),
+    "walking_sim": ("ambient", 8, ""),
+    "fighting_game": ("sting", 1, ""),
+    "stealth": ("occlude", 7, ""),
+    "city_builder": ("export", 4, ""),
+    "extraction_now": ("spatial", 3, ""),
+    "soulslike": ("sting", 4, ""),
+    "cozy_wholesome": ("ambient", 6, ""),
+    "modern_aaa": ("stem", 3, ""),
+    "horror_survival": ("occlude", 6, ""),
+    "tactics_grid": ("tracker", 3, ""),
+    "deckbuilder": ("wave", 2, ""),
+    "battle_royale": ("spatial", 2, ""),
+}
+
+
+def forge_voice(era: object, design_digest: str):
+    """Resolve a single indexed profile, never an import supplied by a brief."""
+    from skeleton.app.capability_index import load_capability
+    from skeleton.audio.eras.law import CAPABILITY_COUNT, ERAS
+
+    if type(design_digest) is not str or not re.fullmatch("[a-f0-9]{64}", design_digest):
+        raise AudioError("invalid design digest")
+    # Historical games may have a blank era or an earlier compiler's label.
+    family, attack, oscillator = _FORGE_VOICES.get(era if type(era) is str else "", ("wave", 4, ""))
+    variants = CAPABILITY_COUNT // len(ERAS)
+    ordinal = 1 + ERAS.index(family) * variants + int(design_digest[:16], 16) % variants
+    module = load_capability("skeleton.audio.eras.caps", ordinal)
+    if module.CAP_ID != f"ERA5120-{ordinal:04d}" or module.ERA != family or module.STORED_PROSE != 0:
+        raise AudioError("era profile identity mismatch")
+    return module, attack, oscillator
+
+
+def tune_forge_cue(voice, patch: SoundPatch, sequence: int) -> tuple[SoundPatch, dict]:
+    """Apply the era's admission, gain and rolloff to one mono game effect."""
+    module, attack, oscillator = voice
+    sequence = _integer(sequence, 1, 6, "cue number")
+    # Maintain a common pitch scale for all cues. Vary the transient, noise
+    # colour and peak with the selected module. Never send the brief to it.
+    seed = _integer(module.SEED, 1, 0xFFFFFFFF, "era seed")
+    attack_ms = attack + (seed >> (sequence * 3)) % 3
+    gain = patch.gain_permille * (90 + seed % 21) / 100_000
+    impact = patch.waveform == "noise"
+    distance = {"spatial": 1.25, "occlude": 0.25}.get(module.ERA, 0.0) if impact else 0.0
+    pulse = module.EraPulse(1, sequence, 1, patch.sample_rate, 1, gain, distance=distance)
+    organ = module.Organ()
+    admission = organ.admit(pulse)
+    mixed = organ.reverse()
+    if (admission.get("hit") != 1 or admission.get("stored_prose") != 0 or not mixed
+            or mixed["digest"] != admission["digest"] or mixed["seq"] != sequence):
+        raise AudioError("game effect rejected by era profile")
+    # Bus modules reserve headroom for simultaneous channels. Here each
+    # effect is rendered to its own uncombined mono stem.
+    unity = module.mix_gain(1, 1.0)
+    level = round(1000 * mixed["gain"] / unity)
+    if not 1 <= level <= 250:
+        raise AudioError("unsafe game effect gain")
+    tuned = SoundPatch.from_mapping({
+        **patch.manifest(),
+        "gain_permille": level, "attack_ms": attack_ms,
+        "release_ms": patch.duration_ms - attack_ms - 4,
+        "waveform": patch.waveform if impact else oscillator or patch.waveform,
+        "seed": (seed ^ patch.seed) or 1,
+    })
+    return tuned, {"id": module.CAP_ID, "family": module.ERA, "pulse_sha256": mixed["digest"]}

@@ -131,6 +131,7 @@ class LocalModelDeployment:
     runtime_scratch_bytes: int = 512 * 1024 * 1024
     kv_bytes_per_token: int | None = None
     runtime_libraries: tuple[tuple[str, str], ...] = ()
+    model_shard_sha256: tuple[str, ...] = ()
     kv_cache_location: str = "backend"
     kv_cache_type_k: str | None = None
     kv_cache_type_v: str | None = None
@@ -368,6 +369,13 @@ class LocalModelDeployment:
             if len(admitted_raw) > _MAX_MANIFEST_BYTES or hashlib.sha256(admitted_raw).hexdigest() != expected_sha256:
                 raise LocalModelDeploymentError("pinned deployment manifest changed during admission")
         return deployment
+
+    @property
+    def execution_model_sha256(self) -> str:
+        if self.model_shard_sha256:
+            from .gguf_bundle import split_identity
+            return split_identity(self.model_shard_sha256)
+        return self.model_sha256
 
     def verify_artifacts(self) -> None:
         if _sha256_file(self.executable_path) != self.executable_sha256:

@@ -1,7 +1,7 @@
 """Backend core v1 — webhooks HTTP adapter.
 
-Not registered in ``core.routes_registry`` on purpose: mounting is owned by
-Middleware (see docs/architecture/contracts/backend_core_v1.md).
+Mounted with delivery operations by ``core.routes_registry``. Both use the same
+authenticated scope, key custody checks and typed error responses.
 """
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ from fastapi.responses import JSONResponse
 
 from core.core_v1 import render
 from core.core_v1.concurrency import etag
-from core.core_v1.errors import CoreError, unauthenticated, validation
+from core.core_v1.errors import CoreError, unauthenticated, unavailable, validation
 from core.core_v1.idempotency import StoredResponse, fingerprint
 from core.core_v1.models import Scope, SubscriptionDraft
 from core.core_v1.pagination import parse_limit
+from core.core_v1.keys import KeyProviderError
 from core.core_v1_webhooks import CoreRuntime, get_runtime
 from routes.gameforge_auth import get_current_user
 
@@ -34,7 +35,11 @@ def _scope(user: Any = Depends(get_current_user)) -> Scope:
 
 
 def _rt() -> CoreRuntime:
-    return get_runtime()
+    try:
+        return get_runtime()
+    except KeyProviderError:
+        # Custody details belong in operator configuration, never HTTP responses.
+        raise unavailable("Webhook key custody is unavailable") from None
 
 
 def error_response(exc: CoreError) -> JSONResponse:

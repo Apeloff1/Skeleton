@@ -12,6 +12,8 @@ rather than creating another client/pool.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import math
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -163,6 +165,10 @@ class RAGStateRepository:
         self._collection(self.COCODING).create_index("session_id", unique=True)
         self._collection(self.COCODING).create_index(
             [("user_id", 1), ("timestamp", -1)]
+        )
+        self._collection(self.COCODING).create_index(
+            [("tenant_id", 1), ("user_id", 1), ("pipeline", 1), ("project_note", 1),
+             ("state", 1), ("timestamp", -1)]
         )
         self._collection(self.FEEDBACK).create_index("feedback_id", unique=True)
         self._collection(self.FEEDBACK).create_index(
@@ -359,6 +365,61 @@ class RAGStateRepository:
             result[domain] = row
         return result
 
+    @staticmethod
+    def _note_scope(user_id: str, tenant_id: str, pipeline: str) -> dict[str, Any]:
+        return {
+            "user_id": _required_text(user_id, "user_id"),
+            "tenant_id": _required_text(tenant_id, "tenant_id"),
+            "pipeline": _required_text(pipeline, "pipeline", max_len=64),
+            "project_note": True,
+        }
+
+    def save_project_note(
+        self, *, user_id: str, tenant_id: str, pipeline: str, request_id: str,
+        context: str, code_snippets: list[str], decisions: list[str],
+    ) -> dict[str, Any]:
+        """Create once in the canonical co-coding collection, including across client retries."""
+        scope = self._note_scope(user_id, tenant_id, pipeline)
+        identity = json.dumps([scope, _required_text(request_id, "request_id", max_len=36)],
+                              separators=(",", ":"), sort_keys=True)
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        expected = {
+            **scope, "session_id": key, "context": context,
+            "code_snippets": code_snippets, "decisions": decisions, "state": "active",
+            "authority": "mongo", "schema_version": 1,
+        }
+        # Stable Mongo _id also protects retries when a service starts before the
+        # secondary indexes are ready. A retired key cannot be reinserted.
+        stored = self._collection(self.COCODING).find_one_and_update(
+            {"_id": key},
+            {"$setOnInsert": {**expected, "timestamp": _utc_iso()}},
+            upsert=True, return_document=True,
+        )
+        if not stored or stored.get("tombstoned") or stored.get("deleted"):
+            raise RAGStateConflict("Project note key is no longer available")
+        self._assert_identity_match(stored, expected, immutable_fields=tuple(expected), identity="project note")
+        return self._without_native_id(stored) or {}
+
+    def list_project_notes(self, *, user_id: str, tenant_id: str, pipeline: str, limit: int) -> list[dict]:
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise RAGStateError("limit must be between 1 and 50")
+        scope = self._note_scope(user_id, tenant_id, pipeline)
+        cursor = self._collection(self.COCODING).find({**scope, "state": "active"}).sort("timestamp", -1)
+        return [self._without_native_id(row) or {} for row in cursor.limit(limit)
+                if all(row.get(k) == v for k, v in scope.items())
+                and row.get("state") == "active" and not row.get("tombstoned") and not row.get("deleted")]
+
+    def retire_project_note(self, *, user_id: str, tenant_id: str, pipeline: str, session_id: str) -> bool:
+        """Erase the source text first. Keep the scoped key so a delayed save cannot revive it."""
+        scope = self._note_scope(user_id, tenant_id, pipeline)
+        key = _required_text(session_id, "session_id", max_len=64)
+        result = self._collection(self.COCODING).update_one(
+            {**scope, "_id": key, "session_id": key},
+            {"$set": {"state": "retired", "tombstoned": True},
+             "$unset": {"context": "", "code_snippets": "", "decisions": ""}},
+        )
+        return result.matched_count == 1
+
     def put_cocoding_context(
         self,
         *,
@@ -385,6 +446,8 @@ class RAGStateRepository:
         }
         coll = self._collection(self.COCODING)
         existing = self._without_native_id(coll.find_one({"session_id": candidate["session_id"]}))
+        if existing and existing.get("project_note"):
+            raise RAGStateConflict("Project notes cannot be overwritten")
         self._assert_identity_match(
             existing,
             candidate,
@@ -392,7 +455,7 @@ class RAGStateRepository:
             identity="co-coding session",
         )
         coll.replace_one(
-            {key: candidate[key] for key in ("session_id", "user_id", "tenant_id")},
+            {**{key: candidate[key] for key in ("session_id", "user_id", "tenant_id")}, "project_note": None},
             copy.deepcopy(candidate),
             upsert=True,
         )
@@ -412,7 +475,9 @@ class RAGStateRepository:
         row = self._collection(self.COCODING).find_one(
             {"session_id": session, "user_id": user, "tenant_id": _required_text(tenant_id, "tenant_id")}
         )
-        if row is None or row.get("session_id") != session or row.get("user_id") != user or row.get("tenant_id") != tenant_id:
+        if (row is None or row.get("session_id") != session or row.get("user_id") != user
+                or row.get("tenant_id") != tenant_id or row.get("state", "active") != "active"
+                or row.get("tombstoned") or row.get("deleted")):
             return None
         return self._without_native_id(row)
 
@@ -436,6 +501,8 @@ class RAGStateRepository:
         cursor = self._collection(self.COCODING).find(query).sort("timestamp", -1).limit(limit)
         return [self._without_native_id(row) or {} for row in cursor
                 if row.get("user_id") == user and row.get("tenant_id") == tenant
+                and not row.get("project_note") and row.get("state", "active") == "active"
+                and not row.get("tombstoned") and not row.get("deleted")
                 and (pipeline is None or row.get("pipeline") == pipeline)]
 
     def put_feedback(
@@ -492,6 +559,7 @@ class RAGStateRepository:
             "cocoding_context": [
                 self._without_native_id(row) or {}
                 for row in self._collection(self.COCODING).find({})
+                if row.get("state", "active") == "active" and not row.get("tombstoned") and not row.get("deleted")
             ],
             "feedback": [
                 self._without_native_id(row) or {}

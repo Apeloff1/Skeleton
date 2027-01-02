@@ -10,7 +10,7 @@ from typing import Any
 
 from skeleton.game.gameplay.flgb_gameplay_runtime import dig
 from skeleton.game.gameplay.scene_travel import SceneTravelError, _limit
-from skeleton.game.gameplay.scene_weather import (
+from skeleton.game.gameplay.scene_travel_weather import (
     _advance, new_session, resume_session, verify_session,
 )
 

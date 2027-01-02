@@ -6,9 +6,11 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from skeleton.app import creator_cli
 from skeleton.app.assembly import (
     CHROMA_FULL_PROFILE_BLOCKED,
     checks_ok,
@@ -26,7 +28,29 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m skeleton app",
         description="Validate and operate the repository as one assembled application.",
     )
+    from skeleton.app.ai_diagnostics import add_diagnostics_parser
+
     sub = parser.add_subparsers(dest="command")
+    add_diagnostics_parser(sub)
+    creator_cli.add_creator_parsers(sub)
+    # These installed tools parse their own arguments before the assembly parser.
+    for name, help_text in (
+        ("world-tools", "preview, execute and replay reviewed Jeeves world graphs"),
+        ("scene-schedule", "compile and verify private story scene schedules"),
+        ("model-lab", "check AI policies and measure or train offline model candidates"),
+        ("studio-tools", "author original games, review stories, captions and campaign evidence"),
+        ("local-audit", "inspect local Jeeves evidence, health and trust gates"),
+        ("resource-check", "inspect local worker capacity, energy and pressure"),
+        ("paths", "trace pinned source files and verify their declared mirrors"),
+        ("workspace", "manage original projects, review edits and archive demos"),
+        ("editor", "configure game systems, rehearse actions and replay reviewed scenes"),
+        ("quest-director", "author scenes and test alternative quest routes"),
+        ("dragon-almanac", "work with owner-scoped local research and reviewed evidence"),
+        ("jeeves-desktop", "open the private Jeeves desktop UI without starting a model"),
+        ("jeeves-native", "use the existing guarded GGUF chat or agent operator"),
+        ("laptop-runtime", "run the installed native model or test cold reopen"),
+    ):
+        sub.add_parser(name, help=help_text)
 
     status = sub.add_parser("status", help="show the canonical application topology")
     status.add_argument("--json", action="store_true", dest="as_json")
@@ -429,6 +453,50 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
     """Run the application assembly CLI and return a process-style exit code."""
 
     arguments = list(argv or ())
+    if arguments:
+        name, rest = arguments[0], arguments[1:]
+        if name == "world-tools":
+            from skeleton.app.world_tools import main as worlds
+            return worlds(rest)
+        if name == "scene-schedule":
+            from skeleton.app.scene_schedule import main as scene
+            return scene(rest)
+        if name == "model-lab":
+            from skeleton.app.local_operators import model_lab
+            return model_lab(rest)
+        if name in ("studio-tools", "local-audit"):
+            from skeleton.app.operator_commands import dispatch
+            return dispatch(name, rest)
+        if name == "resource-check":
+            from skeleton.app.local_operators import resource_check
+            return resource_check(rest)
+        if name == "paths":
+            from skeleton.repo_machine.tracked_inventory import main as paths
+            return paths(["--trace-runtime", *rest])
+        if name == "workspace":
+            from skeleton.ai.game_builder.game_workspace_cli import main as workspace
+            return workspace(rest)
+        if name == "editor":
+            from skeleton.ai.game_builder.system_editor_cli import main as editor
+            return editor(rest)
+        if name == "quest-director":
+            from skeleton.ai.game_builder.quest_director_cli import main as director
+            return director(rest)
+        if name == "dragon-almanac":
+            from skeleton.ai.game_builder.dragon_almanac_cli import main as almanac
+            return almanac(rest) or 0
+        if name == "jeeves-desktop" and rest not in (["--help"], ["-h"]):
+            if rest:
+                print("Jeeves desktop accepts no arguments.", file=sys.stderr)
+                return 2
+            from skeleton.ai.runtime.operational_ai.laptop_runtime.desktop_app import main as desktop
+            return desktop([])
+        if name == "jeeves-native":
+            from skeleton.jeeves.agent.native_cli import main as jeeves
+            return jeeves(rest)
+        if name == "laptop-runtime":
+            from skeleton.ai.runtime.operational_ai.laptop_runtime.cli import main as laptop
+            return laptop(rest)
     # The original-game authoring CLI owns its own strict argument validation,
     # source-bound replay and exclusive save-custody rules. Do not duplicate
     # those operations in the assembly shell's argument parser.
@@ -609,6 +677,11 @@ def run_app_cli(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(arguments)
     command = args.command or "status"
 
+    if command == "ai-diagnostics":
+        from skeleton.app.ai_diagnostics import run_diagnostics
+        return run_diagnostics(args)
+    if command in creator_cli.COMMANDS:
+        return creator_cli.run_creator(args)
     if command == "guard-preflight":
         from skeleton.app.compose_mongo_first_run_status import operator_main
 

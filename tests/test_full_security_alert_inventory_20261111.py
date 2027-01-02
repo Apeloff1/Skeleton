@@ -46,4 +46,8 @@ def test_digest_refuses_to_hide_partial_coverage_and_does_not_dismiss_alerts():
     assert "gh issue edit" in source
     assert "gh issue reopen" in source
     assert "security-events: read" in source
-    assert "vulnerability-alerts: read" in source
+    # GitHub rejects unknown job permissions before it can run either API read.
+    assert "vulnerability-alerts:" not in source
+    assert "security-events: write" not in source
+    assert "set -euo pipefail" in source
+    assert source.count('all(.[]; type == "array") then add else error("invalid alert pages")') == 2

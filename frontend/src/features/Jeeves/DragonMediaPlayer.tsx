@@ -5,6 +5,9 @@ import {useAudioPlayer,useAudioPlayerStatus} from 'expo-audio';
 import {getAuthToken} from '../../auth/gameforgeAuth';
 import {nativeMediaSource,verifyMediaAuthority,type MediaRecord} from '../../product/dragonMediaArchiveClient';
 
+import DragonWatchDock, {useDragonWatchSession} from './companion/DragonWatchDock';
+import {followVideoPlayer} from './companion/dragonPlayerBridge';
+
 function useAuthority(record:MediaRecord){
  const [live,setLive]=useState(false);
  useEffect(()=>{
@@ -28,9 +31,13 @@ function useAuthority(record:MediaRecord){
 }
 
 function Video({record}:{record:MediaRecord}){
- const player=useVideoPlayer(nativeMediaSource(record),p=>{p.loop=false;});
- useEffect(()=>()=>{player.pause();},[player]);
- return <VideoView player={player} style={{width:'100%',height:260}} nativeControls/>;
+ const {latest,onPlayback}=useDragonWatchSession();
+ const player=useVideoPlayer(nativeMediaSource(record),p=>{p.loop=false;p.timeUpdateEventInterval=1;});
+ useEffect(()=>followVideoPlayer(player,onPlayback),[player,onPlayback]);
+ return <View>
+  <VideoView player={player} style={{width:'100%',height:260}} nativeControls/>
+  {latest&&<DragonWatchDock signal={latest}/>}
+ </View>;
 }
 function Audio({record}:{record:MediaRecord}){
  const source=nativeMediaSource(record);

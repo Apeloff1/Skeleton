@@ -14,6 +14,7 @@ export interface BeatsPanelProps {
   beats: Beat[];
   loading: boolean;
   error: string | null;
+  initialAnswers?: Record<string, string>;
   onReload: () => void;
   /** Optional: apply cleaned answers (e.g. pin era + jump to compose). */
   onApplyAnswers?: (cleaned: Record<string, string>) => void;
@@ -24,11 +25,12 @@ export default function BeatsPanel({
   beats,
   loading,
   error,
+  initialAnswers,
   onReload,
   onApplyAnswers,
   testID,
 }: BeatsPanelProps) {
-  const [answers, setAnswers] = React.useState<Record<string, string>>({});
+  const [answers, setAnswers] = React.useState<Record<string, string>>(initialAnswers ?? {});
   const summary = React.useMemo(() => summarizeBeats(beats, answers), [beats, answers]);
 
   const toggleOption = React.useCallback((beatId: string, option: string) => {

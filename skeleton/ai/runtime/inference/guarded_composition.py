@@ -32,6 +32,9 @@ class ProtectedLocalComponents:
     verify_native_tokenizer: Callable[[Any, Callable[..., Any], Callable[..., Any]], bool]
     sampler_support: Callable[[Any, Any], bool]
     projection_attestor: Callable[[Any, str, str], bool]
+    require_bound_review: bool = False
+    review_authority: Any = None
+    review_timeout_seconds: float = 30.0
 
     def __post_init__(self) -> None:
         if not callable(getattr(self.snapshots, "resolve", None)):
@@ -77,6 +80,9 @@ def compose_protected_local_adapter(
             engine.model, components.tokenize, components.detokenize,
         ),
         require_token_echo=True,
+        require_bound_review=components.require_bound_review,
+        review_authority=components.review_authority,
+        review_timeout_seconds=components.review_timeout_seconds,
     )
     service = CanonicalGuardedLocalService(
         guard, snapshots=components.snapshots, activation_gate=activation_gate,

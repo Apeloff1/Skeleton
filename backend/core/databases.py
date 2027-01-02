@@ -77,8 +77,10 @@ client: AsyncIOMotorClient = _ActiveLoopMotorClient(
     serverSelectionTimeoutMS=5000,       # fail fast on bad DNS / unreachable
     connectTimeoutMS=5000,
     socketTimeoutMS=20000,
-    retryWrites=True,
-    retryReads=True,
+    # A source CAS timeout can mean the write committed. Automatic driver
+    # replay must never manufacture another acknowledgement of that outcome.
+    retryWrites=False,
+    retryReads=False,
     connect=False,                        # ★ defer connect until first op
     appname="codedock-backend",
 )
@@ -136,8 +138,8 @@ def get_sync_client():
                     serverSelectionTimeoutMS=5000,
                     connectTimeoutMS=5000,
                     socketTimeoutMS=20000,
-                    retryWrites=True,
-                    retryReads=True,
+                    retryWrites=False,
+                    retryReads=False,
                     connect=False,
                     appname="codedock-backend-sync",
                 )

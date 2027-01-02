@@ -19,6 +19,10 @@ from skeleton.forge.eras import compile_era
 from skeleton.forge.godot_emit import emit_godot
 from skeleton.forge.gdscript_check import check_ok
 from skeleton.forge.source_manifest import source_manifest
+from skeleton.forge.playable_portal import (
+    AUTOLOAD_ENTRY, SCRIPT_PATH, attach_playable_portal, verify_playable_portal,
+)
+from skeleton.forge.playable_provenance import verify_playable_source
 
 
 SUPPORTED = (
@@ -29,6 +33,15 @@ SUPPORTED = (
 
 def godot_files():
     return emit_godot(compile_era("extraction_now"))
+
+
+def check_slice(mode, slice_files):
+    """Validate each script inside the complete project, including startup and return."""
+    world = godot_files()
+    assert set(world).isdisjoint(slice_files)
+    files, _ = attach_playable_portal({**world, **slice_files}, mode, start_in_prototype=True)
+    assert verify_playable_portal(files, mode, start_in_prototype=True)
+    return check_ok(files)
 
 
 def test_exactly_eight_honest_original_playable_modes_exist():
@@ -54,16 +67,24 @@ def test_each_archetype_adds_real_scene_controller_and_winnable_loop(name):
     assert FAILED_MARKER in added[f"scripts/archetypes/{name}/core_loop.gd"]
     assert 'func _tick(' in added[f"scripts/archetypes/{name}/core_loop.gd"]
     assert 'func _physics_process(' in added[f"scripts/archetypes/{name}/player_controller.gd"]
-    assert 'func _draw()' in added[f"scripts/archetypes/{name}/player_controller.gd"]
-    assert 'arrows: move' in added[f"scripts/archetypes/{name}/core_loop.gd"]
-    assert "func _objective_text() -> String:" in added[f"scripts/archetypes/{name}/core_loop.gd"]
-    assert "_status.text" in added[f"scripts/archetypes/{name}/core_loop.gd"]
+    # The shared overlay owns drawing and input injection. A second touch
+    # controller on Player would duplicate the same user action.
+    loop = added[f"scripts/archetypes/{name}/core_loop.gd"]
     controller = added[f"scripts/archetypes/{name}/player_controller.gd"]
+    assert loop.count("func _draw()") == 1
+    assert "draw_circle(player.global_position" in loop
+    assert "Arrow keys or touch controls to move" in loop
+    assert "func _hud_status() -> String:" in loop
+    assert "hud_label.text" in loop
     assert "Input.get_vector" in controller
-    assert "Input.action_press(action)" in controller
-    assert "Input.action_release(action)" in controller
-    assert "DisplayServer.is_touchscreen_available()" in controller
-    assert "_touch_controls.append" in controller
+    assert "Input.action_press" not in controller
+    assert "Input.action_release" not in controller
+    assert loop.count("Input.action_press(action)") == 1
+    assert loop.count("Input.action_release(action)") == 1
+    assert 'controls.name = "TouchControls"' in loop
+    assert "DisplayServer.is_touchscreen_available()" not in loop
+    assert "button.button_down.connect(_press_action.bind(action))" in loop
+    assert "button.button_up.connect(_release_action.bind(action))" in loop
     result = attach_archetype_content(original, name)
     assert original == before
     assert len(result) == len(original) + 3
@@ -94,8 +115,11 @@ def test_canonical_emit_can_make_each_mini_game_the_actual_launch_scene(name, mo
     assert f'run/main_scene="{expected}"' in ctx["files"]["project.godot"]
     assert "data/rooms.json" in ctx["files"]
     assert ctx["files"]["data/rooms.json"] == original["data/rooms.json"]
-    assert ctx["file_count"] == len(original) + 3
-    assert source_manifest(ctx["files"])["file_count"] == len(original) + 3
+    # Direct launch also has a return control, covered by the source receipt.
+    assert verify_playable_portal(ctx["files"], name, start_in_prototype=True)
+    assert set(ctx["files"]) - set(original) == set(archetype_files(name)) | {SCRIPT_PATH}
+    assert ctx["file_count"] == len(original) + 4
+    assert source_manifest(ctx["files"])["file_count"] == len(original) + 4
 
 
 def test_extra_scene_mode_preserves_normal_quest_compatible_startup(monkeypatch):
@@ -180,22 +204,21 @@ def test_backend_plays_explicit_mode_and_main_scene_only_when_requested(monkeypa
 
 @pytest.mark.parametrize("name", SUPPORTED)
 def test_bonus_mode_adds_reachable_in_game_launcher_without_rewriting_default_world(name):
-    from skeleton.forge.archetype_content import (
-        attach_playable_launcher, PLAYABLE_LAUNCHER_PATH,
-    )
     base = godot_files()
     scene = attach_archetype_content(base, name)
-    source = attach_playable_launcher(scene, name)
+    source, receipt = attach_playable_portal(scene, name)
+    assert receipt["return_supported"] is True and verify_playable_portal(source, name)
     assert len(source) == len(base) + 4
     assert source["data/rooms.json"] == base["data/rooms.json"]
-    assert source["project.godot"].count("PlayableHub=") == 1
+    assert source["project.godot"].count(AUTOLOAD_ENTRY) == 1
+    assert "PlayableHub=" not in source["project.godot"]
     assert 'run/main_scene="res://scenes/levels/run_level.tscn"' in source["project.godot"]
-    assert PLAYABLE_LAUNCHER_PATH in source
-    script = source[PLAYABLE_LAUNCHER_PATH]
+    assert SCRIPT_PATH in source
+    script = source[SCRIPT_PATH]
     assert f'res://scenes/archetypes/{name}/main.tscn' in script
-    assert "get_tree().change_scene_to_file(target)" in script
+    assert "get_tree().change_scene_to_file(destination)" in script
     assert "get_tree().current_scene" in script
-    assert "ORIGINAL_WORLD" in script
+    assert 'WORLD_SCENE: String = "res://scenes/levels/run_level.tscn"' in script
     assert source_manifest(source)["file_count"] == len(source)
     ok, problems = check_ok(source)
     assert ok, problems
@@ -203,33 +226,29 @@ def test_bonus_mode_adds_reachable_in_game_launcher_without_rewriting_default_wo
 
 
 def test_launcher_rejects_source_collisions_and_unregistered_paths():
-    from skeleton.forge.archetype_content import (
-        attach_playable_launcher, PLAYABLE_LAUNCHER_PATH,
-    )
     base = attach_archetype_content(godot_files(), "puzzle")
     with pytest.raises(ValueError):
-        attach_playable_launcher(base, "../../system")
+        attach_playable_portal(base, "../../system")
     with pytest.raises(ValueError):
-        attach_playable_launcher(godot_files(), "puzzle")
-    source = attach_playable_launcher(base, "puzzle")
+        attach_playable_portal(godot_files(), "puzzle")
+    source, _ = attach_playable_portal(base, "puzzle")
     with pytest.raises(ValueError):
-        attach_playable_launcher(source, "puzzle")
+        attach_playable_portal(source, "puzzle")
     changed = dict(base)
-    changed[PLAYABLE_LAUNCHER_PATH] = "extends Node"
+    changed[SCRIPT_PATH] = "extends Node"
     with pytest.raises(ValueError):
-        attach_playable_launcher(changed, "puzzle")
+        attach_playable_portal(changed, "puzzle")
     changed = dict(base)
     changed["project.godot"] = changed["project.godot"].replace(
         "[autoload]\n", "[autoload]\nPlayableHub=\"*res://unknown.gd\"\n"
     )
     with pytest.raises(ValueError):
-        attach_playable_launcher(changed, "puzzle")
+        attach_playable_portal(changed, "puzzle")
 
 
 def test_pipeline_bonus_launcher_and_quest_are_composed_without_clobbering(monkeypatch):
     from skeleton.context import pipeline
     from skeleton.ai.game_builder.godot_quest_bridge import verify_native_quest
-    from skeleton.forge.archetype_content import PLAYABLE_LAUNCHER_PATH
     monkeypatch.setattr(pipeline, "_commit", lambda *args, **kwargs: None)
     ctx = {
         "era": "extraction_now", "target": "godot",
@@ -241,9 +260,10 @@ def test_pipeline_bonus_launcher_and_quest_are_composed_without_clobbering(monke
     }
     pipeline._stage_emit(ctx)
     files = ctx["files"]
-    assert PLAYABLE_LAUNCHER_PATH in files
-    assert ctx["playable_launcher"] == PLAYABLE_LAUNCHER_PATH
-    assert "PlayableHub=" in files["project.godot"]
+    assert SCRIPT_PATH in files
+    assert ctx["playable_launcher"] == SCRIPT_PATH
+    assert files["project.godot"].count(AUTOLOAD_ENTRY) == 1
+    assert verify_playable_portal(files, "stealth")
     assert "QuestRuntime=" in files["project.godot"]
     assert verify_native_quest(files)
     assert ctx["native_quest_receipt"]["steps"] == 2
@@ -254,7 +274,6 @@ def test_pipeline_bonus_launcher_and_quest_are_composed_without_clobbering(monke
 
 def test_playable_receipt_binds_exact_scripts_and_godot_launcher(monkeypatch):
     from skeleton.context import pipeline
-    from skeleton.forge.archetype_content import PLAYABLE_LAUNCHER_PATH
     import hashlib
 
     monkeypatch.setattr(pipeline, "_commit", lambda *args, **kwargs: None)
@@ -272,10 +291,11 @@ def test_playable_receipt_binds_exact_scripts_and_godot_launcher(monkeypatch):
         assert receipt["scene"] == "res://scenes/archetypes/puzzle/main.tscn"
         assert receipt["launch_scene"] == receipt["scene"] if launch else receipt["launch_scene"] is None
         hashes = source_manifest(ctx["files"])["files"]
+        assert set(receipt["source_files"]) == set(archetype_files("puzzle")) | {"project.godot", SCRIPT_PATH}
         assert receipt["source_files"] == {
             path: hashes[path] for path in sorted(receipt["source_files"])
         }
-        assert receipt["launcher"] == (None if launch else PLAYABLE_LAUNCHER_PATH)
+        assert receipt["launcher"] == (None if launch else SCRIPT_PATH)
         expected = hashlib.sha256(json.dumps(
             receipt["source_files"], sort_keys=True, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
@@ -315,7 +335,7 @@ def test_explicit_tempo_slider_changes_actual_controller_source_for_all_modes(mo
     assert receipt["applied"]["player.speed"] > 0
     assert tuned == archetype_files(mode, tuning={"spectacle": 0.9, "tempo": 1})
     assert pristine == archetype_files(mode)
-    ok, errors = check_ok(tuned)
+    ok, errors = check_slice(mode, tuned)
     assert ok, errors
 
 
@@ -339,7 +359,7 @@ def test_risk_scarcity_lethality_knobs_really_change_the_specific_game_logic(
     assert receipt["applied"][target] > 0
     assert receipt["mapped_axes"] == [axis]
     assert receipt["unmapped_axes"] == []
-    okay, errors = check_ok(files)
+    okay, errors = check_slice(mode, files)
     assert okay, errors
 
 
@@ -424,7 +444,6 @@ def test_full_galaxy_tensor_and_quest_can_compile_one_tuned_playable_bundle(monk
 @pytest.mark.parametrize("startup", [False, True])
 def test_authoritative_playable_provenance_reconstructs_tuned_source(mode, startup, monkeypatch):
     from skeleton.context import pipeline
-    from skeleton.forge.playable_provenance import verify_playable_source
     monkeypatch.setattr(pipeline, "_commit", lambda *args, **kwargs: None)
     ctx = {
         "era": "extraction_now", "target": "godot",
@@ -446,7 +465,6 @@ def test_authoritative_playable_provenance_reconstructs_tuned_source(mode, start
 
 def test_recomputed_unkeyed_hash_cannot_hide_adulterated_gdscript(monkeypatch):
     from skeleton.context import pipeline
-    from skeleton.forge.playable_provenance import verify_playable_source
     import hashlib
 
     monkeypatch.setattr(pipeline, "_commit", lambda *args, **kwargs: None)
@@ -480,7 +498,6 @@ def test_recomputed_unkeyed_hash_cannot_hide_adulterated_gdscript(monkeypatch):
 
 def test_tuning_receipt_and_launcher_cannot_be_rebound_to_other_prototype(monkeypatch):
     from skeleton.context import pipeline
-    from skeleton.forge.playable_provenance import verify_playable_source
     monkeypatch.setattr(pipeline, "_commit", lambda *args, **kwargs: None)
     ctx = {
         "era": "extraction_now", "target": "godot",
@@ -527,7 +544,7 @@ def test_godot_static_controller_type_keeps_dynamic_custom_fields_explicit(mode)
     assert "player.autopilot_target" not in loop
     assert "player.autopilot" not in loop
     assert 'bool(player.get("autopilot"))' in loop or mode == "racing"
-    valid, issues = check_ok(emitted)
+    valid, issues = check_slice(mode, emitted)
     assert valid, (mode, issues)
 
 
@@ -563,7 +580,7 @@ def test_progression_depth_changes_native_completion_quotas(mode, source_key, ex
         assert tuning["mapped_axes"] == ["grind"]
         assert tuning["unmapped_axes"] == []
         assert bundle == archetype_files(mode, tuning={"grind": knob})
-        valid, errors = check_ok(bundle)
+        valid, errors = check_slice(mode, bundle)
         assert valid, (mode, knob, errors)
     assert SOURCE_PATH not in original
 
@@ -583,7 +600,7 @@ def test_mystery_axis_changes_real_native_hint_visibility(mode, flag, source_key
         assert receipt["applied"][source_key] == float(expected)
         assert receipt["mapped_axes"] == ["opacity"]
         assert receipt["unmapped_axes"] == []
-        valid, issues = check_ok(generated)
+        valid, issues = check_slice(mode, generated)
         assert valid, (mode, knob, issues)
     assert "const SHOW_" in normal[f"scripts/archetypes/{mode}/core_loop.gd"]
 
@@ -603,3 +620,41 @@ def test_extra_cockpit_axes_remain_auditable_not_silent_gameplay_claims():
         )
         # The normal provenance verifier reconstructs every altered template.
         assert receipt["mode"] == mode
+
+
+def test_operator_curves_and_legacy_replay_are_explicit_and_cannot_be_mixed():
+    from skeleton.forge.playable_tuning import SOURCE_PATH
+
+    axes = {"risk": 1.0, "agency": 0.75, "scarcity": 0.5}
+    current = archetype_files("extraction", operator_axes=axes)
+    replay = archetype_files("extraction", tuning=axes)
+    assert json.loads(current[SOURCE_PATH])["applied"] == {
+        "extraction.heat_per_second": 10.0,
+        "extraction.pickup_radius": 17.0,
+        "extraction.heat_limit": 95.0,
+    }
+    assert json.loads(replay[SOURCE_PATH])["applied"] == {"extraction.heat_per_second": 7.5}
+    with pytest.raises(ValueError, match="either"):
+        archetype_files("extraction", operator_axes=axes, tuning=axes)
+
+
+def test_payload_reconstructs_verified_tuning_and_rejects_unbound_controls():
+    from skeleton.context.pipeline import GameForgeRun
+    from skeleton.forge.playable_tuning import SOURCE_PATH
+
+    out = GameForgeRun().execute(
+        "Original crafting challenge", playable_content=True, playable_archetype="crafting",
+        playable_main_scene=True, operator_axes={"tempo": 1, "agency": 0.5},
+    )
+    assert out["succeeded"] is True
+    files, receipt = out["files"], out["playable_prototype"]
+    assert verify_playable_source(files, receipt)
+    assert receipt["tuning"] == out["playable_tuning"]
+    assert out["playable_mechanics"]["applied_axes"] == {"tempo": 1.0}
+    assert receipt["tuning"]["unmapped_axes"] == ["agency"]
+    for path in ("project.godot", SCRIPT_PATH, SOURCE_PATH):
+        assert not verify_playable_source({**files, path: files[path] + "\n"}, receipt)
+    forged = deepcopy(receipt)
+    forged["tuning"]["axes"]["tempo"] = True
+    assert not verify_playable_source(files, forged)
+    assert not verify_playable_source(files, {**receipt, "arbitrary": True})

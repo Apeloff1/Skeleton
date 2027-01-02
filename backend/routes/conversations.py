@@ -7,11 +7,13 @@ from typing import Annotated, Literal
 import uuid
 import hashlib
 import json
+from functools import wraps
+import inspect
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 
-from core.conversations import ConversationStorageUnavailable, conversation_authority
+from core.conversations import MongoConversationAuthority, ConversationDeletionPending, ConversationStorageUnavailable, conversation_authority
 from routes.gameforge_auth import require_role
 from skeleton.contracts.conversation import (
     ConversationAuthorType,
@@ -26,6 +28,27 @@ from skeleton.persistence.conversation_repository import (
 router = APIRouter(prefix="/api/v1/conversations", tags=["Conversations"])
 
 
+def _live_conversation_result(handler):
+    signature = inspect.signature(handler)
+    @wraps(handler)
+    async def guarded(*args, **kwargs):
+        bound = signature.bind_partial(*args, **kwargs).arguments
+        result = await handler(*args, **kwargs)
+        if (type(result) is dict and type(bound.get("user")) is dict
+                and getattr(conversation_authority, "canonical_source_epoch", None) is not None):
+            projected = result.get("thread")
+            thread_id = projected.get("thread_id") if type(projected) is dict else bound.get("thread_id")
+            if type(thread_id) is str:
+                tenant_id, owner_id = _identity(bound["user"])
+                try:
+                    current = await conversation_authority.get_thread(thread_id, tenant_id=tenant_id, owner_id=owner_id)
+                    MongoConversationAuthority.require_readable_thread(current)
+                except Exception as exc:
+                    raise _translate(exc) from exc
+        return result
+    return guarded
+
+
 def _identity(user: dict) -> tuple[str, str]:
     owner = str(user.get("email") or user.get("user_id") or "").strip()
     if not owner:
@@ -37,6 +60,9 @@ def _identity(user: dict) -> tuple[str, str]:
 
 
 def _translate(exc: Exception) -> HTTPException:
+    if isinstance(exc, ConversationDeletionPending):
+        return HTTPException(status_code=409, detail={"code": "conversation_delete_pending",
+            "message": "Conversation deletion is pending. Retry the same deletion after execution custody settles."})
     if isinstance(exc, ConversationNotFound):
         return HTTPException(status_code=404, detail="Conversation not found")
     if isinstance(exc, ConversationConflict):
@@ -195,6 +221,7 @@ async def rename_conversation(
 
 
 @router.get("/{thread_id}/snapshot")
+@_live_conversation_result
 async def get_conversation_snapshot(
     thread_id: str,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -219,6 +246,7 @@ async def get_conversation_snapshot(
 
 
 @router.get("/{thread_id}/recovery")
+@_live_conversation_result
 async def recover_conversation_snapshot(thread_id: str, user=Depends(require_role("viewer"))):
     """Reconstruct committed state; existing chat turn API owns engine resume/status."""
     tenant_id, owner_id = _identity(user)
@@ -235,6 +263,7 @@ async def recover_conversation_snapshot(thread_id: str, user=Depends(require_rol
 
 
 @router.get("/{thread_id}/export")
+@_live_conversation_result
 async def export_conversation(
     thread_id: str,
     format: Literal["json", "markdown"] = "json",
@@ -268,6 +297,7 @@ async def get_conversation(
             tenant_id=tenant_id,
             owner_id=owner_id,
         )
+        MongoConversationAuthority.require_readable_thread(thread)
     except Exception as exc:
         raise _translate(exc) from exc
     return {"thread": thread.as_dict()}
@@ -298,6 +328,7 @@ async def append_user_message(
 
 
 @router.get("/{thread_id}/messages")
+@_live_conversation_result
 async def get_messages(
     thread_id: str,
     after_sequence: Annotated[int, Query(ge=0)] = 0,
@@ -633,6 +664,7 @@ async def _submit_regeneration(record, command, *, tenant_id, owner_id, engine, 
 
 
 @router.post("/{thread_id}/messages/{message_id}/regenerate")
+@_live_conversation_result
 async def regenerate_assistant_message(
     thread_id: str, message_id: str, body: RegenerateMessageRequest, user=Depends(require_role("viewer"))
 ):
@@ -879,6 +911,7 @@ async def regenerate_assistant_message(
 
 
 @router.get("/{thread_id}/messages/{message_id}/regenerate/turn")
+@_live_conversation_result
 async def get_regeneration_turn(
     thread_id: str,
     message_id: str,
@@ -952,6 +985,7 @@ async def cancel_regeneration_turn(
 
 
 @router.post("/{thread_id}/messages/{message_id}/regenerate/resume")
+@_live_conversation_result
 async def resume_regeneration_turn(
     thread_id: str,
     message_id: str,
@@ -1087,8 +1121,8 @@ async def request_conversation_deletion(
         raise _translate(exc) from exc
     return {
         "thread": result["thread"],
-        "deletion_state": "deleted",
-        "complete": True,
+        "deletion_state": "deleted" if result.get("complete") is True and result["thread"]["state"] == "deleted" else "pending",
+        "complete": result.get("complete") is True and result["thread"]["state"] == "deleted",
         "plan_id": result["plan_id"],
         "record_ids": result["record_ids"],
         "linked_execution": result["linked_execution"],

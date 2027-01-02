@@ -27,12 +27,13 @@ def event_fingerprint(event: DomainEvent) -> str:
     """Create a deterministic integrity fingerprint for an event.
 
     The fingerprint intentionally excludes random event_id values so identical
-    logical events can be compared across replay boundaries.
+    logical events can be compared across replay boundaries. Generated trace
+    IDs are also random. Preserve explicit job and request identities.
     """
     material = "|".join(
         (
             event.topic,
-            event.correlation_id,
+            "" if event.generated_correlation else event.correlation_id,
             canonical_payload(event.payload),
         )
     )

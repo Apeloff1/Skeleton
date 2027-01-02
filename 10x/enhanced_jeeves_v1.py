@@ -1,23 +1,15 @@
-"""10x Enhanced Jeeves v1. Massive capability expansion.
-Richer design, more hooks, better polish, export, stress ready.
-"""
-from typing import Dict, Any, List, Optional
-from dataclasses import dataclass, field
-import hashlib
-from datetime import datetime
+"""Single-conversation interface to the authenticated desktop workspace."""
+from extensive.jeeves_full_production import ExtensiveJeeves, FullSession as SessionV1
 
-@dataclass
-class SessionV1:
-    id: str
-    history: List[Dict] = field(default_factory=list)
-    capabilities: List[str] = field(default_factory=lambda: ["rag", "steer", "multi_modal", "export", "stress", "polish"])
+__all__ = ["EnhancedJeevesV1", "SessionV1"]
+
 
 class EnhancedJeevesV1:
-    def respond(self, query: str) -> Dict[str, Any]:
-        return {
-            "response": f"10x Enhanced Jeeves v1 complete polished answer to {query}. Capabilities maximised. Beta ready.",
-            "quality": 0.998,
-            "capabilities": ["rag", "steer", "multi_modal", "export", "stress", "polish"],
-            "beta_ready": True,
-            "10x": True
-        }
+    def __init__(self, *, port: int, token: str):
+        self.client = ExtensiveJeeves(port=port, token=token)
+        self.session_id: str | None = None
+
+    def respond(self, query: str, *, context: dict | None = None) -> dict:
+        if not self.session_id:
+            self.session_id = self.client.start("desktop")
+        return self.client.respond(self.session_id, query, context)

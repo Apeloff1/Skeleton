@@ -156,7 +156,7 @@ def _volume_map(master: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
 
 def _validate_competitive_benchmark(policy: Mapping[str, Any], root: Path) -> int:
     authority = _mapping(policy.get("authority"), "authority")
-    if authority.get("competitive_benchmark_governance") != str(COMPETITIVE_BENCHMARK):
+    if authority.get("competitive_benchmark_governance") != COMPETITIVE_BENCHMARK.as_posix():
         raise EnterpriseSuperiorityError(
             "enterprise authority must bind machine/competitive_ai_benchmark_governance.json"
         )
@@ -178,7 +178,7 @@ def _validate_competitive_benchmark(policy: Mapping[str, Any], root: Path) -> in
 
 def _validate_competitive_ladder(policy: Mapping[str, Any], root: Path) -> tuple[int, int]:
     authority = _mapping(policy.get("authority"), "authority")
-    if authority.get("competitive_engineering_ladder") != str(COMPETITIVE_LADDER):
+    if authority.get("competitive_engineering_ladder") != COMPETITIVE_LADDER.as_posix():
         raise EnterpriseSuperiorityError(
             "enterprise authority must bind machine/competitive_ai_engineering_ladder.json"
         )
@@ -435,11 +435,11 @@ def _validate_master_bindings(
     profiles: Mapping[str, Mapping[str, Any]],
 ) -> None:
     authority = _mapping(master.get("authority"), "master.authority")
-    if authority.get("enterprise_ai_superiority") != str(POLICY):
+    if authority.get("enterprise_ai_superiority") != POLICY.as_posix():
         raise EnterpriseSuperiorityError("master authority missing superiority policy")
 
     enterprise = _mapping(master.get("enterprise_grade_policy"), "enterprise_grade_policy")
-    if enterprise.get("authority") != str(POLICY):
+    if enterprise.get("authority") != POLICY.as_posix():
         raise EnterpriseSuperiorityError("master enterprise policy authority drift")
     if enterprise.get("target_grade") != "superior":
         raise EnterpriseSuperiorityError("master enterprise target must be superior")

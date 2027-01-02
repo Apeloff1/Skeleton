@@ -5,7 +5,6 @@ and the composite digest must match the independently approved manifest. The
 model is loaded from /proc/self/fd while the custody descriptor stays open.
 """
 from __future__ import annotations
-import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -54,6 +53,7 @@ def assemble_model(root:Path|str, manifest:GGUFModelManifest,
         raise GGUFManifestError("assembly memory budget unavailable")
     if not hasattr(os,'memfd_create') or not Path('/proc/self/fd').is_dir():
         raise GGUFManifestError("sealed anonymous GGUF assembly requires Linux memfd and procfs")
+    import fcntl
     root_fd=open_trusted_root(root)
     mem_fd=None
     try:

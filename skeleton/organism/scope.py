@@ -57,6 +57,10 @@ def compose(org, *, neo=None) -> Dict[str, Any]:
     from skeleton.organism.rotctx import assess as rot_assess, trim as rot_trim
     rot = rot_assess(queue)
     queue = rot_trim(queue, rot)
+    if nxt.get("code") in {"hold", "tighten"}:
+        return {"kind": "scope-compose", "n": 1, "queue": [nxt["code"]], "planned": 0,
+                "pressure": pressure, "ambition": n, "rot": rot,
+                "coverage": round(float(cov.get("score") or 0), 4), "stored_prose": 0}
     planned = plan(queue, root=getattr(org, "root", None), why="scope")
     try:
         from skeleton.organism.chronicle import record

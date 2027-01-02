@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check_retrieval_surface_inventory.py"
@@ -422,6 +423,28 @@ def test_documented_owner_must_remain_canonical_for_retrieve() -> None:
     owned = {str(row["capability"]): str(row["classification"]) for row in rows}
     for capability in policy.DOCUMENTED_CANONICAL_CAPABILITIES:
         assert owned[capability] == "canonical"
+
+
+def test_existing_dense_cosine_ranker_is_explicit_overlap_and_unlisted_copies_still_fail(tmp_path: Path) -> None:
+    rank = next(family for family in policy.FAMILIES if family.capability == "rank")
+    member = next(item for item in rank.members if item.path == "skeleton/memory/vector.py")
+    assert member.classification == "overlapping"
+    vector_source = REPO_ROOT / member.path
+    fingerprint = policy.extract_fingerprint(vector_source, repo_root=REPO_ROOT)
+    assert {"VectorStore", "_cosine_similarity", "_python_top_k"} <= fingerprint.definitions
+    assert policy.file_matches_family(fingerprint, rank)
+
+    # Preserve exact-path classification: a renamed independent copy remains
+    # unknown even when its implementation has the same valid fingerprint.
+    root = _scan_tree(tmp_path, with_docs=False)
+    _write(root, "skeleton/jeeves/rag.py", CANONICAL_RAG)
+    _write(root, member.path, vector_source.read_text(encoding="utf-8"))
+    declared = replace(rank, members=tuple(item for item in rank.members
+        if item.path in {"skeleton/jeeves/rag.py", member.path}))
+    assert policy.collect_violations(root, inventory=(declared,), **_closed_kwargs()) == []
+    _write(root, "skeleton/memory/undeclared_dense.py", vector_source.read_text(encoding="utf-8"))
+    errors = policy.collect_violations(root, inventory=(declared,), **_closed_kwargs())
+    assert "unknown retrieval surface: skeleton/memory/undeclared_dense.py matches rank" in errors
 
 
 def test_checker_does_not_delete_adapters_or_import_skeleton() -> None:

@@ -113,6 +113,9 @@ def scan_log(text: str) -> List[str]:
 
 
 def _run(cmd: List[str], cwd: Path, timeout: float) -> Tuple[int, str, bool]:
+    reason = _native_run_unavailable_reason(cmd[0])
+    if reason:
+        raise ValueError(reason)
     try:
         with _isolated_native_environment() as environment:
             proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
@@ -127,8 +130,39 @@ def _run(cmd: List[str], cwd: Path, timeout: float) -> Tuple[int, str, bool]:
 
 
 def _native_userdata_supported() -> bool:
-    """Only the independently checked per-process Linux mechanism is admitted."""
-    return sys.platform.startswith("linux")
+    """Per-process mechanisms checked against the actual admitted engines."""
+    return sys.platform.startswith("linux") or sys.platform == "win32"
+
+
+def _native_run_unavailable_reason(binary: str | Path) -> str | None:
+    if not _native_userdata_supported():
+        return "native-userdata-isolation-unavailable"
+    if sys.platform == "win32" and str(binary).lower().endswith(
+        ("_console.exe", ".console.exe", " console.exe", "console.exe")
+    ):
+        return "native-console-wrapper-unavailable-use-main-godot-executable"
+    return None
+
+
+def _native_environment_at(folder: Path) -> dict[str, str]:
+    """Build child-only paths inside an owned, temporary proof namespace."""
+    if not _native_userdata_supported():
+        raise ValueError("native user-data isolation is unavailable on this host")
+    folder = Path(folder).absolute()
+    if folder.is_symlink():
+        raise ValueError("native user-data scope cannot be a symbolic link")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    environment = {**os.environ, "GODOT_SILENCE_ROOT_WARNING": "1",
+                   "SKELETON_FORGE_NATIVE_PROOF": "1"}
+    if sys.platform == "win32":
+        roaming, local = folder / "Roaming", folder / "Local"
+        roaming.mkdir(mode=0o700, exist_ok=True)
+        local.mkdir(mode=0o700, exist_ok=True)
+        environment.update(APPDATA=str(roaming), LOCALAPPDATA=str(local),
+                           SKELETON_FORGE_NATIVE_USERDATA_ROOT=str(folder))
+    else:
+        environment["XDG_DATA_HOME"] = str(folder)
+    return environment
 
 
 @contextmanager
@@ -137,8 +171,7 @@ def _isolated_native_environment():
     if not _native_userdata_supported():
         raise ValueError("native user-data isolation is unavailable on this host")
     with tempfile.TemporaryDirectory(prefix="forge-native-userdata-") as folder:
-        yield {**os.environ, "GODOT_SILENCE_ROOT_WARNING": "1",
-               "XDG_DATA_HOME": folder, "SKELETON_FORGE_NATIVE_PROOF": "1"}
+        yield _native_environment_at(Path(folder))
 
 
 def playtest(files: Mapping[str, str], *, binary: Optional[str] = None,
@@ -164,8 +197,9 @@ def playtest(files: Mapping[str, str], *, binary: Optional[str] = None,
     }
     if path is None:
         return {**base, "status": "unavailable", "reason": source}
-    if not _native_userdata_supported():
-        return {**base, "status": "unavailable", "reason": "native-userdata-isolation-unavailable"}
+    unavailable = _native_run_unavailable_reason(path)
+    if unavailable:
+        return {**base, "status": "unavailable", "reason": unavailable}
 
     started = time.monotonic()
     owned = workdir is None
@@ -254,9 +288,10 @@ def playtest_archetype_scene(
             "verified": verified, "frames": frames, "passed": False}
     if binary is None:
         return {**base, "status": "unavailable", "errors": [], "reason": source}
-    if not _native_userdata_supported():
+    unavailable = _native_run_unavailable_reason(binary)
+    if unavailable:
         return {**base, "status": "unavailable", "errors": [],
-                "reason": "native-userdata-isolation-unavailable"}
+                "reason": unavailable}
 
     root = Path(tempfile.mkdtemp(prefix="forge-playable-"))
     deadline = time.monotonic() + float(timeout)

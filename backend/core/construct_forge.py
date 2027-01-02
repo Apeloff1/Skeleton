@@ -554,24 +554,20 @@ def save_to_gamefiles(build_id: str, construct_ids: list[str]) -> dict:
 
 def extract_from_build(build_id: str, into_library: bool = True) -> dict:
     """Extract asset specs FROM a build's gamefiles back into the library."""
-    try:
-        from core.databases import get_sync_db
-        gf = get_sync_db()["galaxy_construct_gamefiles"]
-        rows = list(gf.find({"build_id": build_id}, {"_id": 0}))
-        extracted = []
-        for r in rows:
-            spec = r.get("spec") or {}
-            extracted.append(spec)
-            if into_library and spec.get("construct_id"):
-                spec2 = dict(spec)
-                spec2["build_id"] = None
-                spec2["mounted"] = False
-                save_construct(spec2, construct_id=spec.get("construct_id"))
-        return {"build_id": build_id, "extracted": len(extracted),
-                "assets": extracted}
-    except Exception:
-        return {"build_id": build_id, "extracted": 0, "assets": []}
-
+    from core.databases import get_sync_db
+    gf = get_sync_db()["galaxy_construct_gamefiles"]
+    rows = list(gf.find({"build_id": build_id}, {"_id": 0}))
+    extracted = []
+    for r in rows:
+        spec = r.get("spec") or {}
+        extracted.append(spec)
+        if into_library and spec.get("construct_id"):
+            spec2 = dict(spec)
+            spec2["build_id"] = None
+            spec2["mounted"] = False
+            save_construct(spec2, construct_id=spec.get("construct_id"))
+    return {"build_id": build_id, "extracted": len(extracted),
+            "assets": extracted}
 
 # ── SNOWBALL INTEGRATION — forge a batch after the 100-phase gate ──────────
 def forge_for_build(build_id: str, era: str | None = None, seed: int = 0,

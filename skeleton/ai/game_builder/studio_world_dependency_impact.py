@@ -12,12 +12,11 @@ import json
 import os
 from pathlib import Path
 import secrets
-import stat
 from typing import Any
 
 from skeleton.ai.game_builder.studio_ecosystem_quest import StudioQuestError
 from skeleton.ai.game_builder.studio_ecosystem_scene_schedule import (
-    _canonical, _digest, _lease, _open_directory, _write_all,
+    _canonical, _digest, _lease, _open_directory, _read_private, _write_all,
 )
 from skeleton.ai.game_builder.studio_world_dependency import (
     MAX_GRAPH_BYTES, compile_dependency_world_batch, replay_dependency_world_batch,
@@ -152,7 +151,7 @@ def replay_dependency_impact(receipt: object, *, authorized: bool) -> dict[str, 
         receipt.get("baseline_proof"), receipt.get("candidate_graph"),
         authorized=True, expected_catalog_digest=receipt.get("catalog_digest"),
     )
-    if verified != receipt:
+    if _canonical(verified) != _canonical(receipt):
         raise StudioQuestError("dependency impact failed canonical replay")
     return verified
 
@@ -207,6 +206,8 @@ def publish_dependency_impact(
             temp, FILENAME, src_dir_fd=fd, dst_dir_fd=fd,
             follow_symlinks=False,
         )
+        os.unlink(temp, dir_fd=fd)
+        created = False
         os.fsync(fd)
     finally:
         try:
@@ -228,30 +229,7 @@ def restore_dependency_impact(
     if authorized is not True:
         raise PermissionError("dependency impact restore requires authorization")
     _lease(expected_catalog_digest, "dependency impact restore catalog")
-    fd = _open_directory(directory)
-    try:
-        handle = os.open(
-            FILENAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd,
-        )
-        try:
-            info = os.fstat(handle)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or not 0 < info.st_size <= MAX_RECEIPT_BYTES
-                or (os.name == "posix" and (
-                    info.st_uid != os.getuid()
-                    or info.st_mode & 0o077
-                    or info.st_nlink != 1
-                ))
-            ):
-                raise StudioQuestError("dependency impact receipt must be private")
-            raw = os.read(handle, MAX_RECEIPT_BYTES + 1)
-        finally:
-            os.close(handle)
-    finally:
-        os.close(fd)
-    if not raw or len(raw) > MAX_RECEIPT_BYTES:
-        raise StudioQuestError("invalid dependency impact receipt size")
+    raw = _read_private(Path(directory) / FILENAME, MAX_RECEIPT_BYTES, "dependency impact receipt")
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         output: dict[str, Any] = {}

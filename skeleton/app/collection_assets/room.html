@@ -1,0 +1,131 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self' blob: data:; img-src data: blob:; media-src data: blob:; form-action 'none'; base-uri 'none'; connect-src 'none'">
+<title>Skeleton • Game room</title>
+<style>
+:root{color-scheme:dark;--bg:#0c1018;--panel:#131924;--bd:#2b3544;--muted:#a9b6c6;--ink:#eff4ff;--accent:#72ecbf;--dim:#173331}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+body.dragon{--accent:#ffc183;--dim:#39291d}
+body.stories{--accent:#c2adff;--dim:#2a2545}
+header,nav,article,.bar,.split,.row,.actions{display:flex;align-items:center;gap:10px}
+header{background:var(--panel);padding:15px 2.2vw;border-bottom:1px solid var(--bd);gap:3vw}
+.logo{color:var(--accent);width:33px;height:33px;flex-shrink:0}
+strong{letter-spacing:-.03em;font-size:20px}header .bar{margin-left:auto;color:var(--muted);font-size:13px;white-space:nowrap}
+button,input,select{font:inherit;border-radius:8px;padding:9px 13px;color:inherit;border:1px solid var(--bd);background:#1a2230;min-width:0}
+button{font-weight:600;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+button:focus-visible,input:focus,select:focus{outline:2px solid var(--accent);outline-offset:2px}
+nav{gap:6px}nav button{background:transparent;border-color:transparent;white-space:nowrap}
+button[aria-pressed=true]{background:var(--dim);color:var(--accent);border-color:var(--accent)}
+nav button span{font-size:12px;opacity:.83;font-weight:500;margin-left:7px}
+main{display:grid;grid-template-columns:clamp(278px,24vw,362px) minmax(0,1fr);gap:26px;max-width:1800px;margin:auto;padding:24px 2.2vw 0}
+aside{height:calc(100dvh - 120px);display:flex;flex-direction:column;gap:14px}
+h1,h2,p{margin:0}h1{font-size:clamp(22px,2vw,30px);letter-spacing:-.03em;line-height:1.15}
+h2{font-size:17px;letter-spacing:-.01em}
+.bar,.split{justify-content:space-between}.split{align-items:flex-start}
+.filters{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+label{font-size:12px;color:var(--muted);display:block;min-width:0}
+select{font-size:14px;padding:7px 6px;width:100%;margin-top:4px;color:var(--ink)}
+#reset{padding:3px 6px;font-size:13px;color:var(--accent);background:transparent;border-color:transparent}
+#list{min-height:0;overflow:auto;padding-right:6px;scrollbar-width:thin;scrollbar-color:#405166 transparent}
+#list button{width:100%;display:block;text-align:left;margin:0 0 7px;background:var(--panel);overflow-wrap:anywhere;padding:12px 14px;font-size:15px}
+#list button[aria-pressed=true]{background:var(--dim)}
+small{color:var(--muted);font-size:12.5px;font-weight:450;display:block;margin-top:5px}
+#list button[aria-pressed=true] small{color:var(--ink)}
+#count{font-size:13px;color:var(--muted)}#tip{color:var(--muted);max-width:80ch;font-size:14px;margin:8px 0 13px}
+article{align-items:flex-start;flex-direction:column;gap:0;min-width:0}
+article>*{width:100%}.row{gap:7px}.actions{flex-wrap:wrap;gap:7px}
+.actions button{font-size:14px;padding:7px 12px}
+#save{background:var(--accent);color:#0c1520;border-color:transparent;white-space:nowrap}
+#save:hover{color:#111;background:white}
+#stage{margin:14px 0 0;position:relative;flex:1;min-height:480px;display:flex}
+iframe{display:block;width:100%;height:max(480px,calc(100dvh - 268px));border:1px solid var(--bd);border-radius:12px;background:#08111c}
+#stage:fullscreen iframe{height:100%;border:0;border-radius:0}
+#status{font-size:13px;color:var(--muted);margin:8px 0;min-height:20px}
+#status[role=alert]{color:#ffbc87}
+[hidden]{display:none!important}
+@media(max-width:940px){header .bar{display:none}.split{flex-wrap:wrap}.split>.row{order:0}.actions button{font-size:13px;padding:7px}.actions{gap:4px}main{gap:16px}}
+@media(max-width:735px){header{flex-wrap:wrap;gap:12px;padding:14px 16px}nav{justify-content:space-between;width:100%;gap:4px}nav button{padding:8px 9px;font-size:14px}nav button span{font-size:11px;margin-left:4px}main{display:block;padding:15px}aside{height:auto;gap:10px}article{margin-top:15px}#list{max-height:128px}#list button{margin-bottom:5px;padding:8px 10px}#list small{font-size:12px;margin-top:1px}#stage{min-height:560px}iframe{height:76dvh;min-height:560px}.filters{grid-template-columns:repeat(auto-fit,minmax(116px,1fr))}h1{font-size:23px}}
+body.lab{--accent:#92d7ff;--dim:#15364c}#zip{background:var(--accent);border-color:transparent;color:#11212c}#zip:hover:enabled{background:white}#save{color:var(--ink);border-color:var(--bd);background:var(--panel)}#save:hover:enabled{color:var(--accent);background:var(--dim)}
+#title{overflow-wrap:anywhere}.split>.row{flex-shrink:0;width:auto}#modes{margin-right:5px}
+@media(max-width:1140px){.split{flex-wrap:wrap}.split>.row{max-width:100%}header .bar{display:none}}
+@media(max-width:790px){header{flex-wrap:wrap}nav{max-width:100%;flex-wrap:wrap}}
+@media(max-width:460px){nav button span{display:none}nav button{padding:6px}nav{justify-content:space-between}.split>.row{gap:6px}.actions button{padding:7px 8px}#modes{max-width:calc(100% - 64px)}}
+
+header,nav,.split,.actions,.bar{flex-wrap:wrap}
+header>.row{white-space:nowrap}
+header{gap:14px}nav{max-width:100%}nav button{padding:8px 10px}
+body.sprites{--accent:#ffb6d5;--dim:#472236}
+body.frontier{--accent:#f5cc7b;--dim:#3c2e17}
+body[class="3d props"]{--accent:#85cef7;--dim:#213648}
+#find,#reset{font-size:12px;padding:6px 8px}
+aside{overflow:auto}#list{min-height:110px}#tip{overflow-wrap:anywhere}
+@media(max-width:1280px){header .bar{display:none}.split>.row{flex-wrap:wrap;max-width:100%}}
+@media(max-width:735px){header{gap:6px}nav{justify-content:flex-start}nav button{font-size:13px;padding:5px 8px}#stage{min-height:490px}#list{max-height:150px}#find,#reset{font-size:13px}.split>.row{width:100%}}
+body.arcade{--accent:#ffac88;--dim:#492725}body.quest{--accent:#ffc769;--dim:#392a1e}
+body.tides{--accent:#6be3ff;--dim:#103846}
+body.delve{--accent:#b3ecc5;--dim:#1d3f36}
+.shelf button{font-size:13px;padding:6px 9px}#list{min-height:136px}
+#list small{line-height:1.35}header{padding-top:10px;padding-bottom:10px}
+@media(min-width:760px) and (max-height:780px){aside{gap:8px}aside select{margin-top:2px}#list button{padding:8px}}
+#collection{background:var(--panel);color:var(--ink);width:min(620px,96vw);max-height:94dvh;overscroll-behavior:contain;padding:clamp(12px,3vw,24px);border-radius:16px;border:1px solid var(--bd)}
+#collection::backdrop{background:#050911db}
+#collection p{color:var(--muted);font-size:14px;margin:13px 0}
+#collection button,#organize{font-size:13px;padding:7px 11px}
+#organize{color:var(--accent);margin-left:auto}
+#collection .bar{flex-wrap:wrap;gap:8px}
+#packTitle{display:block;width:100%;margin:4px 0 12px;color:var(--ink);font-size:16px}
+#packRows{max-height:39dvh;overflow:auto;overscroll-behavior:contain}
+#packRows>div{padding:10px 0;display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--bd)}
+#packRows span{flex:1;overflow-wrap:anywhere;font-size:14px}
+#packRows small{display:block;font-size:11px;color:var(--accent);margin:0}
+#buildPack{background:var(--accent);color:var(--bg)}
+header strong{white-space:normal;overflow-wrap:anywhere;max-width:min(68vw,440px)}
+body.sky.atlas{--accent:#f8cd86;--dim:#493422}
+#timing{border-top:1px solid var(--bd);margin-top:12px;padding:8px 0 0;font-size:14px}
+#timing summary{cursor:pointer;color:var(--accent);font-weight:600;width:fit-content}
+#timing p{color:var(--muted);margin:8px 0}
+#targetTime{width:106px;font-size:14px;padding:7px;color:var(--ink)}
+#elapsed{font-variant-numeric:tabular-nums}
+</style></head>
+<body><header>
+<div class="row"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><path d="M16 2 29 9v14l-13 7L3 23V9Z"/><path d="m3 9 13 7 13-7M16 16v14"/><path d="m9 5 14 8v7"/></g></svg><strong>Game room</strong></div>
+<nav id="tabs" aria-label="Libraries"></nav><button id="organize">Collections</button><div class="bar">SKELETON &nbsp; / &nbsp; Offline edition</div></header>
+<main>
+<aside><div class="bar"><h2 id="section">Projects</h2><div class="actions"><button id="find">Find design</button><input type="file" accept=".json" id="designFile" hidden><button id="reset">Reset</button></div></div>
+<input type="search" id="search" aria-label="Find a project" placeholder="Find a project" autocomplete="off">
+<div class="filters" id="filters"></div>
+<div class="bar"><span id="count" aria-live="polite">Loading the local library…</span><button id="pick">Surprise me</button></div>
+<div class="bar shelf"><button id="starOnly" aria-pressed="false">Favorites</button><button id="star" disabled>☆ Pin</button><button id="prev" aria-label="Previous project">←</button><button id="next" aria-label="Next project">→</button></div><div id="list" aria-label="Projects"></div></aside>
+<article>
+<div class="split"><h1 id="title">Skeleton</h1><div class="row actions"><button id="design" disabled>Save design</button><button id="zip" disabled>Project ZIP</button><button id="save" disabled>Save HTML</button><button id="full" disabled>Full screen</button></div></div>
+<p id="tip"></p>
+<div class="bar"><div class="actions" id="modes"></div><div class="actions"><button id="restart" disabled>Reload</button></div></div>
+<details id="timing">
+ <summary>Playtest timer <span id="elapsed"></span></summary>
+ <p>Time the same task each run. Start when ready and finish at your goal. Keep this tab visible. Switching activities cancels an unfinished run.</p>
+ <div class="actions">
+  <label>Target in seconds <input id="targetTime" type="number" min="0.001" max="86400" step="0.001" value="60" required></label>
+  <button id="timeRun" disabled>Start timer</button>
+  <button id="cancelTime" disabled>Cancel</button>
+  <button id="undoTime" disabled>Undo last</button>
+  <button id="saveTimes" disabled>Save times</button>
+ </div>
+ <p id="timeStats" role="status"></p>
+ <small>Up to 256 runs per activity, in memory until you close or refresh. Save times and open the JSON in Game Creator → Playtests for a pacing report.</small>
+</details>
+<div id="stage"></div><p id="status" role="status">Use a current version of Edge, Chrome, Firefox or Safari. JavaScript must be enabled.</p>
+</article>
+</main>
+<dialog id="collection" aria-labelledby="collectionHeading">
+ <div class="bar"><h2 id="collectionHeading">Save an offline collection</h2><button id="leavePack">Close</button></div>
+ <p>Pin projects on any tab. Each keeps its original modes, design files and ZIPs. Save project list keeps the original designs and starting runs for Build collection on the desktop. Save changes made during play separately.</p>
+ <label>Collection name<input id="packTitle" type="text" maxlength="54" autocomplete="off" value="My arcade"></label>
+ <div id="packRows" aria-label="Pinned projects"></div>
+ <p id="packStatus" role="status"></p>
+ <div class="bar"><button id="restorePins">Load pins</button><input id="pinsFile" type="file" accept=".json" hidden><button id="recordPins">Save pins</button><button id="projectList">Save project list</button><button id="buildPack">Save collection HTML</button></div>
+</dialog>
+
+<script>

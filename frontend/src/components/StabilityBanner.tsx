@@ -12,6 +12,7 @@ import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTunnelStatus } from '../hooks/useTunnelStatus';
 import { useReduceMotion } from '../hooks/useReduceMotion';
 import { useFeatureFlag, FLAG } from '../feature-flags';
+import { API_BASE } from '../utils/apiBase';
 import { setOfflineState } from '../utils/apiClient';
 import { accessibleStatusProps } from '../accessibility/runtime';
 import { useI18n } from '../i18n';
@@ -34,7 +35,11 @@ const MESSAGES: Record<Exclude<Variant, null>, { key: TranslationKey; bg: string
 
 export const StabilityBanner: React.FC<{ defaultEnabled?: boolean }> = ({ defaultEnabled = true }) => {
   const enabled = useFeatureFlag(FLAG.HUB_NETWORK_BANNER, defaultEnabled);
-  const net = useNetworkStatus();
+  const network = useNetworkStatus();
+  // A machine with only a loopback interface reports navigator.onLine=false.
+  // For a local installation the API heartbeat is the relevant signal.
+  const local = Platform.OS === 'web' && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(API_BASE);
+  const net = local ? 'unknown' : network;
   const { status: tunnel } = useTunnelStatus();
   const reduce = useReduceMotion();
   const { t } = useI18n();
@@ -43,9 +48,9 @@ export const StabilityBanner: React.FC<{ defaultEnabled?: boolean }> = ({ defaul
   React.useEffect(() => {
     try {
       if (net === 'offline') setOfflineState(true);
-      else if (net === 'online') setOfflineState(false);
+      else if (local || net === 'online') setOfflineState(false);
     } catch { /* connectivity must never block rendering */ }
-  }, [net]);
+  }, [net, local]);
 
   const variant: Variant = enabled ? decideVariant(net, tunnel) : null;
 

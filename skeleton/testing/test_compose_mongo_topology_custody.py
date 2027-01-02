@@ -22,7 +22,11 @@ class HostileInteger(int):
 class ComposeTopologyCustodyTests(unittest.TestCase):
     def test_valid_minimal_and_stable_topology(self):
         hello = {"setName": "rs0", "isWritablePrimary": True}
-        self.assertEqual(_trusted_topology(hello), ("rs0", None, None, None, None))
+        self.assertEqual(_trusted_topology(hello), (
+            "rs0", None, None,          # replica set, me, primary
+            None, None, None,           # hosts, passives, arbiters
+            None, None, None, None,     # election, set version, process, counter
+        ))
         self.assertEqual(_trusted_topology(dict(hello)), _trusted_topology(hello))
 
     def test_empty_advertised_voting_hosts_fail_closed(self):
@@ -51,12 +55,36 @@ class ComposeTopologyCustodyTests(unittest.TestCase):
             ("me", []), ("primary", {}), ("electionId", []),
             ("setVersion", True), ("setVersion", -1),
             ("me", "bad\\naddress"), ("primary", "x" * 513),
-            ("electionId", "bad\\nvalue"),
+            ("electionId", "bad\nvalue"),
         ):
             with self.subTest(field=field, value=repr(value)):
                 self.assertIsNone(_trusted_topology({
                     "setName": "rs0", "isWritablePrimary": True, field: value,
                 }))
+
+    def test_every_advertised_endpoint_is_checked_independently(self):
+        # Avoid a separate me/primary mismatch masking malformed members.
+        hello = {"setName": "rs0", "isWritablePrimary": True}
+        for field in ("me", "primary", "hosts", "passives", "arbiters"):
+            for invalid in (
+                "bad\\nnode", "bad\nnode", "mongo/db", "user@mongo",
+                "a:27017,b:27017", "mongo:", "mongo:0", "mongo:65536",
+                "mongo:+1", "mongo:abc", ":27017", "[bad]", "[::1]other",
+            ):
+                with self.subTest(field=field, endpoint=invalid):
+                    value = invalid if field in ("me", "primary") else [invalid]
+                    self.assertIsNone(_trusted_topology({**hello, field: value}))
+
+    def test_member_identities_are_preserved_without_resolution(self):
+        for member in ("mongo", "mongo_1:27017", "db.example.net:65535",
+                       "127.0.0.1:1", "[2001:db8::1]:27017"):
+            with self.subTest(member=member):
+                topology = _trusted_topology({
+                    "setName": "rs0", "isWritablePrimary": True,
+                    "me": member, "primary": member, "hosts": [member],
+                })
+                self.assertIsNotNone(topology)
+                self.assertEqual(topology[1:4], (member, member, (member,)))
 
     def test_non_primary_and_mapping_subclasses_rejected(self):
         self.assertIsNone(_trusted_topology({"setName": "rs0", "isWritablePrimary": 1}))

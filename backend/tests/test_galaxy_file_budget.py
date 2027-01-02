@@ -304,3 +304,121 @@ def test_unavailable_generation_fails_closed_without_stub_or_fallback_files(boun
     assert not build.get("completed_at") and not build["_bg_drain_pending"]
     assert build["build_id"] not in galaxy._active_runners
     assert build["build_id"] not in galaxy._background_tasks
+
+
+def test_recovery_recognises_published_paths_even_before_metadata_ack(bounded_build):
+    build = bounded_build(2)
+    vault.append_files(build["build_id"], {"earlier.txt": "durable"})
+    assert not build.get("_vault_active")
+    files = galaxy._new_phase_files(build)
+    files.setdefault("next.txt", "new")
+    files |= {"earlier.txt": "replacement"}
+    with pytest.raises(galaxy.GalaxyBuildStopped, match="artifact_file_budget_exhausted"):
+        files.setdefault("extra.txt", "must not enter pending source")
+    assert build["files"] == {"earlier.txt": "replacement", "next.txt": "new"}
+    assert vault.get_file_count(build["build_id"], pending_paths=build["files"]) == 2
+
+
+def test_implicit_runner_applies_host_ceiling_inside_the_first_phase(bounded_build, monkeypatch):
+    build = bounded_build(0)
+    monkeypatch.setattr(galaxy, "GLOBAL_FILE_BUDGET", 2)
+    monkeypatch.setattr(galaxy, "_submit_floor_chunk", forbidden_padding)
+    monkeypatch.setattr(galaxy, "_generate_floor_padding", forbidden_padding)
+    asyncio.run(galaxy._run_background_build(build["build_id"], duration_minutes=1))
+    assert build["status"] == "failed"
+    assert build["_bg_stop_reason"] == "artifact_file_budget_exhausted"
+    assert vault.get_file_paths(build["build_id"]) == ("DESIGN_DOCUMENT.md", "app.json")
+    assert build["_bg_phase_log"] == []
+    assert build["files"] == {} and "_file_budget_owner" not in build
+
+
+def test_phase_paths_are_checked_before_hashing_and_durable_admission(bounded_build):
+    class HostilePath(str):
+        def __hash__(self):
+            pytest.fail("a path subclass must not be hashed")
+
+    for name in (HostilePath("ok.txt"), "../outside.txt", "a//b.txt", "a/./b.txt", "."):
+        build = bounded_build(2)
+        files = galaxy._new_phase_files(build)
+        with pytest.raises(galaxy.GalaxyBuildStopped, match="artifact_path_invalid"):
+            files.setdefault(name, "invalid")
+        assert build["files"] == {}
+        assert not build["_file_budget_owner"]["paths"]
+
+
+def test_missing_source_cannot_consume_a_path_or_claim_output(bounded_build):
+    build = bounded_build(2)
+    files = galaxy._new_phase_files(build)
+    with pytest.raises(galaxy.GalaxyBuildStopped, match="artifact_content_invalid"):
+        files["no-content.txt"] = None
+    assert build["files"] == {}
+    assert not build["_file_budget_owner"]["paths"]
+
+
+def test_phase_update_stops_repeated_replacement_iterators(bounded_build, monkeypatch):
+    from itertools import count
+
+    monkeypatch.setattr(vault, "_MAX_PENDING_PATHS", 3)
+    build = bounded_build(2)
+    files = galaxy._new_phase_files(build)
+    attempts = count()
+    with pytest.raises(galaxy.GalaxyBuildStopped, match="artifact_update_limit_exceeded"):
+        files.update(("source.txt", str(i)) for i in attempts)
+    assert next(attempts) == 4
+    assert build["files"] == {"source.txt": "2"}
+
+
+def test_legacy_unavailable_generation_cannot_publish_recovery_stubs(bounded_build, monkeypatch):
+    build = bounded_build(0)
+    monkeypatch.setattr(galaxy, "_phase_generic", lambda *_: {})
+    with pytest.raises(galaxy.GalaxyBuildStopped, match="phase_generation_failed"):
+        galaxy._call_phase_func("unknown-phase", build)
+    assert build["files"] == {}
+
+
+def test_disabled_settings_category_never_spends_budget_or_claims_generated_source(
+    bounded_build, monkeypatch
+):
+    build = bounded_build(90)
+    build["phase_weights"] = {"world_&_environment": 0}
+    dispatched = []
+
+    def finite_phase(phase_id, current):
+        dispatched.append(phase_id)
+        files = galaxy._new_phase_files(current)
+        files[f"phases/{phase_id}.txt"] = f"Content for {phase_id}"
+        return files
+
+    monkeypatch.setattr(galaxy, "_call_phase_func", finite_phase)
+    asyncio.run(galaxy._run_background_build(build["build_id"], duration_minutes=1))
+    assert build["status"] == "completed"
+    assert len(dispatched) == 90
+    assert set(dispatched).isdisjoint(galaxy.BUILD_BATCHES[3])
+    assert vault.get_file_count(build["build_id"]) == 90
+    assert build["_bg_phase_log"][2]["status"] == "skipped"
+    assert build["_bg_phase_log"][2]["attempts"] == 0
+    skipped = [phase for phase in build["phases"] if phase["status"] == "skipped"]
+    assert len(skipped) == 10 and all(phase["completed_at"] is None for phase in skipped)
+    status = asyncio.run(galaxy.get_status(build["build_id"]))
+    assert status["progress_percent"] == 100
+    assert status["completed_phases"] == 90 and status["skipped_phases"] == 10
+    assert not status["execution"]["partial_artifacts"]
+    assert asyncio.run(galaxy._advance_build(build["build_id"])) is build
+    # A skipped phase without a matching disabled category cannot pass.
+    build["phase_weights"] = {}
+    assert not galaxy._selected_phases_complete(build)
+
+
+def test_all_disabled_categories_are_refused_before_dispatch(bounded_build, monkeypatch):
+    build = bounded_build(10)
+    monkeypatch.setattr(galaxy, "_safe_generate_batch", forbidden_padding)
+    request = galaxy.StartBuildRequest(
+        build_id=build["build_id"],
+        phase_weights={str(batch): 0 for batch in galaxy.BUILD_BATCHES},
+    )
+    with pytest.raises(galaxy.HTTPException) as stopped:
+        asyncio.run(galaxy.start_background_build(request))
+    assert stopped.value.status_code == 422
+    assert build["build_id"] not in galaxy._active_runners
+    assert not build.get("completed_at")
+    assert not vault.get_file_count(build["build_id"])

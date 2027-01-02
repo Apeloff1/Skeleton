@@ -13,8 +13,8 @@ import json
 import sqlite3
 
 from .dragon_nest_progression import (
-    AcquiredKnowledge, DragonNest, Hatchling, NestChange, _digest, _id,
-    _iso, _tags, feed_parent, learn_when_idle, new_nest,
+    AcquiredKnowledge, DragonNest, Hatchling, NestChange, _HEX, _digest, _id,
+    feed_parent, learn_when_idle, new_nest,
     nest_snapshot, verify_change_history,
 )
 
@@ -84,6 +84,13 @@ class DragonNestStore:
             raise ValueError("missing nest history events")
         try:
             value = json.loads(encoded)
+            # Material receipts are part of the signed state and prevent a
+            # second census source from earning growth for identical content.
+            material = value["consumed_material"]
+            if (not isinstance(material, list) or len(material) != len(value["consumed"])
+                    or any(not isinstance(item, str) or _HEX.fullmatch(item) is None for item in material)
+                    or material != sorted(set(material))):
+                raise ValueError("invalid parent material receipts")
             children = tuple(Hatchling(
                 lane=child["lane"], stage=child["stage"], level=child["level"],
                 evidence=tuple(tuple(receipt) for receipt in child["evidence"])
@@ -93,7 +100,7 @@ class DragonNestStore:
                 adjacent_tags=tuple(value["adjacent_tags"]),
                 source_ids=tuple(value["source_ids"]),
                 catalog_digest=value["catalog_digest"],
-                consumed=tuple(value["consumed"]),
+                consumed=tuple(value["consumed"]), consumed_material=tuple(material),
                 level=value["level"], stage=value["stage"],
                 children=children, changes=tuple(changes), head=value["head"],
             )

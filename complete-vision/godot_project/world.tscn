@@ -1,22 +1,108 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://player.gd" id="1_player"]
+
+[sub_resource type="StandardMaterial3D" id="River"]
+albedo_color = Color(0.08, 0.32, 0.42, 1)
+
+[sub_resource type="BoxMesh" id="Platform"]
+material = SubResource("River")
+size = Vector3(14, 0.5, 10)
+
+[sub_resource type="BoxShape3D" id="Floor"]
+size = Vector3(14, 0.5, 10)
+
+[sub_resource type="StandardMaterial3D" id="Jade"]
+albedo_color = Color(0.35, 1, 0.85, 1)
+emission_enabled = true
+emission = Color(0.05, 0.35, 0.22, 1)
+
+[sub_resource type="CapsuleMesh" id="Runner"]
+material = SubResource("Jade")
+radius = 0.38
+height = 1.4
+
+[sub_resource type="CapsuleShape3D" id="Body"]
+radius = 0.38
+height = 1.4
+
+[sub_resource type="StandardMaterial3D" id="Amber"]
+albedo_color = Color(1, 0.72, 0.17, 1)
+emission_enabled = true
+emission = Color(1, 0.43, 0.03, 1)
+
+[sub_resource type="PrismMesh" id="Lantern"]
+material = SubResource("Amber")
+size = Vector3(0.74, 0.88, 0.74)
+
+[sub_resource type="LabelSettings" id="Heading"]
+font_size = 26
+font_color = Color(1, 0.9, 0.63, 1)
 
 [node name="World" type="Node3D"]
 
 [node name="Camera3D" type="Camera3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 0.866025, 0.5, 0, -0.5, 0.866025, 0, 8, 12)
+position = Vector3(0, 14, 14)
+rotation_degrees = Vector3(-45, 0, 0)
+projection = 1
+size = 11.0
 current = true
 
-[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
-transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 0, 15, 0)
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-60, -25, 0)
+light_energy = 1.4
 shadow_enabled = true
-light_energy = 1.2
 
-[node name="Terrain" type="MeshInstance3D" parent="."]
-mesh = SubResource("PlaneMesh_terrain")
+[node name="Terrain" type="StaticBody3D" parent="."]
+position = Vector3(0, -0.25, 0)
+
+[node name="Floor" type="MeshInstance3D" parent="Terrain"]
+mesh = SubResource("Platform")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Terrain"]
+shape = SubResource("Floor")
+
+[node name="Lanterns" type="Node3D" parent="."]
+
+[node name="West" type="MeshInstance3D" parent="Lanterns"]
+position = Vector3(-5, 0.9, 1)
+mesh = SubResource("Lantern")
+
+[node name="North" type="MeshInstance3D" parent="Lanterns"]
+position = Vector3(0, 1.95, -3)
+mesh = SubResource("Lantern")
+
+[node name="East" type="MeshInstance3D" parent="Lanterns"]
+position = Vector3(5, 0.9, 1)
+mesh = SubResource("Lantern")
 
 [node name="Player" type="CharacterBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0)
+position = Vector3(0, 0.72, 3)
+script = ExtResource("1_player")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Player"]
+shape = SubResource("Body")
 
 [node name="MeshInstance3D" type="MeshInstance3D" parent="Player"]
+mesh = SubResource("Runner")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="Score" type="Label" parent="HUD"]
+anchors_preset = 10
+anchor_right = 1.0
+offset_top = 22.0
+offset_bottom = 58.0
+label_settings = SubResource("Heading")
+horizontal_alignment = 1
+
+[node name="Controls" type="Label" parent="HUD"]
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = -48.0
+offset_bottom = -18.0
+theme_override_font_sizes/font_size = 19
+text = "Arrow keys to move     •     Space to jump for the high lantern"
+horizontal_alignment = 1

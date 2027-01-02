@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+from pathlib import Path
+import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -57,6 +60,55 @@ class EvidenceSelectionTests(unittest.TestCase):
 
 
 class ParserIsolationTests(unittest.TestCase):
+    def test_disposable_parser_imports_do_not_boot_unrelated_services(self):
+        # Match the child interpreter's isolated, bytecode-free import mode.
+        # Check the dependency boundary directly instead of timing a cold import.
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", """
+import sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import skeleton
+common = {"ai", "forge", "api", "app", "application", "kernel"}
+assert common.issubset(dir(skeleton))
+assert not common.intersection(vars(skeleton))
+with patch("skeleton.ai.CAPABILITY_MAP_SCHEMA", "temporary"):
+    assert skeleton.ai.CAPABILITY_MAP_SCHEMA == "temporary"
+assert skeleton.ai.CAPABILITY_MAP_SCHEMA != "temporary"
+from skeleton.ai.webcrawler.core import CrawlPolicy, FetchResponse, extract_document
+from skeleton.ai.webcrawler.structured_discovery import parse_structured_discovery
+unrelated = {"skeleton.app", "skeleton.forge", "skeleton.application", "skeleton.api",
+             "skeleton.jeeves", "skeleton.provider_runtime", "skeleton.ai.runtime.inference",
+             "skeleton.ai.webcrawler.storage", "skeleton.ai.webcrawler.bound_http",
+             "skeleton.ai.webcrawler.research_controller"}
+assert not unrelated.intersection(sys.modules), unrelated.intersection(sys.modules)
+with patch.object(skeleton, "import_module") as load:
+    assert not hasattr(skeleton, "ai.webcrawler")
+    assert not hasattr(skeleton, "unregistered_plane")
+    load.assert_not_called()
+""", str(Path(__file__).resolve().parents[1])],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_crawler_exports_resolve_to_existing_owners(self):
+        from skeleton.ai import webcrawler
+        from skeleton.ai.webcrawler.bound_http import SocketBoundFetcher
+        from skeleton.ai.webcrawler.research_controller import choose_next_action
+        from skeleton.ai.webcrawler.source_dependence import source_dependence
+        from skeleton.ai.webcrawler.storage import SqliteCrawlStore
+
+        self.assertIs(webcrawler.SocketBoundFetcher, SocketBoundFetcher)
+        self.assertIs(webcrawler.SqliteCrawlStore, SqliteCrawlStore)
+        self.assertIs(webcrawler.choose_next_action, choose_next_action)
+        self.assertIs(webcrawler.source_dependence, source_dependence)
+        self.assertIn("SocketBoundFetcher", webcrawler.__all__)
+        self.assertIn("choose_next_action", dir(webcrawler))
+        self.assertNotIn("choose_next_action", webcrawler.__all__)
+        with patch.object(webcrawler, "_crawler_import_module") as load:
+            self.assertFalse(hasattr(webcrawler, "unregistered_controller"))
+            load.assert_not_called()
+
     def test_complex_and_large_inputs_require_worker(self):
         self.assertTrue(requires_isolation("application/json", 100))
         self.assertTrue(requires_isolation("text/html", 65537))

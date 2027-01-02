@@ -71,3 +71,40 @@ def test_binding_is_deterministic():
 def test_binding_requires_authorization():
     with pytest.raises(PermissionError):
         bind_provenance_independence((), (), authorized=False)
+
+
+def test_review_page_groups_repeated_quotations_and_documents_without_disclosing_unrelated_rows():
+    from skeleton.ai.webcrawler.dragon_truth_review import ReviewedPassage, review_passages
+
+    def row(name, path, doc_hash, quote):
+        return ReviewedPassage(name, "https://example.org/" + path, doc_hash * 64,
+                                "Released in 2001, 2003 and 2005", quote)
+
+    rows = (
+        row("a", "alpha", "a", "Notes from 2001 through 2005."),
+        row("b", "bravo", "a", "An unrelated part of the same page."),
+        row("c", "third", "c", "NOTES  from 2001 through 2005."),
+        row("d", "third?ref=indirect", "d", "An updated edition from 2003."),
+        row("e", "fifth", "e", "No direct evidence here."),
+    )
+    result = review_passages(rows, authorized=True)
+    assert result["a"]["related"] == ["b", "c", "d"]
+    assert result["a"]["reasons"] == ["canonical_origin", "identical_content", "shared_lineage"]
+    assert result["a"]["statement_only_years"] == [2003]
+    assert result["d"]["statement_only_years"] == [2001, 2005]
+    assert result["e"]["related"] == [] and result["e"]["reasons"] == []
+    assert review_passages(tuple(reversed(rows)), authorized=True) == result
+    scoped = review_passages((rows[0], rows[4]), authorized=True)
+    assert scoped["a"]["related"] == [] and "b" not in scoped
+    with pytest.raises(PermissionError):
+        review_passages(rows, authorized=False)
+    with pytest.raises(ValueError):
+        review_passages((rows[0], rows[0]), authorized=True)
+    with pytest.raises(ValueError, match="limit"):
+        review_passages(rows * 2, authorized=True)
+
+
+def test_review_years_match_the_browser_for_mixed_digit_scripts():
+    from skeleton.ai.webcrawler.temporal_semantics import explicit_years
+
+    assert explicit_years("1990-2002, 1990, 20٢٣, ١2007, 2008٤ and 2022.") == (1990, 2002, 2022)

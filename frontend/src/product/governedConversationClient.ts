@@ -1,7 +1,7 @@
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import api, { type ApiResult } from '../utils/apiClient';
 import { validateConversationProjection } from './conversationProjection';
-import { authHeaders } from '../auth/gameforgeAuth';
+import { authHeaders, getAuthToken } from '../auth/gameforgeAuth';
 import { ChatClientError, chatApiError } from './chatErrors';
 import { normalizeChatCooperation, type ChatCooperationPolicy, type ChatCooperationSummary } from './chatCooperation';
 
@@ -352,15 +352,54 @@ export async function requestConversationDeletion(
   thread: ConversationThread,
   input: ConversationRequestOptions = {},
 ): Promise<ConversationThread> {
-  const path = '/api/v1/conversations/' + encodeURIComponent(thread.thread_id)
-    + '?expected_thread_version=' + encodeURIComponent(String(thread.version));
+  validateConversationThread(thread);
+  if ([thread.tenant_id, thread.owner_id].some(value => typeof value !== 'string' || !value || value.trim() !== value || value.length > 512)) {
+    invalidConversation('The conversation owner could not be confirmed before deletion. Reopen it before retrying Delete.');
+  }
+  const expected = { threadId: thread.thread_id, tenantId: thread.tenant_id, ownerId: thread.owner_id, version: thread.version };
+  const path = '/api/v1/conversations/' + encodeURIComponent(expected.threadId)
+    + '?expected_thread_version=' + encodeURIComponent(String(expected.version));
   const data = await requireData(
-    api.delete<{ thread: ConversationThread }>(path, requestOptions(input)),
-    'Could not request conversation deletion.',
+    api.delete<{ thread: ConversationThread; deletion_state: string; complete: boolean }>(path, requestOptions(input)),
+    'Conversation deletion is not confirmed. Keep this conversation and retry Delete when it is ready.',
   );
-  return data.thread;
+  const deleted = validateConversationThread(data.thread, expected.threadId);
+  if (data.complete !== true || data.deletion_state !== 'deleted' || deleted.state !== 'deleted'
+    || deleted.tenant_id !== expected.tenantId || deleted.owner_id !== expected.ownerId
+    || deleted.version < expected.version) invalidConversation('The server did not confirm complete deletion of this conversation. Keep it for recovery and retry Delete.');
+  return deleted;
 }
 
+
+export type ConversationMemoryReference = { memory_id: string; namespace: string };
+
+/** Parse only the existing engine receipt format, never answer prose. */
+export function canonicalMemoryReferenceId(reference: string): string | null {
+  return typeof reference === 'string' && reference.startsWith('memory:') && UUID.test(reference.slice(7))
+    ? reference.slice(7) : null;
+}
+
+export async function resolveAssistantMemoryReference(reference: string, input: ConversationRequestOptions = {}): Promise<ConversationMemoryReference> {
+  const memoryId = canonicalMemoryReferenceId(reference);
+  if (!memoryId) throw new ChatClientError('This memory reference cannot be selected.', { kind: 'validation' });
+  const token = getAuthToken();
+  // Our opt-in writes assistant memory. Require an actual canonical lookup;
+  // neither a reference nor a client namespace grants access to the record.
+  const guard = await requireData(api.get<Record<string, unknown>>(
+    '/api/ai/memory/' + encodeURIComponent(memoryId) + '/retirement?namespace=assistant',
+    { ...requestOptions(input), timeoutMs: 10000, maxResponseChars: 16384 },
+  ), 'This saved memory is unavailable. It was not selected.');
+  if (token !== getAuthToken()) throw new ChatClientError('Your account changed. Select memory again.', { kind: 'authorization' });
+  if (guard.schema !== 'skeleton.canonical-memory-retirement-guard.v1' || guard.memory_id !== memoryId
+    || guard.namespace !== 'assistant' || guard.state !== 'active'
+    || !Number.isSafeInteger(guard.version) || Number(guard.version) < 1
+    || !Number.isSafeInteger(guard.source_epoch) || Number(guard.source_epoch) < 2 || Number(guard.source_epoch) % 2
+    || guard.expires_at !== null && (typeof guard.expires_at !== 'string'
+      || !Number.isFinite(Date.parse(guard.expires_at)) || Date.parse(guard.expires_at) <= Date.now())) {
+    throw new ChatClientError('The server did not confirm an active owned memory. It was not selected.', { kind: 'protocol', code: 'invalid_memory_reference' });
+  }
+  return { memory_id: memoryId, namespace: guard.namespace };
+}
 
 export type ConversationTurnMemoryPolicy = {
   persist_verified_response?: boolean;
@@ -416,6 +455,7 @@ export async function startConversationTurn(
     idempotencyKey: string;
     context?: string;
     memoryPolicy?: ConversationTurnMemoryPolicy;
+    memoryReferences?: ConversationMemoryReference[];
     signal?: AbortSignal;
     deferred?: boolean;
     headers?: Record<string, string>;
@@ -427,6 +467,12 @@ export async function startConversationTurn(
     cooperation?: ChatCooperationPolicy;
   },
 ): Promise<ConversationTurn> {
+  const references = input.memoryReferences ?? [];
+  if (!Array.isArray(references) || references.length > 8 || references.some(value => !value || !UUID.test(value.memory_id)
+    || typeof value.namespace !== 'string' || !value.namespace || value.namespace.length > 256 || value.namespace !== value.namespace.trim())
+    || new Set(references.map(value => value.namespace + ':' + value.memory_id)).size !== references.length) {
+    throw new ChatClientError('Select up to eight distinct canonical memory records.', { kind: 'validation' });
+  }
   const data = await requireData(
     api.post<ConversationTurn>(
       '/api/ai/chat',
@@ -437,6 +483,7 @@ export async function startConversationTurn(
         expected_thread_version: thread.version,
         context: input.context,
         memory_policy: input.memoryPolicy,
+        memory_references: references.map(value => ({ memory_id: value.memory_id, namespace: value.namespace })),
         provider_id: input.providerId,
         model_id: input.modelId,
         attachment_refs: input.attachmentRefs ?? [],

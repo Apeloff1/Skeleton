@@ -73,7 +73,7 @@ export default function DragonGameCorpusPanel({visible,canWrite}:{visible:boolea
    <Button label="Load source category explorer" disabled={!enabled} press={loadTaxonomy}/>
    {taxonomy&&<View style={s.check}>
     <Text style={s.label}>{taxonomy.source_classes.length} source categories · {taxonomy.families.length} families</Text>
-    <Text style={s.small}>Choose a family, category or language and refresh the selected game's sources.</Text>
+    <Text style={s.small}>Choose a family, category or language and refresh the selected game&apos;s sources.</Text>
     <Button label={!family?'Selected: all families':'All families'} disabled={!enabled} press={()=>{setFamily('');setKind('');setCategoryPage(0);clearFilters();}}/>
     {taxonomy.families.map(f=><Button key={f} label={(family===f?'Selected: ':'')+human(f)} disabled={!enabled} press={()=>{setFamily(f);setKind('');setCategoryPage(0);clearFilters();}}/>)}
     <TextInput accessibilityLabel="Search source categories" value={categoryQuery} onChangeText={v=>{setCategoryQuery(v);setCategoryPage(0);}} editable={enabled} maxLength={64} style={field} placeholder="Filter categories…" placeholderTextColor={C.muted}/>

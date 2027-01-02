@@ -76,6 +76,10 @@ jobs:
           ./scripts/windows/bootstrap.ps1 -NonInteractive -Provider none -DataRoot $env:SKELETON_HOME `
             -PythonPath "${{ steps.python.outputs.python-path }}" -Start
           if ($LASTEXITCODE -ne 0) { throw "bootstrap.ps1 exited $LASTEXITCODE" }
+          # Bind later checks to this exact launch without publishing the receipt.
+          $receipt = Join-Path $env:SKELETON_HOME 'run\api.pid'
+          $digest = (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash
+          "BOOTSTRAP_RECEIPT_SHA256=$digest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Verify config and secret custody
         shell: pwsh
@@ -94,6 +98,10 @@ jobs:
         run: |
           ./scripts/windows/skeleton.ps1 status -DataRoot $env:SKELETON_HOME
           if ($LASTEXITCODE -ne 0) { throw "status exited $LASTEXITCODE" }
+          $receipt = Join-Path $env:SKELETON_HOME 'run\api.pid'
+          if ((Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -cne $env:BOOTSTRAP_RECEIPT_SHA256) {
+            throw 'The bootstrap process receipt changed after the launching shell exited.'
+          }
           ./scripts/windows/skeleton.ps1 doctor -Json -DataRoot $env:SKELETON_HOME
           if ($LASTEXITCODE -ne 0) { throw "doctor exited $LASTEXITCODE" }
 
@@ -140,7 +148,7 @@ jobs:
           if ($result.FailedCount -gt 0 -or $result.PassedCount -eq 0) { throw "Pester failed: $($result.FailedCount) failed, $($result.PassedCount) passed" }
 
       - name: Set up Node for the Studio browser journey
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -162,10 +170,23 @@ jobs:
           npx --no-install playwright test --config playwright.local-studio.config.mjs
           if ($LASTEXITCODE -ne 0) { throw "Studio E2E exited $LASTEXITCODE" }
 
+      - name: Verify the original runtime still serves Studio
+        shell: pwsh
+        run: |
+          ./scripts/windows/skeleton.ps1 status -DataRoot $env:SKELETON_HOME
+          if ($LASTEXITCODE -ne 0) { throw "final status exited $LASTEXITCODE" }
+          $receipt = Join-Path $env:SKELETON_HOME 'run\api.pid'
+          if ((Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -cne $env:BOOTSTRAP_RECEIPT_SHA256) {
+            throw 'Another runtime replaced the API during qualification.'
+          }
+
       - name: Stop the API
         if: always()
         shell: pwsh
-        run: ./scripts/windows/skeleton.ps1 stop -DataRoot $env:SKELETON_HOME
+        run: |
+          ./scripts/windows/skeleton.ps1 stop -DataRoot $env:SKELETON_HOME
+          if ($LASTEXITCODE -ne 0) { throw "stop exited $LASTEXITCODE" }
+          if (Test-Path -LiteralPath (Join-Path $env:SKELETON_HOME 'run\api.pid')) { throw 'The API receipt was not retired.' }
 
       - name: Upload logs and generated games
         if: always()

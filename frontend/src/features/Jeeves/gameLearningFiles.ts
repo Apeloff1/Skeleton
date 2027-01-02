@@ -48,17 +48,27 @@ export async function saveLearningExport(file: { filename: string; mimeType: str
 }
 
 /** Save only content-checked bounded native artifacts returned by their authorized producer. */
-export async function saveLearningBinary(filename: string, bytes: Uint8Array, maxBytes: number = 16 * 1024 * 1024): Promise<void> {
-  if (![16 * 1024 * 1024, 64 * 1024 * 1024].includes(maxBytes) || !bytes.byteLength || bytes.byteLength > maxBytes) throw new Error('This build artifact exceeds the device export limit.');
+export async function saveLearningBinary(
+  filename: string, bytes: Uint8Array, maxBytes: number = 16 * 1024 * 1024,
+  isCurrent: () => boolean = () => true,
+): Promise<void> {
+  if (!isCurrent()) throw new Error('The export session ended.');
+  if (![512 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024].includes(maxBytes) || !bytes.byteLength || bytes.byteLength > maxBytes) throw new Error('This build artifact exceeds the device export limit.');
   const name = filename.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^\.+/, '').slice(0, 160) || 'game-build.bin';
+  const mimeType = name.endsWith('.zip') ? 'application/zip' : 'application/octet-stream';
   if (Platform.OS === 'web') {
-    const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: 'application/octet-stream' })); const link = document.createElement('a');
+    const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: mimeType })); const link = document.createElement('a');
     try { link.href = url; link.download = name; document.body.appendChild(link); link.click(); }
     finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); } return;
   }
   if (!FileSystem.cacheDirectory || !await Sharing.isAvailableAsync() || typeof btoa !== 'function') throw new Error('Artifact sharing is unavailable on this device.');
   let raw = ''; for (let offset = 0; offset < bytes.byteLength; offset += 16384) raw += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
   const uri = FileSystem.cacheDirectory + Date.now() + '-' + name;
-  try { await FileSystem.writeAsStringAsync(uri, btoa(raw), { encoding: FileSystem.EncodingType.Base64 }); await Sharing.shareAsync(uri, { mimeType: 'application/octet-stream', dialogTitle: 'Save native game build' }); }
+  if (!isCurrent()) throw new Error('The export session ended.');
+  try {
+    await FileSystem.writeAsStringAsync(uri, btoa(raw), { encoding: FileSystem.EncodingType.Base64 });
+    if (!isCurrent()) throw new Error('The export session ended.');
+    await Sharing.shareAsync(uri, { mimeType, dialogTitle: 'Save game build' });
+  }
   finally { await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined); }
 }

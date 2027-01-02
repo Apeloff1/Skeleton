@@ -3,14 +3,14 @@
   "id": "constraints_23",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 23",
+  "objective": "Filter a list and use a specified separator.",
   "steps": [
     {
-      "prompt": "Wrap the exact lowercase word \"willow\" in square brackets. Reply only with the bracketed word.",
+      "prompt": "Given 3, 8, 2, 5, 4, keep only the even numbers in their original order. Reply using a single vertical bar between values, with no spaces or other text.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "[willow]"
+          "expected": "8|2|4"
         }
       ],
       "intermediate": false

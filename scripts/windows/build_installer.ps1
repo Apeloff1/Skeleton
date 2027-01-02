@@ -84,11 +84,14 @@ if (-not $SourceManifest.required_paths) {
 $RuntimePaths = @(
     ".dockerignore",
     "Dockerfile.dockerignore",
+    "Dockerfile.guarded",
+    "Dockerfile.guarded.dockerignore",
     ".env.example",
     "Dockerfile",
     "README.md",
     "docker-compose.yml",
     "docker-compose.hot.yml",
+    "docker-compose.guarded.yml",
     "pyproject.toml",
     "requirements.txt",
     "backend",
@@ -113,6 +116,9 @@ $RuntimePaths = @(
     "docs/AI_APP_CONSTRUCTION_MANUAL.md",
     # Lifecycle refusals must point to recovery guidance in the installed payload.
     "docs/APP_ASSEMBLY.md",
+    "docs/GAME_CREATOR_CLI.md",
+    # Installed guarded-role commands must retain their exact public guide.
+    "docs/install",
     "docs/ai/FIRST_INSTALL_AI_AND_CRAWLER.md",
     "docs/ai/LOCAL_CODING_PROFILE.md",
     "machine/manifest.json",
@@ -264,7 +270,8 @@ if ($PathBudgetViolations.Count -gt 0) {
 }
 
 Write-Host "==> Building standalone Skeleton.exe"
-& python -m pip install --disable-pip-version-check --no-input "pyinstaller==6.22.3" "pydantic>=2.14.0,<3" "pydantic-settings>=2.15.0,<3"
+$NativeDependencies = Join-Path $PayloadDir "packaging\windows\native-constraints.txt"
+& python -m pip install --disable-pip-version-check --no-input --requirement $NativeDependencies "pyinstaller==6.22.3" "pydantic[email]>=2.14.4,<3"
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller/runtime dependency installation failed"
 }
@@ -280,7 +287,18 @@ $PyInstallerArgs = @(
     "--workpath", $LauncherWork,
     "--specpath", $LauncherSpec,
     "--paths", $PayloadDir,
+    "--additional-hooks-dir", (Join-Path $PayloadDir "packaging\windows\hooks"),
     "--collect-data", "skeleton.app",
+    "--collect-data", "skeleton.ai.game_builder",
+    "--hidden-import", "skeleton.app.creator_desktop",
+    # Jeeves save support resolves its snapshot serializers via import_module.
+    "--hidden-import", "skeleton.persistence.snapshots",
+    "--collect-data", "skeleton.forge",
+    "--hidden-import", "skeleton.forge.expedition_profiles",
+    "--collect-data", "skeleton.audio.eras.caps",
+    "--collect-submodules", "skeleton.audio.eras.caps",
+    "--collect-data", "skeleton.cue.gb46.caps",
+    "--collect-submodules", "skeleton.cue.gb46.caps",
     "--hidden-import", "skeleton.app.health",
     "--hidden-import", "skeleton.app.installer",
     "--hidden-import", "skeleton.app.preloader",
@@ -364,6 +382,120 @@ if ($LASTEXITCODE -ne 0) {
 $ConsoleExe = Join-Path $LauncherDist "SkeletonOffline.exe"
 if (-not (Test-Path -LiteralPath $ConsoleExe)) {
     throw "Expected offline console not found: $ConsoleExe"
+}
+# Check that the frozen build can actually reach both generator graphs.
+# All commands run without a model, project input or web connection.
+& $ConsoleExe creator --check
+if ($LASTEXITCODE -ne 0) { throw "Frozen desktop game builder could not open" }
+$ExpeditionZip = Join-Path $BuildRoot "jeeves-sample.zip"
+& $ConsoleExe expedition --seed 84 --rooms 5 --godot --out $ExpeditionZip --json | Out-Null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ExpeditionZip -PathType Leaf)) {
+    throw "Frozen Jeeves expedition replay or ZIP publication failed"
+}
+# Verify the installed command graphs and actual outputs. A missing evidence
+# section must keep release certification closed even when simulation succeeds.
+$QualityJson = & $ConsoleExe quality-lab $ExpeditionZip --trusted-local-operator --json
+if ($LASTEXITCODE -ne 0) { throw "Frozen Jeeves project review failed" }
+$Quality = $QualityJson | ConvertFrom-Json
+if ($Quality.source_sha256 -ne (Get-FileHash -LiteralPath $ExpeditionZip -Algorithm SHA256).Hash -or
+    $Quality.release_certified -ne $false -or $Quality.simulation.extracted -ne $true) {
+    throw "Frozen Jeeves review did not match the generated expedition"
+}
+$EncounterJson = & $ConsoleExe encounter-lab --seed 9 --route direct --json
+if ($LASTEXITCODE -ne 0 -or ($EncounterJson | ConvertFrom-Json).status -cne "escaped") {
+    throw "Frozen encounter replay failed"
+}
+$TradeJson = & $ConsoleExe economy-lab --json
+if ($LASTEXITCODE -ne 0 -or ($TradeJson | ConvertFrom-Json).status -cne "traded") {
+    throw "Frozen crafting and market simulation failed"
+}
+$VoyageJson = & $ConsoleExe frontier-voyage preview --json
+if ($LASTEXITCODE -ne 0 -or ($VoyageJson | ConvertFrom-Json).receipt.result.won -ne $true) {
+    throw "Frozen voyage did not reach its destination"
+}
+$TimesPath = Join-Path $BuildRoot "timer-sample.json"
+$TimesSample = @{
+    schema = "skeleton.room.times.v1"
+    project_sha256 = $Quality.source_sha256
+    activity = 0
+    target_ms = 2000
+    times_ms = @(1800, 2000, 2500, 1900)
+}
+[IO.File]::WriteAllText($TimesPath, ($TimesSample | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+$PacingJson = & $ConsoleExe playtest-times $TimesPath --trusted-local-operator --json
+if ($LASTEXITCODE -ne 0 -or ($PacingJson | ConvertFrom-Json).pacing.on_time_percent -ne 75) {
+    throw "Frozen Game Room timer analysis failed"
+}
+$FieldZip = Join-Path $BuildRoot "jeeves-field.zip"
+$FieldPreview = & $ConsoleExe mechanic-game combat --variant 2 --genre puzzle --out $FieldZip --json
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $FieldZip -PathType Leaf)) {
+    throw "Frozen Mechanic Lab rule resolution or Godot export failed"
+}
+$FieldReceipt = $FieldPreview | ConvertFrom-Json
+if ($FieldReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $FieldZip -Algorithm SHA256).Hash -or
+    $FieldReceipt.input.family -cne "combat" -or $FieldReceipt.input.variant -ne 2) {
+    throw "Frozen Mechanic Lab output did not match the selected rule"
+}
+foreach ($Workshop in @("sprite", "mesh", "frontier", "delve", "quest", "arcade", "tides", "sky")) {
+    $WorkshopZip = Join-Path $BuildRoot "$Workshop-sample.zip"
+    $WorkshopPreview = & $ConsoleExe workshop $Workshop --trusted-local-operator --out $WorkshopZip --json
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $WorkshopZip -PathType Leaf)) {
+        throw "Frozen workshop export failed for $Workshop"
+    }
+    $WorkshopReceipt = $WorkshopPreview | ConvertFrom-Json
+    if ($WorkshopReceipt.workshop -cne $Workshop -or -not $WorkshopReceipt.saved -or
+        $WorkshopReceipt.archive_sha256 -ne (Get-FileHash -LiteralPath $WorkshopZip -Algorithm SHA256).Hash) {
+        throw "Frozen workshop verification failed for $Workshop"
+    }
+}
+$CollectionPath = Join-Path $BuildRoot "Game-Room.html"
+$CollectionArgs = @("collection", $ExpeditionZip, "--trusted-local-operator", "--json")
+$CollectionPreview = & $ConsoleExe @CollectionArgs
+if ($LASTEXITCODE -ne 0) { throw "Frozen Game Room preview failed" }
+$CollectionDigest = ($CollectionPreview | ConvertFrom-Json).plan_sha256
+$CollectionResult = & $ConsoleExe @CollectionArgs --accept-plan $CollectionDigest --out $CollectionPath
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $CollectionPath -PathType Leaf) -or
+    ($CollectionResult | ConvertFrom-Json).file_sha256 -ne (Get-FileHash -LiteralPath $CollectionPath -Algorithm SHA256).Hash) {
+    throw "Frozen Game Room export failed"
+}
+$RemixPath = Join-Path $BuildRoot "Frontier-Editor.html"
+$RemixArgs = @("workshop", "frontier", "--editor", "--trusted-local-operator", "--out", $RemixPath, "--json")
+$RemixResult = & $ConsoleExe @RemixArgs
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $RemixPath -PathType Leaf)) {
+    throw "Frozen campaign editor export failed"
+}
+$RemixReceipt = $RemixResult | ConvertFrom-Json
+if (-not $RemixReceipt.saved -or $RemixReceipt.editor_sha256 -ne (Get-FileHash -LiteralPath $RemixPath -Algorithm SHA256).Hash) {
+    throw "Frozen campaign editor digest mismatch"
+}
+$DragonArgs = @("dragon-game", "--trusted-local-operator", "--original", "--genre", "exploration", "--rooms", "4", "--json")
+$DragonPreview = & $ConsoleExe @DragonArgs
+if ($LASTEXITCODE -ne 0) { throw "Frozen Dragon original preview failed" }
+$Plan = ($DragonPreview | ConvertFrom-Json).plan_digest
+if ($Plan -notmatch '^[a-f0-9]{64}$') { throw "Unexpected Dragon preview digest" }
+$DragonZip = Join-Path $BuildRoot "dragon-sample.zip"
+& $ConsoleExe @DragonArgs --accept-plan $Plan --out $DragonZip | Out-Null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $DragonZip -PathType Leaf)) {
+    throw "Frozen Dragon plan replay or ZIP publication failed"
+}
+& $ConsoleExe story --list --json | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Frozen story catalog could not be opened" }
+$WorldProject = "studio_arena_fighting_glacial_fjord"
+$WorldPreview = & $ConsoleExe world-tools --trusted-local-operator --example $WorldProject
+if ($LASTEXITCODE -ne 0) { throw "Frozen Jeeves world preview failed" }
+$WorldProof = $WorldPreview | ConvertFrom-Json
+if ($WorldProof.proof_digest -cnotmatch '^[a-f0-9]{64}$' -or
+    $WorldProof.file_write_performed -ne $false -or
+    $WorldProof.graph.steps[0].request.arguments.project_id -cne $WorldProject) {
+    throw "Frozen Jeeves world preview did not verify the requested project"
+}
+$ScenePreview = & $ConsoleExe scene-schedule --trusted-local-operator --project $WorldProject --example
+if ($LASTEXITCODE -ne 0) { throw "Frozen scene schedule preview failed" }
+$SceneProof = $ScenePreview | ConvertFrom-Json
+if ($SceneProof.schedule_digest -cnotmatch '^[a-f0-9]{64}$' -or
+    $SceneProof.file_write_performed -ne $false -or $SceneProof.replay_verified -ne $true -or
+    $SceneProof.project_id -cne $WorldProject -or $SceneProof.scene_count -lt 1) {
+    throw "Frozen scene schedule did not replay the requested project"
 }
 Copy-Item -LiteralPath $ConsoleExe -Destination (Join-Path $PayloadDir "SkeletonOffline.exe") -Force
 } finally {

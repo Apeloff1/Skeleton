@@ -5,6 +5,7 @@ live event sounds and enriched game rendering, plus game balancing reports.
 No third-party assets or downloaded executable code.
 """
 from __future__ import annotations
+from base64 import b64encode
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -19,7 +20,7 @@ from .game_scale_assets import (
 )
 from .game_scale_balancing import evaluate_game_balance,PlayBalance
 from .game_scale_campaign import Campaign,export_campaign_archive
-from .game_scale_studio import generate_level_studio
+from .game_scale_studio import generate_level_studio, studio_map
 from .game_scale_live_systems import integrate_live_progression
 from .game_scale_feedback import instrument_playable_telemetry
 from .game_scale_playable_systems import integrate_advanced_gameplay
@@ -100,9 +101,32 @@ function sprite(kind,x,y,w,h){
         html=html.replace(before,after)
     return html
 
+def standalone_game_html(html: str, assets: tuple[tuple[str, bytes], ...]) -> str:
+    """Make the editor's sandbox and downloaded HTML independent of the ZIP."""
+    sources = {}
+    for path, payload in assets:
+        if path in ("assets/hero.svg", "assets/enemy.svg", "assets/collectible.svg", "assets/portal.svg"):
+            mime = "image/svg+xml"
+        elif path in {f"assets/{name}.wav" for name in _SOUNDS}:
+            mime = "audio/wav"
+        else:
+            continue
+        sources[path] = f"data:{mime};base64," + b64encode(payload).decode("ascii")
+    if len(sources) != 4 + len(_SOUNDS):
+        raise ValueError("incomplete standalone game assets")
+    html = html.replace("const art={};", "const embeddedAssets=" + json.dumps(sources) + ";const art={};", 1)
+    for ext in ("svg", "wav"):
+        key = f'"assets/"+kind+".{ext}"'
+        if key not in html:
+            raise ValueError("missing asset loader")
+        html = html.replace(key, f"embeddedAssets[{key}]", 1)
+    return html
+
+
 # Real enriched build: alternative to the baseline HTML5 ZIP.
 def build_enhanced_game(blueprint:GameBlueprint, *,
-                        theme:str="fantasy")->EnhancedGame:
+                        theme:str="fantasy", source_blueprint: str | None = None,
+                        include_godot: bool = False)->EnhancedGame:
     if blueprint.engine not in ("web","phaser"):
         raise ValueError("enriched Canvas build requires web target")
     underlying=build_playable_web_game(blueprint)
@@ -113,7 +137,8 @@ def build_enhanced_game(blueprint:GameBlueprint, *,
     )
     report=evaluate_game_balance(blueprint)
     # Studio map edits must not retain the original level's telemetry ID.
-    studio=generate_level_studio(blueprint,game_html=html)
+    studio=generate_level_studio(blueprint,game_html=standalone_game_html(html, assets),
+                                 source_blueprint=source_blueprint)
     html=instrument_playable_telemetry(html,blueprint)
     html=html.replace(
         '<script>',
@@ -130,7 +155,27 @@ def build_enhanced_game(blueprint:GameBlueprint, *,
         "theme":theme,
         "schema":"skeleton.game.expanded_project.v1",
     }
+    controls = "WASD move" if blueprint.genre=="exploration" else "A/D move, Space jump"
+    if "dash" in blueprint.mechanics:
+        controls += ", Shift dash"
+    native_files = []
+    instructions = ""
+    if include_godot:
+        from .game_godot_export import compile_godot_project
+
+        project = compile_godot_project(blueprint)
+        native_files.extend(("godot/" + path, data) for path, data in project.files)
+        description["godot_project"] = {"entry": "godot/project.godot", "sha256": project.fingerprint}
+        instructions = (
+            "Open godot/project.godot in Godot 4 and press F5 for the native adaptation. "
+            "It uses the same map, movement settings and objectives. The shop and ranged combat are Web features.\n"
+            "Use Export Map in studio.html to save game-level.json. To rebuild the ZIP with the edited map, "
+            "repeat the same dragon-game preview with --map game-level.json, review the new digest, then "
+            "supply --accept-plan and a fresh --out filename.\n"
+        )
     files=[
+        ("game-level.json", json.dumps(studio_map(blueprint, source_blueprint=source_blueprint),
+                                      sort_keys=True, indent=2).encode()),
         ("index.html",html.encode()),
         ("studio.html",studio.encode()),
         ("scene.json",json.dumps(underlying.scene,sort_keys=True,indent=2).encode()),
@@ -139,9 +184,10 @@ def build_enhanced_game(blueprint:GameBlueprint, *,
             f"# {blueprint.title}\nOriginal 2D game with procedurally generated SVGs "
             "and synthesized WAV sounds.\n"
             "Unpack all files, then open index.html.\n"
-            "A/D move, Space jump, Shift dash, J attack, P pause, R restart.\n"
-            "Research source identifiers are in scene.json.\n"
+            f"{controls}, J attack, F shoot, H heal, P pause, R restart.\n"
+            "Research source identifiers are in scene.json.\n" + instructions
         ).encode()),
+        *native_files,
         *assets,
     ]
     output=BytesIO()

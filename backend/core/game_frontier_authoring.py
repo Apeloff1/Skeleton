@@ -6,9 +6,15 @@ Studio creates actual map, NPC, event, quest and native game content.
 """
 from __future__ import annotations
 
+import asyncio
+import json
+import os
+from pathlib import Path
+import sqlite3
+import threading
 from typing import Any, Mapping
 
-from core.game_learning import GameLearningError, _digest, workspace
+from core.game_learning import GameLearningError, _digest, _json, workspace
 from skeleton.forge.game_frontier_studio import StudioError, compile_studio_expedition
 from skeleton.forge.game_frontier_studio_authoring import (
     AUTHORING_ACTIONS, apply_authoring_batch, authored_summary,
@@ -18,6 +24,12 @@ from skeleton.forge.game_frontier_studio_document import (
     authored_document, create_authoring_project, load_authored_document,
 )
 from skeleton.jeeves.game_frontier_expedition_generation import ArchipelagoProfile
+
+from skeleton.kernel.game_save_plane import ChunkReceiptStore, GameSavePlane, SavePlaneError
+from skeleton.persistence.game_save_sqlite import (
+    SqliteCheckpointStore, SqliteReplayJournal, check_replay_capacity,
+    game_save_transaction, open_game_save_db,
+)
 
 SOURCE_PATH = "game/editor/frontier_studio.json"
 
@@ -348,3 +360,192 @@ async def audit_walkable_routes(scope: Mapping[str, str], project_id: str,
         "source_version": owner["version"],
         "verified_against_authoritative_source": True,
     }
+
+
+# Player progress is separate from editable source. The workspace still owns
+# access, including the source-rights and revision checks in _source.
+GAME_SAVE_DB_ENV = "SKELETON_GAME_SAVE_DB"
+_SAVE_DB = Path(__file__).resolve().parents[1] / "data" / "game_frontier.sqlite3"
+_save_connection: sqlite3.Connection | None = None
+_save_lock = threading.Lock()
+_save_capacity = threading.BoundedSemaphore(8)
+
+
+def _reset_save_plane() -> None:
+    """Release the handle; subsequent operations reload committed state."""
+    global _save_connection
+    with _save_lock:
+        if _save_connection is not None:
+            _save_connection.close()
+            _save_connection = None
+
+
+def _save_prefix(scope: Mapping[str, str], project_id: str) -> str:
+    parts = (scope["tenant_id"], scope["owner_id"], project_id)
+    # Retain unambiguous GF-B keys. A slash in any original scope field
+    # cannot alias another tenant/project in the escaped namespace.
+    if any("/" in value for value in parts):
+        return "gf-b2:" + _digest(parts) + "/"
+    return "/".join(parts) + "/"
+
+
+def _save_operation(prefix: str, name: str, operation, write: bool) -> dict:
+    global _save_connection
+    try:
+        with _save_lock:
+            if _save_connection is None:
+                path = os.environ.get(GAME_SAVE_DB_ENV)
+                if path is None:
+                    _SAVE_DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    path = str(_SAVE_DB)
+                if not path.strip():
+                    raise OSError("invalid game save location")
+                _save_connection = open_game_save_db(path)
+            with game_save_transaction(_save_connection, prefix, write=write):
+                return operation(_save_connection, prefix + name)
+    except (sqlite3.Error, OSError) as exc:
+        raise GameLearningError(
+            "game_save_unavailable", "Game progress storage is unavailable.", 503
+        ) from exc
+    except (KeyError, TypeError, ValueError, RecursionError, OverflowError) as exc:
+        raise SavePlaneError("game progress record is invalid") from exc
+
+
+async def _owned_progress(scope, project_id, name, operation, *, write=False):
+    scope = workspace._scope(scope["tenant_id"], scope["owner_id"])
+    if (not name or len(name) > 128 or name != name.strip() or "/" in name
+            or any(ord(char) < 32 for char in name)):
+        raise GameLearningError("invalid_progress_name", "Choose a valid save slot or replay name.")
+    await _source(scope, project_id)
+    if not _save_capacity.acquire(blocking=False):
+        raise GameLearningError("game_save_busy", "Game progress storage is busy. Retry shortly.", 503)
+    try:
+        task = asyncio.create_task(asyncio.to_thread(
+            _save_operation, _save_prefix(scope, project_id), name, operation, write
+        ))
+        # Cancellation cannot release a worker slot mid-transaction.
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not task.cancelled():
+                task.exception()
+            raise
+    finally:
+        _save_capacity.release()
+    # Access may have changed during SQLite I/O. Never return an old
+    # project's private progress based only on the initial workspace check.
+    await _source(scope, project_id)
+    return result
+
+
+def _progress_number(value, minimum=0, maximum=2**63 - 1):
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise GameLearningError("invalid_progress_range", "Invalid progress range.")
+
+
+async def save_game_state(scope, project_id, slot, sequence, sections, receipts=None):
+    _progress_number(sequence)
+    receipts = [] if receipts is None else receipts
+    if (type(sections) is not dict or len(sections) > 64
+            or any(not key or len(key) > 256 or type(value) is not dict for key, value in sections.items())
+            or type(receipts) is not list or len(receipts) > 10000):
+        raise GameLearningError("invalid_save", "Invalid game state or receipt collection.")
+    payload = _json({"sections": sections, "receipts": receipts}, maximum=1024 * 1024)
+
+    def save(conn, key):
+        request = json.loads(payload)
+        chunks = ChunkReceiptStore()
+        for item in request["receipts"]:
+            if (type(item) is not dict or set(item) != {"chunk_id", "body"}
+                    or type(item["chunk_id"]) is not str or not 1 <= len(item["chunk_id"]) <= 256
+                    or type(item["body"]) is not dict):
+                raise GameLearningError("invalid_receipt", "Invalid chunk receipt.")
+            chunks.put(item["chunk_id"], item["body"])
+        plane = GameSavePlane(store=SqliteCheckpointStore(conn, component=GameSavePlane.COMPONENT_PREFIX + key))
+        checkpoint = plane.save(key, sequence, request["sections"], receipts=chunks if request["receipts"] else None)
+        return {"schema": "skeleton.game.frontier_save.v1", "project_id": project_id,
+                "slot": slot, "sequence": checkpoint.sequence, "seal": checkpoint.seal,
+                "receipt_root": checkpoint.state.get("receipt_root")}
+
+    return await _owned_progress(scope, project_id, slot, save, write=True)
+
+
+async def restore_game_state(scope, project_id, slot, sequence=None, receipt_cursor=0, receipt_limit=100):
+    if sequence is not None:
+        _progress_number(sequence)
+    _progress_number(receipt_cursor)
+    _progress_number(receipt_limit, 1, 500)
+
+    def restore(conn, key):
+        component = GameSavePlane.COMPONENT_PREFIX + key
+        plane = GameSavePlane(store=SqliteCheckpointStore(conn, component=component))
+        sections, receipts = plane.restore(key, sequence=sequence)
+        selected = (plane.store.restore(component) if sequence is None else
+                    next(c for c in plane.store.history(component) if c.sequence == sequence))
+        result = {"schema": "skeleton.game.frontier_restore.v1", "project_id": project_id,
+                  "slot": slot, "sequence": selected.sequence, "seal": selected.seal,
+                  "sections": sections, "backups": list(plane.backups(key)), "receipts": None}
+        if receipts is not None:
+            page = receipts.page(cursor=receipt_cursor, limit=receipt_limit)
+            result["receipts"] = {
+                "items": [{"chunk_id": item.chunk_id, "digest": item.digest, "body": item.body}
+                          for item in page.items],
+                "next_cursor": page.next_cursor, "total": page.total, "root": receipts.root(),
+            }
+        return result
+
+    return await _owned_progress(scope, project_id, slot, restore)
+
+
+async def record_replay_frames(scope, project_id, stream, frames):
+    if type(frames) is not list or not 1 <= len(frames) <= 4096:
+        raise GameLearningError("invalid_replay", "Submit between 1 and 4096 frames.")
+    payload = _json(frames, maximum=1024 * 1024)
+
+    def record(conn, key):
+        check_replay_capacity(conn, key)
+        journal = SqliteReplayJournal(conn, key)
+        for item in json.loads(payload):
+            if type(item) is not dict or set(item) != {"frame", "event"} or type(item["event"]) is not dict:
+                raise GameLearningError("invalid_frame", "Invalid replay frame.")
+            _progress_number(item["frame"])
+            _json(item["event"], maximum=16384)
+            journal.append(item["frame"], item["event"])
+        check_replay_capacity(conn, key)
+        return {"stream": stream, "head_digest": journal.head_digest(), "frames": len(journal.frames())}
+
+    return await _owned_progress(scope, project_id, stream, record, write=True)
+
+
+async def replay_frames(scope, project_id, stream, after=-1, upto=None, context_upto=None, limit=512):
+    _progress_number(after, -1)
+    _progress_number(limit, 1, 512)
+    if upto is not None:
+        _progress_number(upto, max(0, after))
+    if context_upto is not None:
+        _progress_number(context_upto)
+
+    def read(conn, key):
+        check_replay_capacity(conn, key)
+        journal = SqliteReplayJournal(conn, key)
+        frames = []
+        next_after = None
+        for frame, event in journal.frames(after=after):
+            if upto is not None and frame > upto:
+                break
+            if len(frames) == limit:
+                next_after = frames[-1]["frame"]
+                break
+            frames.append({"frame": frame, "event": event})
+        return {"stream": stream, "frames": frames, "next_after": next_after,
+                "ai_context": journal.ai_context(upto=upto if context_upto is None else context_upto),
+                "head_digest": journal.head_digest()}
+
+    return await _owned_progress(scope, project_id, stream, read)

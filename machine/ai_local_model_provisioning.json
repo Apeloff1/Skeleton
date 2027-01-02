@@ -3,6 +3,15 @@
   "status": "implementation_candidate",
   "owner": "existing skeleton.app installer and canonical local deployment owner",
   "implementation": "scripts/provision_local_ai.py",
+  "resident_server": {
+    "selection": "Explicit --include-server only, from the same exact SHA-pinned b11429 archive; completion-only installations remain unchanged and are never extended in place.",
+    "archive_member": "llama-b11429/llama-server",
+    "path": "runtime/llama-server",
+    "bytes": 17864,
+    "sha256": "5faf410bbbc00a1b94b09ee01623699f255365628dfa73b1ee552d9e52a2231d",
+    "runtime_archive_sha256": "f6d25dde8f51133143d1453da4fd5f73b145127177612a283bf7995957af3392",
+    "qualification": "Artifact preparation only; no server launch, tokenizer attestation, inference, application activation or model-quality approval. Exact server bytes were inspected from the pinned archive before any native use."
+  },
   "deployment_authority": "skeleton/ai/runtime/inference/deployment.py:LocalModelDeployment",
   "entrypoint": "python scripts/provision_local_ai.py --target linux-x86_64-glibc --profile chat --download --output ./data/local-ai",
   "network": "Explicit operator-only acquisition selects one revision-pinned public Apache-2.0 Qwen model from the declared chat/coding profiles and the same fixed HTTPS llama.cpp b11429 Ubuntu x64 MIT runtime. Existing proxy and CA environment remain in effect. No credentials, arbitrary URLs, inference, service startup or browser download authority.",

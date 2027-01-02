@@ -21,6 +21,7 @@ from typing import Any
 from skeleton.ai.runtime.operational_ai.deployment.install.doctor import (
     inspect_installed_model, InstalledModelReport,
 )
+from skeleton.ai.runtime.operational_ai.laptop_runtime.device_admission import admit
 from skeleton.ai.runtime.operational_ai.laptop_runtime.device_observer import inspect_device
 from skeleton.ai.runtime.operational_ai.orchestration.execution_spine.contracts import Identity
 from skeleton.ai.runtime.operational_ai.orchestration.execution_spine.database import SpineDatabase
@@ -201,10 +202,11 @@ def inspect_laptop(
             or observed.get("measurement_only") is not True
             or observed.get("qualified_device") is not False):
             raise NativeLaptopHold("device observer invented a qualification")
-        available_mem=observed.get("memory_available_bytes")
-        available_disk=observed.get("state_storage_available_bytes")
-        exact_integer(available_mem,maximum=2**53-1)
-        exact_integer(available_disk,maximum=2**53-1)
+        # A zero baseline returns validated totals, including cgroup limits.
+        # Check the actual floors independently to retain both remediation codes.
+        capacity=admit(observed,minimum_available_memory=0,minimum_state_bytes=0)
+        available_mem=capacity["memory_headroom_bytes"]
+        available_disk=capacity["storage_headroom_bytes"]
         mem_floor=available_mem>=minimum_available_ram_bytes
         disk_floor=available_disk>=minimum_available_disk_bytes
         if not mem_floor:

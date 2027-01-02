@@ -27,16 +27,26 @@ class ProductionSameOriginTests(unittest.TestCase):
             self.assertIn(name + "=$" + name, production)
 
     def test_explicit_override_and_browser_fallback_remain_wired(self):
-        self.assertIn("if (explicit) return explicit;", self.resolver)
+        self.assertIn("if (explicit) return allowedInstalledEndpoint(explicit) ? explicit : '';", self.resolver)
         self.assertIn("const sameOrigin = browserOrigin();", self.resolver)
         self.assertIn("if (sameOrigin) return sameOrigin;", self.resolver)
         self.assertIn("Platform.OS !== 'web'", self.resolver)
         self.assertIn("if (!origin || origin.startsWith('file:')) return '';", self.resolver)
 
     def test_ingress_separates_backend_and_engine(self):
-        self.assertRegex(self.nginx, r"location \\^~ /api/ \\{\\s*proxy_pass http://application_backend;")
-        self.assertRegex(self.nginx, r"location \\^~ /api/v1/ \\{\\s*proxy_pass http://application_engine;")
+        self.assertRegex(self.nginx, r"location \^~ /api/ \{\s*proxy_pass http://application_backend;")
+        self.assertRegex(self.nginx, r"location \^~ /api/v1/ \{\s*proxy_pass http://application_engine;")
         self.assertIn("location = /healthz", self.nginx)
+
+    def test_single_server_locations_are_unique_and_setup_cannot_fall_back(self):
+        self.assertEqual(len(re.findall(r"^server\s*\{", self.nginx, re.MULTILINE)), 1)
+        locations = re.findall(r"^\s*location\s+(.+?)\s*\{\s*$", self.nginx, re.MULTILINE)
+        self.assertTrue(locations)
+        self.assertEqual(len(locations), len(set(locations)), "duplicate nginx locations prevent the production server starting")
+        setup = re.search(r"location = /setup \{(.*?)\n    }", self.nginx, re.DOTALL)
+        self.assertIsNotNone(setup)
+        self.assertIn("try_files /setup.html /setup/index.html =404;", setup.group(1))
+        self.assertNotIn("/index.html", setup.group(1).replace("/setup/index.html", ""))
 
     def test_no_fallback_to_visitor_loopback_in_production_stage(self):
         production = self.docker.split("# Stage 3: Web Build", 1)[1]

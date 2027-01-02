@@ -130,3 +130,118 @@ def test_pipeline_applies_selected_creator_axes_to_actual_godot_scripts():
     }
     assert "const QUOTA := 8" in out["files"]["scripts/archetypes/pipeline/core_loop.gd"]
     assert "speed: float = 384.0" in out["files"]["scripts/archetypes/pipeline/player_controller.gd"]
+
+
+@pytest.mark.skipif(_godot() is None, reason="Godot 4 binary not installed")
+def test_manual_hud_drives_real_input_and_preserves_terminal_state(tmp_path):
+    """Exercise the interactive path separately from the scene autopilot."""
+    files = {"project.godot": "config_version=5\n"}
+    for mode in content_archetypes():
+        files.update(archetype_files(mode))
+    files["probe.gd"] = '''extends SceneTree
+
+
+func _initialize() -> void:
+    call_deferred("exercise")
+
+
+func exercise() -> void:
+    root.size = Vector2i(390, 720)
+    for mode in OS.get_cmdline_user_args():
+        var arena = load("res://scenes/archetypes/%s/main.tscn" % mode).instantiate()
+        root.add_child(arena)
+        # Normal headless runs stay inert. Build the production controls here
+        # and exercise player input without granting completion by autopilot.
+        assert(not arena.has_node("ForgeGameplayHUD"))
+        arena.player.autopilot = false
+        arena._build_hud()
+        var controls = arena.get_node("ForgeGameplayHUD/TouchControls")
+        var right = controls.get_node("MoveRIGHT")
+        var label = arena.get_node("ForgeGameplayHUD/Objectives")
+        var pause = controls.get_node("Pause")
+        var retry = controls.get_node("Retry")
+        assert(retry.position.x + retry.size.x < pause.position.x)
+        assert(pause.position.x + pause.size.x <= root.size.x)
+        assert(right.position.y + right.size.y < retry.position.y)
+        arena._set_paused(true)
+        assert(pause.text.begins_with("Start") and not retry.visible)
+        assert("Arrow keys" in label.text)
+        right.button_down.emit()
+        await physics_frame
+        await physics_frame
+        assert(arena.frames == 0 and not Input.is_action_pressed("ui_right"))
+        pause.pressed.emit()
+        right.button_down.emit()
+        assert(Input.is_action_pressed("ui_right"))
+        await physics_frame
+        await physics_frame
+        assert(arena.player.position.x > 0.0)
+        assert(label.text.ends_with(arena._hud_status()))
+        pause.pressed.emit()
+        assert(arena.paused and retry.visible and pause.text.begins_with("Resume"))
+        assert(not Input.is_action_pressed("ui_right"))
+        var stopped_at: int = arena.frames
+        var stopped_pos: Vector2 = arena.player.position
+        await physics_frame
+        await physics_frame
+        assert(arena.frames == stopped_at and arena.player.position == stopped_pos)
+        var key := InputEventKey.new()
+        key.keycode = KEY_ESCAPE
+        key.pressed = true
+        arena._unhandled_key_input(key)
+        assert(not arena.paused and not retry.visible)
+        right.button_up.emit()
+        assert(not Input.is_action_pressed("ui_right"))
+        if mode in ["crafting", "puzzle", "racing", "stealth", "survival"]:
+            var use = controls.get_node("MoveUSE")
+            assert(use.position.x > right.position.x + right.size.x)
+            assert(use.position.x + use.size.x <= root.size.x)
+            use.button_down.emit()
+            assert(Input.is_action_pressed("ui_accept"))
+            arena.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+            assert(not Input.is_action_pressed("ui_accept") and arena.paused)
+            pause.pressed.emit()
+            assert(not arena.paused)
+        if mode == "crafting":
+            await physics_frame
+            await physics_frame
+            arena.player.position = arena.materials[0]
+            await physics_frame
+            assert(arena.collected == 0)
+            controls.get_node("MoveUSE").button_down.emit()
+            await physics_frame
+            await physics_frame
+            assert(arena.collected == 1 and "1/3" in label.text)
+        right.button_down.emit()
+        if mode == "survival":
+            arena.hydration = 0.01
+            await physics_frame
+            assert(label.text.begins_with("FAILED: dehydrated"))
+        elif mode == "puzzle":
+            arena.next_switch = arena.switches.size()
+            await physics_frame
+            assert(label.text.begins_with("COMPLETED: switches=4"))
+        else:
+            arena.frames = arena.MAX_FRAMES
+            await physics_frame
+            assert(label.text.begins_with("FAILED: frame budget exhausted"))
+        assert(not Input.is_action_pressed("ui_right"))
+        assert(not Input.is_action_pressed("ui_accept"))
+        right.button_down.emit()
+        assert(not Input.is_action_pressed("ui_right"))
+        assert(retry.visible and not pause.visible)
+        arena.free()
+        print("HUD_VERIFIED ", mode)
+    quit(0)
+'''
+    write_project(tmp_path, files, overwrite=True)
+    proc = subprocess.run(
+        [_godot(), "--headless", "--fixed-fps", "60", "--quit-after", "300",
+         "--path", str(tmp_path), "--script", "res://probe.gd", "--", *content_archetypes()],
+        capture_output=True, text=True, timeout=30, check=False,
+        env=dict(os.environ, GODOT_SILENCE_ROOT_WARNING="1", XDG_DATA_HOME=str(tmp_path / "user")),
+    )
+    log = proc.stdout + proc.stderr
+    assert proc.returncode == 0 and "SCRIPT ERROR" not in log, log[-2000:]
+    for mode in content_archetypes():
+        assert f"HUD_VERIFIED {mode}" in log, log[-2000:]

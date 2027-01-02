@@ -3,14 +3,14 @@
   "id": "constraints_24",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 24",
+  "objective": "Count distinct case-insensitive symbols.",
   "steps": [
     {
-      "prompt": "Count the ASCII letters in \"yew\". Reply with the decimal integer only.",
+      "prompt": "Ignoring case, how many distinct letters appear in \"TreeTop\"? Return just the decimal integer.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "3"
+          "expected": "5"
         }
       ],
       "intermediate": false

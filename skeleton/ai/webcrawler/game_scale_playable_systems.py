@@ -15,6 +15,8 @@ const combatRuntime={
 };
 function resetExtendedGame(){
  combatRuntime.bullets.length=0;
+ combatRuntime.facing=1;
+ combatRuntime.touchShootHeld=combatRuntime.touchHealHeld=combatRuntime.touchShopHeld=false;
  combatRuntime.potions=1;
  combatRuntime.ammo=12;
  combatRuntime.collected=0;
@@ -185,11 +187,10 @@ def integrate_advanced_gameplay(html: str, *, require_quests: bool = False) -> s
       e.direction=Math.sign(p.x-e.x)||e.direction;
     }
     const next=e.x+e.direction*scene.physics.enemy_speed*TILE*dt;""",1)
-    # Spawn initialization happens before the JS body starts the first frame.
-    start="requestAnimationFrame(frame);"
-    at=html.rfind(start)
-    if at<0:raise ValueError("missing animation startup")
-    html=html[:at]+"resetExtendedGame();\n"+html[at:]
+    # Both initial spawn and retry must rederive objectives and replenish stock.
+    reset="state.won=false;state.paused=false;"
+    if reset not in html:raise ValueError("missing original restart logic")
+    html=html.replace(reset,reset+"resetExtendedGame();",1)
     if require_quests:
         old='    if(!locked){state.won=true;'
         if old not in html:raise ValueError("missing original goal lock")

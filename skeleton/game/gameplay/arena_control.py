@@ -139,9 +139,12 @@ def _advance_control(snapshot: dict[str, Any], raw: Any) -> dict[str, Any]:
         "scores": dict(previous["scores"]),
         "captures": list(previous["captures"]),
     }
+    # Score the unit whose verified turn just ended. Other units on
+    # beacons must wait for their own turn before collecting again.
     living = {
         tuple(actor["position"]): source_actor["team"]
         for source_actor in source["arena"]["actors"]
+        if source_actor["id"] == action["actor_id"]
         for actor in [played["state"]["actors"][source_actor["id"]]]
         if actor["hp"] > 0
     }

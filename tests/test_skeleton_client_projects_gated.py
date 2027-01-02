@@ -71,9 +71,9 @@ def test_good_seal_and_session_full_flow(gated_client):  # noqa: F811
     assert again.project_id == proj.project_id
     assert any(p.project_id == proj.project_id for p in pc.list(limit=10))
     assert pc.get(proj.project_id).project_id == proj.project_id
-    build = pc.start_build(proj.project_id, target="gb", idempotency_key="build-1")
+    build = pc.start_build(proj.project_id, target="godot", idempotency_key="build-1")
     assert build.status == "queued" and build.execution_id == build.build_id
-    replay = pc.start_build(proj.project_id, target="gb", idempotency_key="build-1")
+    replay = pc.start_build(proj.project_id, target="godot", idempotency_key="build-1")
     assert replay.build_id == build.build_id and replay.replayed is True
     page = pc.list_builds(proj.project_id, limit=1)
     assert [b.build_id for b in page] == [build.build_id]
@@ -115,9 +115,9 @@ def test_idempotency_mismatch_409(gated_client):  # noqa: F811
         pc.create("Brief B", idempotency_key="mm-create")
     assert ei.value.status_code == 409
     assert ei.value.code == projects_mod.PROJECT_ERROR_IDEMPOTENCY_MISMATCH
-    pc.start_build(proj.project_id, target="a", idempotency_key="mm-build")
+    pc.start_build(proj.project_id, target="json", idempotency_key="mm-build")
     with pytest.raises(SkeletonHTTPError) as ei:
-        pc.start_build(proj.project_id, target="b", idempotency_key="mm-build")
+        pc.start_build(proj.project_id, target="yaml", idempotency_key="mm-build")
     assert ei.value.status_code == 409
     assert ei.value.code == projects_mod.PROJECT_ERROR_IDEMPOTENCY_MISMATCH
 
@@ -125,10 +125,10 @@ def test_idempotency_mismatch_409(gated_client):  # noqa: F811
 def test_same_key_different_options_409(gated_client):  # noqa: F811
     pc = _pc(gated_client, seal=RequestSealer("test-sdk"))
     proj = pc.create("Options brief")
-    first = pc.start_build(proj.project_id, target="t", options={"a": 1}, idempotency_key="opt-k")
-    same = pc.start_build(proj.project_id, target="t", options={"a": 1}, idempotency_key="opt-k")
+    first = pc.start_build(proj.project_id, target="json", options={"max_rounds": 1}, idempotency_key="opt-k")
+    same = pc.start_build(proj.project_id, target="json", options={"max_rounds": 1}, idempotency_key="opt-k")
     assert same.build_id == first.build_id and same.replayed is True
     with pytest.raises(SkeletonHTTPError) as ei:
-        pc.start_build(proj.project_id, target="t", options={"a": 2}, idempotency_key="opt-k")
+        pc.start_build(proj.project_id, target="json", options={"max_rounds": 2}, idempotency_key="opt-k")
     assert ei.value.status_code == 409
     assert ei.value.code == projects_mod.PROJECT_ERROR_IDEMPOTENCY_MISMATCH

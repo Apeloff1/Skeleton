@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import stat
 from typing import Any, Mapping
 
 from .studio_ecosystem_dialogue_staging import compile_dialogue_staging
@@ -189,6 +190,42 @@ def _open_directory(directory: Path) -> int:
         raise
 
 
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    # Reading can legitimately change atime. Changes to content, ownership,
+    # permissions or the directory entry must invalidate the snapshot.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _read_private(path: Path, maximum: int, label: str) -> bytes:
+    """Read one owner-private snapshot, even if the filesystem returns short blocks."""
+    fd = _open_directory(path.parent)
+    try:
+        handle = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=fd)
+        try:
+            info = os.fstat(handle)
+            if (not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= maximum
+                    or info.st_uid != os.geteuid() or info.st_mode & 0o077
+                    or info.st_nlink != 1):
+                raise StudioQuestError(f"{label} must be private")
+            raw = bytearray()
+            while len(raw) < info.st_size:
+                block = os.read(handle, info.st_size - len(raw))
+                if not block:
+                    raise StudioQuestError(f"truncated {label}")
+                raw.extend(block)
+            if (os.read(handle, 1)
+                    or _identity(info) != _identity(os.fstat(handle))
+                    or _identity(info) != _identity(os.stat(path.name, dir_fd=fd, follow_symlinks=False))):
+                raise StudioQuestError(f"{label} changed during read")
+            return bytes(raw)
+        finally:
+            os.close(handle)
+    finally:
+        os.close(fd)
+
+
 def _write_all(fd: int, data: bytes) -> None:
     offset = 0
     while offset < len(data):
@@ -222,7 +259,7 @@ def publish_scene_schedule(receipt: Mapping[str, Any], directory: Path, *,
         documents, actions, receipt.get("schedule_request"), authorized=True,
         expected_source_digest=receipt.get("source_digest"),
         expected_session_digest=receipt.get("session_digest"))
-    if receipt != verified:
+    if _canonical(receipt) != _canonical(verified):
         raise StudioQuestError("schedule publication lacks canonical replay proof")
     raw = _canonical(receipt) + b"\n"
     if len(raw) > MAX_RECEIPT_BYTES:
@@ -241,6 +278,8 @@ def publish_scene_schedule(receipt: Mapping[str, Any], directory: Path, *,
             os.close(output)
         os.link(temporary, FILENAME, src_dir_fd=fd, dst_dir_fd=fd,
                 follow_symlinks=False)
+        os.unlink(temporary, dir_fd=fd)
+        created = False
         os.fsync(fd)
     finally:
         try:
@@ -260,21 +299,7 @@ def verify_scene_schedule(
     """Read a published receipt without following links, then replay it."""
     if authorized is not True:
         raise PermissionError("schedule restore requires operator authorization")
-    fd = _open_directory(directory)
-    try:
-        handle = os.open(FILENAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-        try:
-            import stat
-            info = os.fstat(handle)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECEIPT_BYTES:
-                raise StudioQuestError("invalid schedule receipt file")
-            raw = os.read(handle, MAX_RECEIPT_BYTES + 1)
-        finally:
-            os.close(handle)
-    finally:
-        os.close(fd)
-    if not raw or len(raw) > MAX_RECEIPT_BYTES:
-        raise StudioQuestError("invalid bounded schedule receipt")
+    raw = _read_private(Path(directory) / FILENAME, MAX_RECEIPT_BYTES, "schedule receipt")
     try:
         def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             result: dict[str, Any] = {}
@@ -294,6 +319,6 @@ def verify_scene_schedule(
         documents, actions, stored.get("schedule_request"), authorized=True,
         expected_source_digest=expected_source_digest,
         expected_session_digest=stored.get("session_digest"))
-    if stored != recomputed:
+    if _canonical(stored) != _canonical(recomputed):
         raise StudioQuestError("schedule receipt does not match canonical replay")
     return recomputed

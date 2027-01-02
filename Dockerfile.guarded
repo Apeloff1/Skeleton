@@ -1,0 +1,110 @@
+# syntax=docker/dockerfile:1
+# Known guarded roles only. Model artifacts and private role custody are mounted
+# later; an image build never acquires a model or establishes source authority.
+ARG PYTHON_IMAGE=python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+FROM ${PYTHON_IMAGE} AS runtime-base
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+WORKDIR /app
+RUN --mount=type=secret,id=proxy_ca \
+    if [ -f /run/secrets/proxy_ca ]; then export SSL_CERT_FILE=/run/secrets/proxy_ca PIP_CERT=/run/secrets/proxy_ca; fi; \
+    apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libgomp1 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM runtime-base AS engine-dependencies
+COPY pyproject.toml /tmp/metadata/pyproject.toml
+RUN python - <<'PY'
+from pathlib import Path
+import tomllib
+document = tomllib.loads(Path('/tmp/metadata/pyproject.toml').read_text())
+project = document['project']
+requirements = (project['dependencies']
+                + project['optional-dependencies']['local-inference']
+                + project['optional-dependencies']['guarded-local']
+                + document['build-system']['requires'])
+Path('/tmp/engine-requirements.txt').write_text('\n'.join(requirements) + '\n')
+PY
+RUN --mount=type=secret,id=proxy_ca \
+    if [ -f /run/secrets/proxy_ca ]; then export SSL_CERT_FILE=/run/secrets/proxy_ca PIP_CERT=/run/secrets/proxy_ca; fi; \
+    python -m venv /opt/venv \
+    && /opt/venv/bin/python -m pip install --no-cache-dir --no-compile -r /tmp/engine-requirements.txt
+
+FROM runtime-base AS backend-dependencies
+# Backend and root dependency graphs remain independently resolved even when
+# their bcrypt versions agree. No engine inference packages are installed here.
+COPY pyproject.toml /tmp/metadata/root-pyproject.toml
+COPY backend/pyproject.toml /tmp/metadata/backend-pyproject.toml
+COPY backend/requirements.txt /tmp/backend-requirements.txt
+RUN python - <<'PY'
+from pathlib import Path
+import tomllib
+root = tomllib.loads(Path('/tmp/metadata/root-pyproject.toml').read_text())
+backend = tomllib.loads(Path('/tmp/metadata/backend-pyproject.toml').read_text())
+extras = backend['project']['optional-dependencies']['guarded-local']
+regex = [item for item in root['project']['optional-dependencies']['guarded-local'] if item.startswith('regex==')]
+assert len(regex) == 1, 'canonical bounded-regex dependency is missing'
+with Path('/tmp/backend-requirements.txt').open('a') as stream:
+    stream.write('\n' + '\n'.join(extras + regex) + '\n')
+PY
+RUN --mount=type=secret,id=proxy_ca \
+    if [ -f /run/secrets/proxy_ca ]; then export SSL_CERT_FILE=/run/secrets/proxy_ca PIP_CERT=/run/secrets/proxy_ca; fi; \
+    python -m venv /opt/venv \
+    && /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --only-binary=:all: -r /tmp/backend-requirements.txt
+
+FROM runtime-base AS public-source
+# Dockerfile-specific context policy excludes keys, .env files, model weights,
+# runtime databases and local node_modules before this transaction.
+# The supported build_guarded_images.py archive supplies only regular files,
+# normalized to 0644/0755, and no directory entries; BuildKit creates 0755
+# parents. COPY preserves these public-source modes. Keep executed role UID
+# probes mandatory; a direct host-context build is not qualified by this recipe.
+COPY . /source
+
+FROM runtime-base AS engine-runtime
+ENV PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin
+COPY --from=engine-dependencies /opt/venv /opt/venv
+COPY --from=public-source /source/skeleton /app/skeleton
+COPY --from=public-source /source/machine /app/machine
+COPY --from=public-source /source/docs /app/docs
+COPY --from=public-source /source/scripts/check_jeeves_training_modules.py /app/scripts/check_jeeves_training_modules.py
+COPY --from=public-source /source/pyproject.toml /source/README.md /app/
+# Source permissions already come from the admitted archive. Recursive chmod
+# here causes overlay copy-up of tens of thousands of unchanged source inodes.
+RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --no-deps --no-build-isolation .
+
+FROM engine-runtime AS engine
+RUN /usr/sbin/groupadd --system --gid 21028 engine \
+    && /usr/sbin/useradd --system --uid 21028 --gid engine --shell /usr/sbin/nologin engine \
+    && install -d -o engine -g engine -m 0700 /app/data /run/skeleton
+USER 21028:21028
+EXPOSE 8001
+CMD ["python", "-m", "skeleton.app.guarded_stack", "engine", "--supervise", "--manifest", "/run/skeleton/engine.json"]
+
+FROM engine-runtime AS reviewer
+RUN /usr/sbin/groupadd --system --gid 21027 reviewer \
+    && /usr/sbin/useradd --system --uid 21027 --gid reviewer --shell /usr/sbin/nologin reviewer \
+    && install -d -o reviewer -g reviewer -m 0700 /run/skeleton
+USER 21027:21027
+EXPOSE 8463
+CMD ["python", "-m", "skeleton.app.guarded_stack", "reviewer", "--supervise", "--manifest", "/run/skeleton/reviewer.json"]
+
+FROM runtime-base AS backend
+ENV PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
+    ENVIRONMENT=production \
+    GALAXY_BUILDS_VAULT_DIR=/app/data/builds_vault \
+    CORS_ORIGINS=https://cors.invalid
+COPY --from=backend-dependencies /opt/venv /opt/venv
+COPY --from=public-source /source/backend /app/
+COPY --from=public-source /source/skeleton /app/skeleton
+COPY --from=public-source /source/machine /app/machine
+COPY --from=public-source /source/docs /app/docs
+COPY --from=public-source /source/scripts/check_jeeves_training_modules.py /app/scripts/check_jeeves_training_modules.py
+RUN /usr/sbin/groupadd --system --gid 21029 backend \
+    && /usr/sbin/useradd --system --uid 21029 --gid backend --shell /usr/sbin/nologin backend \
+    && install -d -o backend -g backend -m 0700 /app/data /run/skeleton
+USER 21029:21029
+EXPOSE 8001
+CMD ["python", "-m", "skeleton.app.guarded_stack", "backend", "--supervise", "--manifest", "/run/skeleton/backend.json"]

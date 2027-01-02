@@ -17,10 +17,7 @@ Content is additive: no emitted file is overwritten.
 """
 from __future__ import annotations
 
-import math
 from typing import Dict, Mapping, Optional, Tuple
-
-from skeleton.context.tensor import AXES
 
 ARCHETYPE_CONTENT_VERSION = 3
 COMPLETE_MARKER = "ARCHETYPE_LOOP_COMPLETE"
@@ -66,7 +63,11 @@ const GOAL_COLOR := Color(0.34, 0.94, 0.58, 1.0)
 
 var frames: int = 0
 var finished: bool = false
+var paused: bool = false
+var pause_button: Button = null
+var retry_button: Button = null
 var hud_label: Label = null
+var held_actions: Array[String] = []
 @onready var player: CharacterBody2D = $Player
 
 
@@ -75,6 +76,13 @@ func _ready() -> void:
 \t# Godot qualification the same loop runs without UI or device assumptions.
 \tif DisplayServer.get_name() == "headless":
 \t\treturn
+\t_build_hud()
+\t# Timed objectives only begin when the player has read the controls.
+\tif not bool(player.get("autopilot")):
+\t\t_set_paused(true)
+
+
+func _build_hud() -> void:
 \tvar overlay := CanvasLayer.new()
 \toverlay.name = "ForgeGameplayHUD"
 \toverlay.layer = 12
@@ -82,11 +90,13 @@ func _ready() -> void:
 \thud_label = Label.new()
 \thud_label.name = "Objectives"
 \thud_label.position = Vector2(20.0, 20.0)
-\thud_label.add_theme_font_size_override("font_size", 20)
+\thud_label.add_theme_constant_override("outline_size", 4)
+\thud_label.add_theme_color_override("font_outline_color", FLOOR)
 \thud_label.add_theme_color_override("font_color", Color(0.94, 0.97, 1.0))
 \thud_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 \thud_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-\thud_label.size = Vector2(maxf(180.0, minf(get_viewport_rect().size.x - 40.0, 660.0)), 110.0)
+\t_layout_hud()
+\tget_viewport().size_changed.connect(_layout_hud)
 \toverlay.add_child(hud_label)
 \thud_label.text = "{instruction}\\nArrow keys or touch controls to move"
 \tvar controls := Control.new()
@@ -97,7 +107,68 @@ func _ready() -> void:
 \t_add_direction(controls, "ui_up", "UP", Vector2(90.0, -196.0))
 \t_add_direction(controls, "ui_left", "LEFT", Vector2(24.0, -130.0))
 \t_add_direction(controls, "ui_down", "DOWN", Vector2(90.0, -130.0))
-\t_add_direction(controls, "ui_right", "RIGHT", Vector2(156.0, -130.0))
+\t_add_direction(controls, "ui_right", "RIGHT", Vector2(156.0, -130.0)){interaction}
+\tpause_button = _menu_button(controls, "Pause", "Pause  ·  P", true)
+\tpause_button.pressed.connect(_toggle_pause)
+\tretry_button = _menu_button(controls, "Retry", "Restart  ·  R", false)
+\tretry_button.pressed.connect(_retry)
+\tretry_button.visible = false
+
+
+func _menu_button(controls: Control, id: String, caption: String, right: bool) -> Button:
+\tvar button := Button.new()
+\tbutton.name = id
+\tbutton.text = caption
+\tbutton.focus_mode = Control.FOCUS_NONE
+\tcontrols.add_child(button)
+\tbutton.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT if right else Control.PRESET_BOTTOM_LEFT)
+\tbutton.offset_left = -152.0 if right else 16.0
+\tbutton.offset_right = button.offset_left + 136.0
+\tbutton.offset_top = -60.0
+\tbutton.offset_bottom = -12.0
+\treturn button
+
+
+func _set_paused(value: bool) -> void:
+\tif finished or pause_button == null or bool(player.get("autopilot")):
+\t\treturn
+\tpaused = value
+\t_release_controls()
+\tplayer.set_physics_process(not paused)
+\tplayer.velocity = Vector2.ZERO
+\tretry_button.visible = paused and frames > 0
+\tpause_button.text = ("Start  ·  P" if frames == 0 else "Resume  ·  P") if paused else "Pause  ·  P"
+\tvar heading := "Arrow keys or touch controls to move\\n" if paused else ""
+\thud_label.text = heading + "{instruction}\\n" + _hud_status()
+\tqueue_redraw()
+
+
+func _toggle_pause() -> void:
+\t_set_paused(not paused)
+
+
+func _retry() -> void:
+\tif (paused or finished) and get_tree().current_scene == self:
+\t\t_release_controls()
+\t\tif get_tree().reload_current_scene() != OK:
+\t\t\thud_label.text = "Restart unavailable. Return to the Forge world and try again."
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+\tif pause_button == null or not (event is InputEventKey) or not event.pressed or event.echo:
+\t\treturn
+\tif event.keycode in [KEY_P, KEY_ESCAPE] and not finished:
+\t\tget_viewport().set_input_as_handled()
+\t\t_toggle_pause()
+\telif event.keycode == KEY_R and retry_button.visible:
+\t\tget_viewport().set_input_as_handled()
+\t\t_retry()
+
+
+func _layout_hud() -> void:
+\tvar width := get_viewport_rect().size.x
+\thud_label.add_theme_font_size_override("font_size", 15 if width < 600.0 else 19)
+\thud_label.size = Vector2(clampf(width - 40.0, 180.0, 805.0), 130.0)
 
 
 func _add_direction(controls: Control, action: String, caption: String, offset: Vector2) -> void:
@@ -106,7 +177,7 @@ func _add_direction(controls: Control, action: String, caption: String, offset: 
 \tbutton.text = caption
 \tbutton.focus_mode = Control.FOCUS_NONE
 \tcontrols.add_child(button)
-\tbutton.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+\tbutton.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT if action == "ui_accept" else Control.PRESET_BOTTOM_LEFT)
 \tbutton.offset_left = offset.x
 \tbutton.offset_top = offset.y
 \tbutton.offset_right = offset.x + 60.0
@@ -116,16 +187,30 @@ func _add_direction(controls: Control, action: String, caption: String, offset: 
 
 
 func _press_action(action: String) -> void:
-\tInput.action_press(action)
+\tif not finished and not paused and action not in held_actions:
+\t\theld_actions.append(action)
+\t\tInput.action_press(action)
 
 
 func _release_action(action: String) -> void:
-\tInput.action_release(action)
+\tif action in held_actions:
+\t\theld_actions.erase(action)
+\t\tInput.action_release(action)
+
+
+func _release_controls() -> void:
+\tfor action in ["ui_up", "ui_down", "ui_left", "ui_right", "ui_accept"]:
+\t\t_release_action(action)
+
+
+func _notification(what: int) -> void:
+\tif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+\t\t_release_controls()
+\t\t_set_paused(true)
 
 
 func _exit_tree() -> void:
-\tfor action in ["ui_up", "ui_down", "ui_left", "ui_right"]:
-\t\tInput.action_release(action)
+\t_release_controls()
 
 
 func _draw() -> void:
@@ -143,8 +228,14 @@ func _finish(ok: bool, reason: String) -> void:
 \tif finished:
 \t\treturn
 \tfinished = true
+\t_release_controls()
+\tplayer.set_physics_process(false)
+\tplayer.velocity = Vector2.ZERO
 \tif hud_label != null:
-\t\thud_label.text = ("COMPLETED: " if ok else "FAILED: ") + reason + "\\nReturn to Forge world using the top button"
+\t\tpause_button.visible = false
+\t\tretry_button.visible = true
+\t\tretry_button.text = "Play again  ·  R"
+\t\thud_label.text = ("COMPLETED: " if ok else "FAILED: ") + reason + "\\nPlay again or return to the Forge world"
 \tqueue_redraw()
 \tif ok:
 \t\tprint("{complete} ", ARCHETYPE, " ", reason)
@@ -152,12 +243,12 @@ func _finish(ok: bool, reason: String) -> void:
 \telse:
 \t\tprint("{failed} ", ARCHETYPE, " ", reason)
 \t\tloop_failed.emit(ARCHETYPE, reason)
-\tif player.autopilot:
+\tif bool(player.get("autopilot")):
 \t\tget_tree().quit(0 if ok else 1)
 
 
 func _physics_process(delta: float) -> void:
-\tif finished:
+\tif finished or paused:
 \t\treturn
 \tframes += 1
 \tif frames > MAX_FRAMES:
@@ -165,7 +256,7 @@ func _physics_process(delta: float) -> void:
 \t\treturn
 \t_tick(delta)
 \tqueue_redraw()
-\tif hud_label != null:
+\tif not finished and hud_label != null:
 \t\thud_label.text = "{instruction}\\n" + _hud_status()
 '''
 
@@ -186,30 +277,33 @@ func _tick(delta: float) -> void:
 \t\t_finish(false, "heat critical")
 \t\treturn
 \tif loot.size() > 0:
-\t\tplayer.autopilot_target = loot[0]
+\t\tplayer.set("autopilot_target", loot[0])
 \t\tif player.global_position.distance_to(loot[0]) <= PICKUP_RADIUS:
 \t\t\tloot.remove_at(0)
 \t\t\tcarried += 1
 \telse:
-\t\tplayer.autopilot_target = extract_point
+\t\tplayer.set("autopilot_target", extract_point)
 \t\tif player.global_position.distance_to(extract_point) <= PICKUP_RADIUS:
 \t\t\t_finish(true, "extracted loot=%d heat=%d" % [carried, int(heat)])
 
 
 func _hud_status() -> String:
-\treturn "Caches: %d/3 | Heat: %d%% | Reach green extraction" % [carried, int(heat)]
+\tvar target := "Reach extraction" if loot.is_empty() else "Follow the ring"
+\treturn "Caches %d/3 | Heat %d%% | %.1f s left | %s" % [carried, int(100.0 * heat / HEAT_LIMIT), maxf(0.0, (HEAT_LIMIT - heat) / HEAT_PER_SECOND), target]
 
 
 func _draw_objectives() -> void:
 \tfor cache in loot:
 \t\tdraw_rect(Rect2(cache - Vector2(11.0, 11.0), Vector2(22.0, 22.0)), TARGET_COLOR)
 \t\tdraw_circle(cache, 17.0, Color(0.9, 0.61, 0.11, 0.35))
+\tif not loot.is_empty():
+\t\tdraw_arc(loot[0], 22.0, 0.0, TAU, 32, TARGET_COLOR, 2.0)
 \tdraw_circle(extract_point, 25.0, GOAL_COLOR)
 \tdraw_circle(extract_point, 15.0, FLOOR)
 '''
 
 _COMBAT = '''
-## Combat loop: survive and clear three escalating waves.
+## Combat loop: survive and clear every escalating wave.
 const WAVES := 3
 const ATTACK_RANGE := 24.0
 const ATTACK_DAMAGE := 5
@@ -234,7 +328,7 @@ func _tick(_delta: float) -> void:
 \t\t\treturn
 \t\t_spawn_wave()
 \tvar target: Dictionary = enemies[0]
-\tplayer.autopilot_target = target["pos"]
+\tplayer.set("autopilot_target", target["pos"])
 \tfor enemy in enemies:
 \t\tenemy["pos"] = enemy["pos"].move_toward(player.global_position, 0.5)
 \t\tif enemy["pos"].distance_to(player.global_position) < 8.0 and frames % 30 == 0:
@@ -250,14 +344,15 @@ func _tick(_delta: float) -> void:
 
 
 func _hud_status() -> String:
-\treturn "Wave: %d/%d | Enemies: %d | HP: %d | Kills: %d" % [wave, WAVES, enemies.size(), player_hp, kills]
+\treturn "Wave %d/%d | Enemies %d | HP %d | Kills %d" % [maxi(1, wave), WAVES, enemies.size(), player_hp, kills]
 
 
 func _draw_objectives() -> void:
 \tfor enemy in enemies:
 \t\tvar pos: Vector2 = enemy["pos"]
 \t\tdraw_circle(pos, 12.0, Color(0.96, 0.32, 0.37))
-\t\tdraw_arc(pos, 17.0, 0.0, TAU, 24, TARGET_COLOR, 2.0)
+\tif not enemies.is_empty():
+\t\tdraw_arc(enemies[0]["pos"], 18.0, 0.0, TAU, 24, TARGET_COLOR, 2.5)
 '''
 
 _PIPELINE = '''
@@ -275,11 +370,11 @@ var refine_timer: float = 0.0
 func _tick(delta: float) -> void:
 \tmatch stage:
 \t\t"to_source":
-\t\t\tplayer.autopilot_target = source
+\t\t\tplayer.set("autopilot_target", source)
 \t\t\tif player.global_position.distance_to(source) <= RADIUS:
 \t\t\t\tstage = "to_refinery"
 \t\t"to_refinery":
-\t\t\tplayer.autopilot_target = refinery
+\t\t\tplayer.set("autopilot_target", refinery)
 \t\t\tif player.global_position.distance_to(refinery) <= RADIUS:
 \t\t\t\tstage = "refining"
 \t\t\t\trefine_timer = 0.25
@@ -288,7 +383,7 @@ func _tick(delta: float) -> void:
 \t\t\tif refine_timer <= 0.0:
 \t\t\t\tstage = "to_depot"
 \t\t"to_depot":
-\t\t\tplayer.autopilot_target = depot
+\t\t\tplayer.set("autopilot_target", depot)
 \t\t\tif player.global_position.distance_to(depot) <= RADIUS:
 \t\t\t\tshipped += 1
 \t\t\t\tstage = "to_source"
@@ -297,13 +392,22 @@ func _tick(delta: float) -> void:
 
 
 func _hud_status() -> String:
-\treturn "Shipments: %d/%d | Step: %s | Yellow source / blue refinery / green depot" % [shipped, QUOTA, stage]
+\tvar step := "Collect ore"
+\tif stage == "to_refinery":
+\t\tstep = "Bring ore to the refinery"
+\telif stage == "refining":
+\t\tstep = "Refining ore"
+\telif stage == "to_depot":
+\t\tstep = "Deliver to the depot"
+\treturn "Shipments %d/%d | %s" % [shipped, QUOTA, step]
 
 
 func _draw_objectives() -> void:
 \tdraw_rect(Rect2(source - Vector2(18.0, 18.0), Vector2(36.0, 36.0)), TARGET_COLOR)
 \tdraw_circle(refinery, 22.0, Color(0.32, 0.61, 1.0))
 \tdraw_circle(depot, 22.0, GOAL_COLOR)
+\tvar target := source if stage == "to_source" else depot if stage == "to_depot" else refinery
+\tdraw_arc(target, 30.0, 0.0, TAU, 32, Color.WHITE, 2.0)
 '''
 
 _SCENE = '''[gd_scene load_steps=4 format=3]
@@ -328,9 +432,14 @@ shape = SubResource("CircleShape2D_player")
 '''
 
 _INSTRUCTIONS = {
+    "puzzle": "Activate the switches in order with Enter or USE",
+    "racing": "Cross green checkpoints in order. Hold Enter or USE to show the route",
+    "crafting": "Gather parts and assemble a delivery with Enter or USE",
+    "survival": "Gather supplies with Enter or USE before dehydration",
+    "stealth": "Retrieve intel with Enter or USE and avoid red patrols",
     "extraction": "Collect three golden caches, then reach the green extraction point",
-    "combat_loop": "Clear three enemy waves by approaching red targets",
-    "pipeline": "Ship four loads through the source, refinery and depot",
+    "combat_loop": "Approach the ringed enemy to attack. Avoid direct contact",
+    "pipeline": "Haul ore from the yellow source to the blue refinery and green depot",
 }
 
 # name -> (loop body, controller speed, frame budget)
@@ -340,146 +449,6 @@ _SPECS: Dict[str, Tuple[str, float, int]] = {
     "pipeline": (_PIPELINE, 320.0, 3600),
 }
 
-
-_EXPANDED_CONTROLLER = '''extends CharacterBody2D
-## {name} player controller (Skeleton archetype content v{version}).
-
-@export var speed: float = {speed}
-var autopilot: bool = false
-var autopilot_target: Vector2 = Vector2.ZERO
-var _touch_controls: Array[Button] = []
-
-
-func _ready() -> void:
-\tautopilot = DisplayServer.get_name() == "headless" or OS.get_cmdline_user_args().has("--autoplay")
-\tif not autopilot and DisplayServer.is_touchscreen_available():
-\t\t_install_touch_controls()
-
-
-func _install_touch_controls() -> void:
-\tvar layer := CanvasLayer.new()
-\tlayer.layer = 8
-\tadd_child(layer)
-\tvar panel := Control.new()
-\tpanel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-\tpanel.mouse_filter = Control.MOUSE_FILTER_PASS
-\tlayer.add_child(panel)
-\t_touch_controls.append(_make_touch_button(panel, "UP", "ui_up"))
-\t_touch_controls.append(_make_touch_button(panel, "LEFT", "ui_left"))
-\t_touch_controls.append(_make_touch_button(panel, "DOWN", "ui_down"))
-\t_touch_controls.append(_make_touch_button(panel, "RIGHT", "ui_right"))
-\t_touch_controls.append(_make_touch_button(panel, "USE", "ui_accept"))
-\t_layout_touch_controls()
-\tget_viewport().size_changed.connect(_layout_touch_controls)
-
-
-func _make_touch_button(panel: Control, title: String, action: String) -> Button:
-\tvar button := Button.new()
-\tbutton.text = title
-\tbutton.focus_mode = Control.FOCUS_NONE
-\tbutton.custom_minimum_size = Vector2(64, 64)
-\tbutton.size = Vector2(64, 64)
-\tbutton.modulate = Color(1.0, 1.0, 1.0, 0.75)
-\tbutton.button_down.connect(_set_touch_action.bind(action, true))
-\tbutton.button_up.connect(_set_touch_action.bind(action, false))
-\tpanel.add_child(button)
-\treturn button
-
-
-func _layout_touch_controls() -> void:
-\tif _touch_controls.size() != 5:
-\t\treturn
-\tvar viewport_size := get_viewport().get_visible_rect().size
-\tvar bottom := maxf(165.0, viewport_size.y - 86.0)
-\t_touch_controls[0].position = Vector2(90, bottom - 72.0)
-\t_touch_controls[1].position = Vector2(22, bottom)
-\t_touch_controls[2].position = Vector2(90, bottom)
-\t_touch_controls[3].position = Vector2(158, bottom)
-\t_touch_controls[4].position = Vector2(maxf(250.0, viewport_size.x - 94.0), bottom)
-
-
-func _set_touch_action(action: String, pressed: bool) -> void:
-\tif pressed:
-\t\tInput.action_press(action)
-\telse:
-\t\tInput.action_release(action)
-
-
-func _exit_tree() -> void:
-\tfor action in ["ui_up", "ui_left", "ui_down", "ui_right", "ui_accept"]:
-\t\tInput.action_release(action)
-
-
-func _draw() -> void:
-\tdraw_circle(Vector2.ZERO, 9.0, Color(0.95, 0.85, 0.35))
-\tdraw_arc(Vector2.ZERO, 11.0, 0.0, TAU, 20, Color(0.25, 0.45, 0.95), 2.0)
-
-
-func _physics_process(_delta: float) -> void:
-\tvar direction := Vector2.ZERO
-\tif autopilot:
-\t\tvar offset := autopilot_target - global_position
-\t\tif offset.length() > 4.0:
-\t\t\tdirection = offset.normalized()
-\telse:
-\t\tdirection = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
-\tvelocity = direction * speed
-\tmove_and_slide()
-'''
-
-_EXPANDED_LOOP_HEADER = '''extends Node2D
-## {name} core loop (Skeleton archetype content v{version}).
-
-signal loop_completed(archetype: String)
-signal loop_failed(archetype: String, reason: String)
-
-const ARCHETYPE := "{name}"
-const MAX_FRAMES := {max_frames}
-var frames: int = 0
-var finished: bool = false
-@onready var player: CharacterBody2D = $Player
-var _status: Label
-
-
-func _ready() -> void:
-\tvar canvas := CanvasLayer.new()
-\tcanvas.layer = 5
-\tadd_child(canvas)
-\t_status = Label.new()
-\t_status.position = Vector2(14, 12)
-\t_status.add_theme_font_size_override("font_size", 15)
-\t_status.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
-\tcanvas.add_child(_status)
-\t_status.text = ARCHETYPE.replace("_", " ").capitalize() + " | arrows: move | Enter: interact"
-
-
-func _finish(ok: bool, reason: String) -> void:
-\tif finished:
-\t\treturn
-\tfinished = true
-\tif is_instance_valid(_status):
-\t\t_status.text = ARCHETYPE.replace("_", " ").capitalize() + (": COMPLETE | " if ok else ": FAILED | ") + reason
-\tif ok:
-\t\tprint("{complete} ", ARCHETYPE, " ", reason)
-\t\tloop_completed.emit(ARCHETYPE)
-\telse:
-\t\tprint("{failed} ", ARCHETYPE, " ", reason)
-\t\tloop_failed.emit(ARCHETYPE, reason)
-\tif bool(player.get("autopilot")):
-\t\tget_tree().quit(0 if ok else 1)
-
-
-func _physics_process(delta: float) -> void:
-\tif finished:
-\t\treturn
-\tframes += 1
-\tif frames > MAX_FRAMES:
-\t\t_finish(false, "frame budget exhausted")
-\t\treturn
-\t_tick(delta)
-\tif not finished and is_instance_valid(_status):
-\t\t_status.text = ARCHETYPE.replace("_", " ").capitalize() + " | " + _objective_text() + " | arrows: move | Enter: interact"
-'''
 
 _PUZZLE = '''
 ## Spatial switch-order puzzle. Press ui_accept within a target's ring.
@@ -491,7 +460,7 @@ var next_switch: int = 0
 const SHOW_ACTIVE_SWITCH := true
 const USE_RADIUS := 18.0
 
-func _draw() -> void:
+func _draw_objectives() -> void:
 	for index in range(switches.size()):
 		var shade := Color(0.20, 0.90, 0.58) if SHOW_ACTIVE_SWITCH and index == next_switch else Color(0.4, 0.4, 0.4)
 		draw_circle(switches[index], 14.0, shade)
@@ -509,12 +478,13 @@ func _tick(_delta: float) -> void:
 			queue_redraw()
 
 
-func _objective_text() -> String:
-	return ("Switch %d/%d | Move into the bright ring and press Enter" % [next_switch, switches.size()]) if SHOW_ACTIVE_SWITCH else ("Switches remaining: %d | Discover the correct order" % (switches.size() - next_switch))
+func _hud_status() -> String:
+	var hint := "Move into the bright ring" if SHOW_ACTIVE_SWITCH else "Discover the correct order"
+	return "Activated %d/%d | %s" % [next_switch, switches.size(), hint]
 '''
 
 _RACING = '''
-## 2D checkpoint time trial. Complete three ordered laps before the clock.
+## 2D checkpoint time trial. Complete the tuned lap goal before the clock.
 var course: Array[Vector2] = [
 	Vector2(210, -90), Vector2(290, 130), Vector2(40, 230),
 	Vector2(-240, 110), Vector2(-180, -150)
@@ -526,7 +496,9 @@ var waypoint: int = 0
 var laps: int = 0
 var elapsed: float = 0.0
 
-func _draw() -> void:
+func _draw_objectives() -> void:
+	if Input.is_action_pressed("ui_accept"):
+		draw_dashed_line(player.global_position, course[waypoint], GOAL_COLOR, 3.0, 9.0)
 	for idx in range(course.size()):
 		var end: Vector2 = course[(idx + 1) % course.size()]
 		draw_line(course[idx], end, Color(0.32, 0.4, 0.7), 7.0)
@@ -549,7 +521,7 @@ func _tick(delta: float) -> void:
 		queue_redraw()
 
 
-func _objective_text() -> String:
+func _hud_status() -> String:
 	return "Lap %d/%d | Checkpoint %d/%d | Time %.1f/%.1f s" % [laps, GOAL_LAPS, waypoint + 1, course.size(), elapsed, TIME_LIMIT]
 '''
 
@@ -564,7 +536,9 @@ var hydration: float = 75.0
 const DRAIN_PER_SECOND := 2.0
 const PICKUP_RADIUS := 19.0
 
-func _draw() -> void:
+func _draw_objectives() -> void:
+	if not supplies.is_empty():
+		draw_arc(supplies[0], 18.0, 0.0, TAU, 32, TARGET_COLOR, 3.0)
 	for location in supplies:
 		draw_circle(location, 11.0, Color(0.25, 0.72, 0.98))
 	draw_circle(shelter, 21.0, Color(0.38, 0.9, 0.36))
@@ -588,8 +562,9 @@ func _tick(delta: float) -> void:
 			_finish(true, "supplies=%d hydration=%d" % [collected, int(hydration)])
 
 
-func _objective_text() -> String:
-	return "Supplies %d/3 | Hydration %d | Press Enter to gather" % [collected, int(hydration)]
+func _hud_status() -> String:
+	var target := "Reach green shelter" if supplies.is_empty() else "Gather the ringed supply"
+	return "Supplies %d/3 | Hydration %d | %s" % [collected, int(hydration), target]
 '''
 
 _STEALTH = '''
@@ -607,11 +582,13 @@ const DETECTION_RADIUS := 64.0
 const SHOW_GUARD_ZONES := true
 const USE_RADIUS := 18.0
 
-func _draw() -> void:
+func _draw_objectives() -> void:
 	for guard in patrols:
 		if SHOW_GUARD_ZONES:
 			draw_circle(guard, DETECTION_RADIUS, Color(0.9, 0.22, 0.24, 0.16))
 		draw_circle(guard, 9.0, Color(0.96, 0.26, 0.24))
+	if not objectives.is_empty():
+		draw_arc(objectives[0], 18.0, 0.0, TAU, 32, TARGET_COLOR, 3.0)
 	for intel_point in objectives:
 		draw_circle(intel_point, 11.0, Color(0.25, 0.82, 0.98))
 	draw_circle(exit_point, 20.0, Color(0.25, 0.88, 0.32))
@@ -634,8 +611,9 @@ func _tick(_delta: float) -> void:
 			_finish(true, "intel=%d undetected" % intel)
 
 
-func _objective_text() -> String:
-	return "Intel %d/3 | Avoid red guard zones | Press Enter to retrieve" % [intel]
+func _hud_status() -> String:
+	var target := "Reach the green exit" if objectives.is_empty() else "Collect the ringed intel"
+	return "Intel %d/3 | %s" % [intel, target]
 '''
 
 _CRAFTING = '''
@@ -649,7 +627,9 @@ var collected: int = 0
 var crafted: bool = false
 const USE_RADIUS := 19.0
 
-func _draw() -> void:
+func _draw_objectives() -> void:
+	if not materials.is_empty():
+		draw_arc(materials[0], 18.0, 0.0, TAU, 32, TARGET_COLOR, 3.0)
 	for deposit in materials:
 		draw_circle(deposit, 11.0, Color(0.48, 0.79, 0.99))
 	draw_circle(workshop, 22.0, Color(0.98, 0.68, 0.27))
@@ -676,13 +656,15 @@ func _tick(_delta: float) -> void:
 			_finish(true, "crafted item delivered from %d materials" % collected)
 
 
-func _objective_text() -> String:
-	return "Materials %d/3 | Crafted %s | Press Enter to work" % [collected, "yes" if crafted else "no"]
+func _hud_status() -> String:
+	if crafted:
+		return "Assembled | Deliver to the green depot"
+	if materials.is_empty():
+		return "Materials 3/3 | Assemble at the gold workshop"
+	return "Materials %d/3 | Gather the ringed part" % collected
 '''
 
-# Historical extra modes use their original interaction-aware controller
-# and native loop templates, while the three newer portal/HUD slices above
-# keep their exact source and established mechanical mapping.
+# All eight modes share a single HUD. These five also use an interaction button.
 _EXPANDED_SPECS: Dict[str, Tuple[str, float, int]] = {
     "puzzle": (_PUZZLE, 300.0, 1800),
     "racing": (_RACING, 420.0, 3600),
@@ -696,17 +678,36 @@ def content_archetypes() -> Tuple[str, ...]:
     return tuple(sorted(set(_SPECS) | set(_EXPANDED_SPECS)))
 
 
-def _expanded_files(name: str, axes: Mapping[str, float]) -> Dict[str, str]:
+def archetype_files(
+    name: str, *, operator_axes: Optional[Mapping[str, float]] = None,
+    tuning: Optional[Mapping[str, float]] = None,
+) -> Dict[str, str]:
+    """Generate a bounded, deterministic native slice.
+
+    GameForge runs use operator_axes. The older Python tuning API retains the
+    documented cockpit v1 curves for replay. Never combine the two inputs.
+    """
     from skeleton.forge.playable_tuning import SOURCE_PATH, compile_playable_tuning, tuning_source
 
-    body, speed, max_frames = _EXPANDED_SPECS[name]
+    if type(name) is not str or name not in content_archetypes():
+        raise KeyError("unsupported original playable archetype")
+    if operator_axes is not None and tuning is not None:
+        raise ValueError("choose either operator_axes or tuning")
+    expanded = name in _EXPANDED_SPECS
+    body, speed, max_frames = (_EXPANDED_SPECS if expanded else _SPECS)[name]
     fmt = {"name": name, "version": ARCHETYPE_CONTENT_VERSION}
     title = "".join(part.capitalize() for part in name.split("_")) + "Main"
-    player = _EXPANDED_CONTROLLER.format(speed=speed, **fmt)
-    loop = _EXPANDED_LOOP_HEADER.format(
-        max_frames=max_frames, complete=COMPLETE_MARKER, failed=FAILED_MARKER, **fmt
+    player = _CONTROLLER.format(speed=speed, **fmt)
+    loop = _LOOP_HEADER.format(
+        max_frames=max_frames, complete=COMPLETE_MARKER, failed=FAILED_MARKER,
+        instruction=_INSTRUCTIONS[name],
+        interaction='\n\t_add_direction(controls, "ui_accept", "USE", Vector2(-84.0, -130.0))' if expanded else "",
+        **fmt
     ) + body
-    player, loop, receipt = compile_playable_tuning(name, axes or None, speed=speed, player=player, loop=loop)
+    player, loop, receipt = compile_playable_tuning(
+        name, tuning if tuning is not None else operator_axes,
+        speed=speed, player=player, loop=loop, operator=tuning is None,
+    )
     emitted = {
         f"scenes/archetypes/{name}/main.tscn": _SCENE.format(name=name, title=title),
         f"scripts/archetypes/{name}/player_controller.gd": player,
@@ -717,125 +718,29 @@ def _expanded_files(name: str, axes: Mapping[str, float]) -> Dict[str, str]:
     return emitted
 
 
+def verified_archetype_files(
+    files: Mapping[str, str], name: str, *, operator_axes: Optional[Mapping[str, float]] = None,
+) -> Optional[Dict[str, str]]:
+    """Reconstruct and compare the complete slice after all independent writers."""
+    from skeleton.forge.playable_tuning import SOURCE_PATH
 
-def _admit_axes(raw: Optional[Mapping[str, float]]) -> Dict[str, float]:
-    """No implicit defaults: only *explicit* operator overrides change loops."""
-    if raw is None:
-        return {}
-    if not isinstance(raw, Mapping) or len(raw) > len(AXES):
-        raise ValueError("playable mechanics require at most ten creator axes")
-    for axis, value in raw.items():
-        if type(axis) is not str or axis not in AXES:
-            raise ValueError("unknown playable creator axis")
-        if type(value) not in (float, int) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
-            raise ValueError("playable creator axes must be finite unit-interval values")
-    return {axis: float(raw[axis]) for axis in AXES if axis in raw}
-
-
-def _swap_constant(script: str, before: str, after: str) -> str:
-    """Fail when canonical generated script templates change unexpectedly."""
-    if script.count(before) != 1:
-        raise RuntimeError("playable tuning template drift: " + before[:100])
-    return script.replace(before, after)
-
-
-def _number(value: float) -> str:
-    return f"{value:.2f}"
-
-
-def archetype_files(
-    name: str, *, operator_axes: Optional[Mapping[str, float]] = None,
-) -> Dict[str, str]:
-    """Deterministic Godot playable slice with optional *mechanical* knobs.
-
-    Tempo controls movement in all three archetypes. Risk adjusts extraction
-    heat and the pipeline time budget; lethality changes combat contact damage;
-    scarcity changes extraction heat budget; agency changes interaction range;
-    grind controls combat wave count and pipeline delivery quota. Remaining
-    creative-only axes stay in the tensor/blueprint, never falsely advertised
-    as live native gameplay settings.
-    """
-    if type(name) is not str or name not in content_archetypes():
-        raise KeyError("unsupported original playable archetype")
-    axes = _admit_axes(operator_axes)
-    if name in _EXPANDED_SPECS:
-        return _expanded_files(name, axes)
-    body, speed, max_frames = _SPECS[name]
-    if "tempo" in axes:
-        speed = round(speed * (0.75 + 0.5 * axes["tempo"]), 2)
-    if name == "extraction":
-        if "risk" in axes:
-            body = _swap_constant(
-                body, "const HEAT_PER_SECOND := 6.0",
-                "const HEAT_PER_SECOND := " + _number(3.0 + 7.0 * axes["risk"]),
-            )
-        if "scarcity" in axes:
-            body = _swap_constant(
-                body, "const HEAT_LIMIT := 100.0",
-                "const HEAT_LIMIT := " + _number(120.0 - 50.0 * axes["scarcity"]),
-            )
-        if "agency" in axes:
-            body = _swap_constant(
-                body, "const PICKUP_RADIUS := 12.0",
-                "const PICKUP_RADIUS := " + _number(8.0 + 12.0 * axes["agency"]),
-            )
-    elif name == "combat_loop":
-        if "lethality" in axes:
-            body = _swap_constant(
-                body, "const CONTACT_DAMAGE := 1",
-                "const CONTACT_DAMAGE := " + str(1 + int(4.0 * axes["lethality"] + 0.5)),
-            )
-        if "grind" in axes:
-            body = _swap_constant(
-                body, "const WAVES := 3",
-                "const WAVES := " + str(2 + int(3.0 * axes["grind"] + 0.5)),
-            )
-        if "agency" in axes:
-            body = _swap_constant(
-                body, "const ATTACK_RANGE := 24.0",
-                "const ATTACK_RANGE := " + _number(16.0 + 24.0 * axes["agency"]),
-            )
-    elif name == "pipeline":
-        if "grind" in axes:
-            body = _swap_constant(
-                body, "const QUOTA := 4",
-                "const QUOTA := " + str(2 + int(6.0 * axes["grind"] + 0.5)),
-            )
-        if "agency" in axes:
-            body = _swap_constant(
-                body, "const RADIUS := 12.0",
-                "const RADIUS := " + _number(8.0 + 12.0 * axes["agency"]),
-            )
-        if "risk" in axes:
-            # High risk shortens the completion window but never removes
-            # enough time for a low-end machine to finish the 4-load demo.
-            max_frames = round(max_frames * (1.5 - 0.5 * axes["risk"]))
-
-    fmt = {"name": name, "version": ARCHETYPE_CONTENT_VERSION}
-    title = "".join(part.capitalize() for part in name.split("_")) + "Main"
-    return {
-        f"scenes/archetypes/{name}/main.tscn": _SCENE.format(name=name, title=title),
-        f"scripts/archetypes/{name}/player_controller.gd": _CONTROLLER.format(speed=speed, **fmt),
-        f"scripts/archetypes/{name}/core_loop.gd": _LOOP_HEADER.format(
-            max_frames=max_frames, complete=COMPLETE_MARKER, failed=FAILED_MARKER,
-            instruction=_INSTRUCTIONS[name], **fmt
-        ) + body,
-    }
+    expected = archetype_files(name, operator_axes=operator_axes)
+    if not isinstance(files, Mapping) or (SOURCE_PATH in files) != (SOURCE_PATH in expected):
+        return None
+    return expected if all(files.get(path) == body for path, body in expected.items()) else None
 
 
 def verify_archetype_content(
     files: Mapping[str, str], name: str, *, operator_axes: Optional[Mapping[str, float]] = None,
 ) -> bool:
-    """Source-verification after all independent Godot/quest file writers."""
-    return isinstance(files, Mapping) and all(
-        files.get(path) == body
-        for path, body in archetype_files(name, operator_axes=operator_axes).items()
-    )
+    """Validate the emitted prototype against the canonical operator settings."""
+    return verified_archetype_files(files, name, operator_axes=operator_axes) is not None
 
 
 def attach_archetype_content(
     files: Mapping[str, str], name: str, *,
     operator_axes: Optional[Mapping[str, float]] = None,
+    tuning: Optional[Mapping[str, float]] = None,
 ) -> Dict[str, str]:
     """Layer ``name``'s playable slice onto an emitted project (additive only).
 
@@ -851,7 +756,7 @@ def attach_archetype_content(
         raise ValueError("playable project file identity or source is invalid")
     key = name if name in content_archetypes() else "extraction"
     out = dict(files)
-    for path, body in archetype_files(key, operator_axes=operator_axes).items():
+    for path, body in archetype_files(key, operator_axes=operator_axes, tuning=tuning).items():
         if path in out and out[path] != body:
             raise ValueError("playable archetype output collides with existing source: " + path)
         out[path] = body

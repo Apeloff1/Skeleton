@@ -7,7 +7,7 @@ from pathlib import Path
 
 from skeleton.ai.game_builder.studio_ecosystem_catalog import read_blueprint
 from skeleton.ai.game_builder.studio_ecosystem_quest import StudioQuestError
-from skeleton.ai.game_builder.studio_quest_private_io import read_studio_private_json
+from skeleton.ai.game_builder.studio_quest_private_io import MAX_PRIVATE_JSON_BYTES, read_studio_private_json
 from skeleton.ai.game_builder.studio_quest_character_locale import (
     compile_quest_character_locale_handoff,
     render_quest_character_locale_html,
@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         docs = read_blueprint(args.project)
         fields = ("branch", "npc", "dialogue", "dialogue_locale",
                   "localization", "achievements", "pacing", "advisories")
-        inputs = [read_studio_private_json(getattr(args, f + "_file"), 524288)
+        inputs = [read_studio_private_json(getattr(args, f + "_file"), MAX_PRIVATE_JSON_BYTES)
                   for f in fields]
         parts = (docs, *inputs, sorted(args.accept_topic))
         if args.restore:

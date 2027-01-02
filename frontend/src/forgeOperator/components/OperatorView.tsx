@@ -40,7 +40,7 @@ export interface OperatorViewProps {
 
 export function OperatorTabBar({ tab, onTab }: Pick<OperatorViewProps, 'tab' | 'onTab'>) {
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.tabs} accessibilityRole="tablist">
+    <ScrollView horizontal style={st.tabBar} showsHorizontalScrollIndicator={false} contentContainerStyle={st.tabs} accessibilityRole="tablist">
       {OPERATOR_TABS.map((t) => {
         const active = t === tab;
         return (
@@ -98,6 +98,7 @@ const st = StyleSheet.create({
   header: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6 },
   title: { color: C.textStrong, fontSize: 22, fontWeight: '900' },
   subtitle: { color: C.mute, fontSize: 13, marginTop: 2 },
+  tabBar: { flexGrow: 0, flexShrink: 0, minHeight: TOUCH + 16 },
   tabs: { paddingHorizontal: 12, paddingVertical: 8, gap: 8 },
   tab: {
     minHeight: TOUCH,
@@ -121,5 +122,5 @@ const st = StyleSheet.create({
     backgroundColor: C.amber + '14',
   },
   noticeTxt: { color: C.amber, fontSize: 13, fontWeight: '600' },
-  body: { padding: 16, paddingBottom: 48 },
+  body: { padding: 16, paddingBottom: 48, width: '100%', maxWidth: 960, alignSelf: 'center' },
 });

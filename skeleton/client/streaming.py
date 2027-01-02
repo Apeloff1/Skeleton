@@ -31,6 +31,7 @@ from typing import Any, Iterable, Iterator, Mapping
 import httpx
 
 from skeleton.client.cancel import CancelToken
+from skeleton.realtime.envelope import CONTROL_TYPES as _CONTROL_TYPES
 from skeleton.client.errors import (
     SkeletonHTTPError,
     SkeletonTimeoutError,
@@ -38,7 +39,7 @@ from skeleton.client.errors import (
 )
 
 HEARTBEAT_TYPES = frozenset({"heartbeat"})
-CONTROL_TYPES = frozenset({"stream.reset", "stream.lagged"})
+CONTROL_TYPES = frozenset(_CONTROL_TYPES)
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,7 +15,7 @@ import sys
 
 from .system_editors import (
     catalog, editor_source, preview_editor, validate_editor_document,
-    make_editor_document,
+    make_editor_document, review_editor_upgrade,
     SystemEditorError,
 )
 from .system_editor_assembly import assemble_workspace_systems
@@ -69,6 +69,10 @@ def parser() -> argparse.ArgumentParser:
         description="Typed, offline, bounded original game mechanics authoring")
     commands = result.add_subparsers(dest="operation", required=True)
     commands.add_parser("list", help="Enumerate real system editor capabilities")
+    upgrade = commands.add_parser("upgrade", help="review an earlier five-field configuration without modifying it")
+    upgrade.add_argument("--document", required=True)
+    upgrade.add_argument("--accept-defaults", action="store_true",
+                         help="print only the updated source document for a separate review")
     for name in ("template", "validate", "preview", "play"):
         p = commands.add_parser(name)
         p.add_argument("--editor", required=name != "validate")
@@ -295,6 +299,9 @@ def main(argv=None) -> int:
         if args.operation == "list":
             output = {"schema":"skeleton.game_builder.system_editor_catalog.v1",
                       "editors":catalog()}
+        elif args.operation == "upgrade":
+            review = review_editor_upgrade(_load(args.document))
+            output = review["candidate"] if args.accept_defaults else review
         elif args.operation == "assembly":
             output = assemble_workspace_systems(
                 GameWorkspace(args.root), args.project,

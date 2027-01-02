@@ -226,7 +226,9 @@ def build_generation(root,name,rows,*,space,source_snapshot,dimension,
         artifacts=[]
         for i,count in enumerate(counts):
             path=stage/f"shard-{i:03d}.sqlite"
-            with path.open("rb") as handle:os.fsync(handle.fileno())
+            with path.open("rb+") as handle:
+                handle.flush()
+                os.fsync(handle.fileno())
             pin,size,_=_hash_file(path,policy.max_index_bytes)
             artifacts.append({"name":path.name,"sha256":pin,"bytes":size,"rows":count})
         if sum(x["bytes"] for x in artifacts)>policy.max_index_bytes:

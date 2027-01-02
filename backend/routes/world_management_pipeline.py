@@ -23,6 +23,10 @@ import random
 # Import LLM service
 from services.game_llm_service import get_game_llm_service
 
+_ENVIRONMENT_BIOMES = frozenset(
+    {"forest", "desert", "tundra", "ocean", "mountain", "urban", "fantasy", "sci_fi"}
+)
+
 router = APIRouter(prefix="/api/world-management", tags=["Text-to-World-Management v15.5"])
 
 
@@ -430,13 +434,22 @@ async def ai_generate_world_region(request: AIWorldRegionRequest):
             }
         else:
             # Fallback to template generation
-            fallback_request = WorldGenerationRequest(
-                world_type=WorldType.OPEN_WORLD,
-                biome=request.biome.lower()
-            )
+            sizes_km = {"small": 2.0, "medium": 10.0, "large": 50.0}
+            biome = request.biome.strip().lower()
+            region: Dict[str, Any] = {
+                "world": WorldManagementGenerator.generate_world_config(WorldConfigRequest(
+                    world_name=f"{biome or 'unknown'} region"[:120],
+                    world_type=WorldType.OPEN_WORLD,
+                    size_km=sizes_km.get(request.size.strip().lower(), 10.0),
+                )),
+                "features": list(request.features),
+            }
+            if biome in _ENVIRONMENT_BIOMES:
+                region["environment"] = WorldManagementGenerator.generate_environment(
+                    EnvironmentRequest(biome=biome))
             return {
                 "success": True,
-                "world_region": WorldManagementGenerator.generate_world(fallback_request),
+                "world_region": region,
                 "ai_generated": False,
                 "fallback_reason": result.get("error", "LLM unavailable")
             }

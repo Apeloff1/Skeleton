@@ -68,7 +68,7 @@ test('setup remains observable but denies privileged readiness when account tran
 // Exercise the real Setup component with React's actual SSR hooks. Endpoint
 // fixtures represent the legitimate export/browser resolution difference; no
 // health, account, model or storage success is supplied by this render test.
-function setupInitialMarkup(endpoint) {
+function setupInitialMarkup(endpoint, navigatorFixture = { platform: 'Linux' }) {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
   const filename = path.join(__dirname, '../src/features/Setup/AppSetupWorkspace.tsx');
@@ -83,7 +83,7 @@ function setupInitialMarkup(endpoint) {
     React.createElement(tag, { role: accessibilityRole, 'aria-live': accessibilityLiveRegion }, children);
   const dependencies = {
     react: React,
-    'react-native': { ActivityIndicator: element('span'), SafeAreaView: element('main'),
+    'react-native': { Platform: { OS: 'web' }, ActivityIndicator: element('span'), SafeAreaView: element('main'),
       ScrollView: element('div'), Text: element('span'), TouchableOpacity: element('button'), View: element('div') },
     '@expo/vector-icons': { Ionicons: () => null },
     'expo-router': { useRouter: () => ({ push: () => { throw Error('SSR must not navigate'); } }) },
@@ -93,19 +93,25 @@ function setupInitialMarkup(endpoint) {
     '../Office/StudioOfficePanel': { __esModule: true, default: () => null },
     '../../auth/gameforgeAuth': { getAuthEpoch: () => 1, subscribeAuthChanges: () => () => {} },
     '../../utils/apiBase': { API_BASE: endpoint, nativeBackendConfigurationIssue: () => null },
+    './setupCommands': (() => {
+      const compiledCommands = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/features/Setup/setupCommands.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+      const commands = { exports: {} };
+      compileFunction(compiledCommands.outputText, ['require', 'module', 'exports'])(() => { throw Error('Setup commands must remain pure'); }, commands, commands.exports);
+      return commands.exports;
+    })(),
   };
   const module = { exports: {} };
-  compileFunction(compiled.outputText, ['require', 'module', 'exports'])(name => {
+  compileFunction(compiled.outputText, ['require', 'module', 'exports', 'navigator'])(name => {
     assert.ok(name in dependencies, 'Unexpected Setup render dependency: ' + name);
     return dependencies[name];
-  }, module, module.exports);
+  }, module, module.exports, navigatorFixture);
   return renderToStaticMarkup(React.createElement(module.exports.default));
 }
 
 test('Setup first render is identical for static-export fallback and browser installation origins', () => {
   const exported = setupInitialMarkup('http://localhost:8001');
   for (const endpoint of ['http://127.0.0.1:8790', 'https://installed.example', '']) {
-    const initial = setupInitialMarkup(endpoint);
+    const initial = setupInitialMarkup(endpoint, { platform: 'Win32' });
     assert.equal(initial, exported, 'First markup must not depend on a client-only runtime origin');
     assert.doesNotMatch(initial, /localhost:8001|127\.0\.0\.1:8790|installed\.example/);
     assert.match(initial, /Application API:.*Resolving this installation/);

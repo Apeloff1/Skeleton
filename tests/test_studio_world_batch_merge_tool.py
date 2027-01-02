@@ -13,18 +13,15 @@ from skeleton.ai.agents.jeeves.studio_world_tool_router import (
     route_world_tool, world_tool_catalog,
 )
 from skeleton.ai.game_builder.studio_ecosystem_quest import StudioQuestError
-from skeleton.ai.game_builder.studio_world_batch import compile_world_batch_plan
 from skeleton.ai.game_builder.studio_world_batch_merge import replay_world_batch_merge
-from tests.test_studio_world_batch_merge import fixture
+from tests.test_studio_world_batch_merge import fork_plans
 
 
 def request():
-    item, catalog = fixture()
-    baseline = compile_world_batch_plan(
-        [item], authorized=True, expected_catalog_digest=catalog)
+    baseline, left, right = fork_plans()
     return {
-        "schema": REQUEST_SCHEMA, "expected_catalog_digest": catalog,
-        "baseline": baseline, "left": baseline, "right": baseline,
+        "schema": REQUEST_SCHEMA, "expected_catalog_digest": baseline["catalog_digest"],
+        "baseline": baseline, "left": left, "right": right,
     }
 
 
@@ -47,6 +44,7 @@ def test_typed_router_returns_source_replayed_merge_plan():
     }, authorized=True, allow_authoring=False)
     assert envelope["result"] == direct
     assert envelope["file_write_performed"] is False
+    assert direct["merge"]["receipt"]["unique_appended_count"] == 2
     assert direct["schema"] == RESULT_SCHEMA
     assert direct["release_certified"] is False
     assert replay_world_batch_merge(

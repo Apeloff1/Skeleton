@@ -64,7 +64,7 @@ def take(root=None, k: int = 2) -> List[Dict[str, str]]:
     return out
 
 
-def claim(org, row: Dict[str, str], *, root=None) -> Dict[str, Any]:
+def claim(org, row: Dict[str, str], *, root=None, track_follow: bool = True) -> Dict[str, Any]:
     from skeleton.organism.runloop import bind_row, advance
     topic = str(row.get("topic") or "")
     if not topic or topic in seen(root):
@@ -104,7 +104,8 @@ def claim(org, row: Dict[str, str], *, root=None) -> Dict[str, Any]:
         pass
     try:
         from skeleton.organism.follow import grow
-        grow(topic + " " + str(row.get("url") or ""), root=root)
+        if track_follow:
+            grow(topic + " " + str(row.get("url") or ""), root=root)
     except Exception:
         pass
     return {

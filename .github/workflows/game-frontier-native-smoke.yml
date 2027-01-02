@@ -4,34 +4,14 @@ name: Game Frontier Native Godot Smoke
 # Keep resource cost scoped; cancel superseded PR commits.
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "scripts/build_game_frontier_smoke.py"
-      - "scripts/build_game_frontier_quest_smoke_approvals.py"
-      - "scripts/run_game_frontier_quest_tools.py"
-      - "scripts/run_game_frontier_godot_dispatch.py"
-      - "scripts/run_game_frontier_endurance.py"
-      - "scripts/verify_game_frontier_instruments.py"
-      - "scripts/verify_game_frontier_dash.py"
-      - "scripts/qualify_game_frontier_godot.py"
-      - "scripts/run_game_frontier_capture.py"
-      - "scripts/validate_game_frontier_native_smoke.py"
-      - "skeleton/forge/game_frontier_godot.py"
-      - "skeleton/jeeves/game_frontier*.py"
-      - "scripts/build_original_expedition.py"
-      - "scripts/build_original_campaign.py"
-      - "tests/test_original_expedition_cli.py"
-      - "skeleton/game/production_native_quality.py"
-      - ".github/workflows/game-frontier-native-smoke.yml"
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
   group: frontier-native-smoke-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   godot4-native-smoke:
@@ -42,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11.16"
       - name: Install production source and minimal smoke dependencies

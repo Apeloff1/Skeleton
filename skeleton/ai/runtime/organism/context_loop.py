@@ -34,7 +34,10 @@ def assess(org, *, cue: str = "", neo=None, root=None) -> Dict[str, Any]:
 
     ts = turns_from(org, root=root)
     constraints = ("stored_prose=0", "cite-do-not-copy", "clipped-G")
-    guarded = _COMPACTOR.process(ts, constraints=constraints)
+    # Journal turns contain only topics and scores. Supply the actual house rules
+    # at the live edge, otherwise every history (even an empty one) fails the guard.
+    rules = Turn(role="system", content=" ".join(constraints))
+    guarded = _COMPACTOR.process([*ts, rules], constraints=constraints)
     rec = reconstruct(org.galaxy.mesh, cue or "memory graph")
     report = guarded.report.to_dict()
     return {
@@ -43,7 +46,7 @@ def assess(org, *, cue: str = "", neo=None, root=None) -> Dict[str, Any]:
         "risk": report.get("risk"),
         "compacted": int(guarded.compacted),
         "hint": guarded.hint,
-        "turns": len(guarded.turns),
+        "turns": sum(turn.role != "system" for turn in guarded.turns),
         "forest_n": rec.get("n"),
         "forest_e": rec.get("e"),
         "cue": (cue or "")[:80],

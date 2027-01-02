@@ -1,11 +1,15 @@
 """Compose preflight is read-only, bounded and never a readiness certificate."""
 from __future__ import annotations
 
+import asyncio
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 import unittest
 from unittest.mock import patch
 
 from skeleton.app.compose_guarded_preflight import (
-    SCHEMA, inspect_compose_mongo_epoch, _run_from_environment,
+    SCHEMA, inspect_compose_mongo_epoch, main, _run_from_environment,
 )
 from skeleton.persistence.mongo_source_epoch import MongoSourceEpochError
 
@@ -56,12 +60,16 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
         values.update(changes)
         return await inspect_compose_mongo_epoch(self.db, **values)
 
-    async def test_cli_exit_fails_closed_on_epoch_only_observation(self):
-        from skeleton.app.compose_guarded_preflight import main
-        from contextlib import redirect_stdout
-        from io import StringIO
-        import json
+    def assert_cli_observation(self, observed, expected_exit):
+        output = StringIO()
+        with patch("skeleton.app.compose_guarded_preflight._run_from_environment",
+                   return_value=observed) as probe, redirect_stdout(output):
+            exit_code = main()
+        probe.assert_awaited_once_with()
+        self.assertEqual(exit_code, expected_exit)
+        self.assertEqual(json.loads(output.getvalue()), observed)
 
+    def test_cli_exit_fails_closed_on_epoch_only_observation(self):
         for observed, expected_exit in (
             ({"canonical_actor_epoch_stable_observed": True,
               "guarded_local_ai_ready": False}, 2),
@@ -69,13 +77,7 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
               "guarded_local_ai_ready": False}, 2),
         ):
             with self.subTest(observed=observed):
-                output = StringIO()
-                with patch("skeleton.app.compose_guarded_preflight.asyncio.run",
-                           return_value=observed), \
-                     redirect_stdout(output):
-                    exit_code = main()
-                self.assertEqual(exit_code, expected_exit)
-                self.assertEqual(json.loads(output.getvalue()), observed)
+                self.assert_cli_observation(observed, expected_exit)
 
     async def test_malformed_authenticated_role_metadata_denied_before_epoch(self):
         for invalid in (False, {}, "readWrite", [None],
@@ -148,7 +150,8 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["canonical_writer_inventory_verified"])
         self.assertFalse(result["writes_performed"])
         self.assertEqual(FakeEpoch.instances[0].calls, 2)
-        self.assertEqual(self.db.calls, 6)
+        # A fourth hello fences a primary change during the final auth probe.
+        self.assertEqual(self.db.calls, 7)
 
     async def test_topology_version_rejects_noncanonical_key_types(self):
         class StrSubclass(str):
@@ -216,6 +219,7 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
             ["mongo-a:27017", "mongo-a:27017"],
             ["mongo-a:27017", HostileHost("mongo-b:27017")],
             ["mongo-a:27017", "bad\\nnode"],
+            ["mongo-a:27017", "bad\nnode"],
             ["mongo-a:27017"] * 65,
             ["mongo-a:27017", 123],
         )
@@ -498,7 +502,7 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["guarded_local_ai_ready"])
 
     async def test_malformed_replica_set_name_rejected_before_epoch(self):
-        for name in ("", "rs\\n0", "rs\\x7f0", "r" * 129, "\\ud800"):
+        for name in ("", "rs\n0", "rs\x7f0", "r" * 129, "\ud800"):
             with self.subTest(name=repr(name)):
                 self.db.hello["setName"] = name
                 result = await self.inspect()
@@ -563,7 +567,7 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["guarded_local_ai_ready"])
 
     async def test_oversized_authentication_identity_denied_before_epoch(self):
-        for bad in ("a" * 257, "user\\nname", " user", "\\ud800"):
+        for bad in ("a" * 257, "user\nname", " user", "\ud800"):
             with self.subTest(value=repr(bad)):
                 self.db.auth = {"authInfo": {"authenticatedUsers": [
                     {"user": bad, "db": "admin"}]}}
@@ -580,14 +584,8 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeEpoch.instances, [])
         self.assertFalse(result["guarded_local_ai_ready"])
 
-    async def test_observation_cli_never_exits_success_on_injected_ready_flag(self):
-        from skeleton.app.compose_guarded_preflight import main
-        from contextlib import redirect_stdout
-        from io import StringIO
-        with patch("skeleton.app.compose_guarded_preflight.asyncio.run",
-                   return_value={"guarded_local_ai_ready": True}), \
-             redirect_stdout(StringIO()):
-            self.assertEqual(main(), 2)
+    def test_observation_cli_never_exits_success_on_injected_ready_flag(self):
+        self.assert_cli_observation({"guarded_local_ai_ready": True}, 2)
 
     async def test_unbounded_authenticated_user_list_denied(self):
         self.db.auth = {"authInfo": {"authenticatedUsers": [
@@ -687,6 +685,21 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_total_deadline_fails_closed_and_closes_client(self):
         from unittest.mock import AsyncMock, MagicMock
+
+        real_wait_for = asyncio.wait_for
+        cancelled = asyncio.Event()
+
+        async def stalled_probe(*args, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        async def short_deadline(probe, *, timeout):
+            # Exercise real cancellation with a short test clock.
+            return await real_wait_for(probe, timeout=0.01)
+
         with patch.dict("os.environ", {
             "MONGO_URL": "mongodb://user:pass@mongo:27017",
             "DB_NAME": "skeleton",
@@ -698,11 +711,14 @@ class ComposePreflightTests(unittest.IsolatedAsyncioTestCase):
             client = MagicMock()
             with patch("motor.motor_asyncio.AsyncIOMotorClient", return_value=client), \
                  patch("skeleton.app.compose_guarded_preflight.inspect_compose_mongo_epoch",
-                       new_callable=AsyncMock) as inspect, \
+                       new_callable=AsyncMock, side_effect=stalled_probe) as inspect, \
                  patch("skeleton.app.compose_guarded_preflight.asyncio.wait_for",
-                       new_callable=AsyncMock, side_effect=TimeoutError):
+                       new_callable=AsyncMock, side_effect=short_deadline) as deadline:
                 result = await _run_from_environment()
-                inspect.assert_called_once()
+                deadline.assert_awaited_once()
+                self.assertEqual(deadline.await_args.kwargs["timeout"], 12.0)
+                inspect.assert_awaited_once()
+                self.assertTrue(cancelled.is_set())
                 client.close.assert_called_once()
         self.assertEqual(result["code"], "mongo_preflight_deadline_exceeded")
         self.assertFalse(result["canonical_actor_epoch_stable_observed"])

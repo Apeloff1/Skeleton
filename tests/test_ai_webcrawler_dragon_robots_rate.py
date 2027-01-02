@@ -72,15 +72,27 @@ class RobotsRateLiveTests(unittest.TestCase):
     def test_rate_rule_applies_to_successive_pages(self):
         run,fetcher,at=self.create()
         self.tick(run,at+1)
+        # REP acquisition counts against the newly learned 1/10 interval.
+        self.assertEqual(run.snapshot()["host_ready"]["example.com"],at+11)
         self.tick(run,at+3)
+        self.tick(run,at+10.999)
+        self.assertEqual(fetcher.calls,["https://example.com/robots.txt"])
+        self.assertEqual(run.snapshot()["usage"]["requests"],1)
+        self.tick(run,at+11)
         self.assertEqual(fetcher.calls,[
             "https://example.com/robots.txt","https://example.com/a",
         ])
-        self.assertGreaterEqual(run.snapshot()["host_ready"]["example.com"],at+13)
-        self.tick(run,at+7)
-        self.assertEqual(len(fetcher.calls),2)
+        self.assertEqual(run.snapshot()["host_ready"]["example.com"],at+21)
+        # Restarting the worker cannot clear the host's remaining wait.
+        run=CrawlRun.from_snapshot(run.snapshot(),fetcher=fetcher)
         self.tick(run,at+14)
-        self.assertIn("https://example.com/b",fetcher.calls)
+        self.tick(run,at+20.999)
+        self.assertEqual(len(fetcher.calls),2)
+        self.tick(run,at+21)
+        self.assertEqual(fetcher.calls,[
+            "https://example.com/robots.txt","https://example.com/a","https://example.com/b",
+        ])
+        self.assertEqual(run.snapshot()["usage"]["requests"],3)
         self.assertEqual(CrawlRun.from_snapshot(run.snapshot(),fetcher=fetcher).snapshot(),run.snapshot())
 
 

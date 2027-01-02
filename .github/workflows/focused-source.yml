@@ -1,0 +1,129 @@
+name: Focused source checks
+
+# Keep the existing path-scoped checks on drafts and stacked branches.
+# One read-only comparison replaces independent subscriptions. The separate
+# Merge Readiness workflow continues to require all 25 of its source lanes.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: focused-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      selected: ${{ steps.compare.outputs.selected }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/ci/qualification-paths.json
+            /scripts/ci_qualification_paths.py
+      - id: compare
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I scripts/ci_qualification_paths.py >> "$GITHUB_OUTPUT"
+
+  aift_source_identity_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'aift_source_identity_qualification')
+    uses: ./.github/workflows/aift-source-identity-qualification.yml
+
+  # Active main PRs already run this exact workflow via Merge Readiness.
+
+  draft19_gguf_source_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'draft19_gguf_source_qualification') && (github.base_ref != 'main' || github.event.pull_request.draft)
+    uses: ./.github/workflows/draft19-gguf-source-qualification.yml
+
+  dragon_hoarder_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'dragon_hoarder_qualification')
+    uses: ./.github/workflows/dragon-hoarder-qualification.yml
+
+  dragon_pilot_source_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'dragon_pilot_source_qualification')
+    uses: ./.github/workflows/dragon-pilot-source-qualification.yml
+
+  engine_transport_source_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'engine_transport_source_qualification')
+    uses: ./.github/workflows/engine-transport-source-qualification.yml
+
+  first_install_source_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'first_install_source_qualification') && (github.base_ref != 'main' || github.event.pull_request.draft)
+    uses: ./.github/workflows/first-install-source-qualification.yml
+
+  foundation_cache_realtime_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'foundation_cache_realtime_qualification')
+    uses: ./.github/workflows/foundation-cache-realtime-qualification.yml
+
+  game_frontier_native_smoke:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'game_frontier_native_smoke')
+    uses: ./.github/workflows/game-frontier-native-smoke.yml
+
+  game_frontier_recovered_source_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'game_frontier_recovered_source_qualification')
+    uses: ./.github/workflows/game-frontier-recovered-source-qualification.yml
+
+  game_frontier_validation:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'game_frontier_validation')
+    uses: ./.github/workflows/game-frontier-validation.yml
+
+  gameforge_creator_quest_convergence:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'gameforge_creator_quest_convergence')
+    uses: ./.github/workflows/gameforge-creator-quest-convergence.yml
+
+  local_admission_ledger_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'local_admission_ledger_qualification')
+    uses: ./.github/workflows/local-admission-ledger-qualification.yml
+
+  local_first_engine_source_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'local_first_engine_source_qualification')
+    uses: ./.github/workflows/local-first-engine-source-qualification.yml
+
+  native_ai_recovery_source_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'native_ai_recovery_source_qualification')
+    uses: ./.github/workflows/native-ai-recovery-source-qualification.yml
+
+  quarantine_flight_preflight_regression:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'quarantine_flight_preflight_regression')
+    uses: ./.github/workflows/quarantine-flight-preflight-regression.yml
+
+  source_bound_custody_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'source_bound_custody_qualification')
+    uses: ./.github/workflows/source-bound-custody-qualification.yml
+
+  storage_lazy_flagged_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'storage_lazy_flagged_qualification')
+    uses: ./.github/workflows/storage-lazy-flagged-qualification.yml
+
+  studio_forge_return_qualification:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.selected), 'studio_forge_return_qualification')
+    uses: ./.github/workflows/studio-forge-return-qualification.yml

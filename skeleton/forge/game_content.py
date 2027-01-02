@@ -16,6 +16,7 @@ from typing import Any, Mapping
 from skeleton.forge.pipelines.animation import AnimationPipeline
 from skeleton.forge.pipelines.dialogue import DialogueEdge, DialogueNode, DialogueTree, DialogueWalker
 from skeleton.forge.pipelines.game_logic import GameLogicPipeline
+from skeleton.forge.expedition_profiles import expedition
 from skeleton.forge.game_design_spec import gameplay_for_spec
 
 CONTENT_SCHEMA = "skeleton.game_content_bundle.v1"
@@ -349,6 +350,7 @@ def generate_content(spec: Mapping[str, Any], files: Mapping[str, str] | None = 
         "combat_design": _combat_design(seed, description, root=root),
         "narrative": narrative,
         "longform": longform,
+        "expedition": expedition(spec, gameplay),
         "animation": _animation(description, genre),
         "vfx": _vfx(spec_id),
         "physics": _vehicle(6.0 if genre != "platformer" else 4.5),

@@ -4,8 +4,10 @@ import argparse
 from contextlib import ExitStack
 from pathlib import Path
 import json
+import os
+import stat
 import sys
-from .canonical import hex64
+from .canonical import MAX_BYTES, hex64
 from .contracts import ModelIdentity, ExecutionLimits
 from .corpus import DOMAINS, inventory, iter_cases
 from .diagnostics import inspect_report
@@ -56,7 +58,17 @@ def main(argv: list[str] | None = None) -> int:
             }, sort_keys=True))
             return 0
         if args.doctor_report:
-            raw = args.doctor_report.read_bytes()
+            path = args.doctor_report
+            if path.is_symlink() or not path.is_file():
+                deny("doctor-report-file")
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            with os.fdopen(os.open(path, flags | getattr(os, "O_NONBLOCK", 0)), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_BYTES:
+                    deny("doctor-report-size")
+                raw = stream.read(MAX_BYTES + 1)
+                if len(raw) != info.st_size:
+                    deny("doctor-report-size")
             result = inspect_report(raw)
             print(json.dumps(result, sort_keys=True))
             return 0
@@ -69,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
         hex64(args.sha256, "checkpoint")
         if args.tokenizer_sha256 is not None:
             hex64(args.tokenizer_sha256, "tokenizer")
+        if os.name != "posix":
+            deny("native-posix-required")
         from skeleton.ai.runtime.operational_ai.transport.cli import build_service
         with ExitStack() as stack:
             service = build_service(args, stack)

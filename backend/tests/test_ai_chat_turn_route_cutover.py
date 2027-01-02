@@ -76,6 +76,9 @@ def _request(route, thread_id):
 def _conversation_authority(thread, user, monkeypatch, *, allow_commit=True, legacy=False):
     from dataclasses import replace
     import routes.ai as route
+    # Establish the real singleton before a request-only fake replaces the
+    # route's EngineClient factory; storage callbacks retain their real owner.
+    import core.canonical_memory  # noqa: F401
 
     state = {"user": user if legacy else None, "metadata": None}
     initial_thread = replace(thread, version=1, message_sequence=0)
@@ -208,6 +211,7 @@ def _conversation_authority(thread, user, monkeypatch, *, allow_commit=True, leg
         get_thread=get_thread,
         chat_execution=chat_execution,
         chat_dispatch=chat_dispatch,
+        chat_dispatch_state=chat_dispatch,
         dragon_context_segments=no_context,
         chat_history_dependencies=no_context,
         commit_assistant_message=commit_assistant_message,

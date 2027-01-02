@@ -3,6 +3,8 @@
  * walk, cockpit, report and recovery into OperatorView.
  */
 import React from 'react';
+import { getAuthEpoch, subscribeAuthChanges } from '../../auth/gameforgeAuth';
+import { useGodotDownload } from '../../forgeGateway/useGodotDownload';
 import type { MaterialiseTarget, PlaytestMode, RepairMode } from '../types';
 import { useOperatorCatalog, useOperatorCockpit, useOperatorCompose, useOperatorPlan, useOperatorRun, useOperatorWalk, useNow } from '../hooks';
 import { type OperatorTab } from '../operatorTabs';
@@ -12,12 +14,19 @@ export interface OperatorScreenProps {
   initialTab?: OperatorTab | null;
 }
 
-export default function OperatorScreen({ initialTab = null }: OperatorScreenProps) {
+export default function OperatorScreen(props: OperatorScreenProps) {
+  // Account changes retire the previous actor's drafts, seal and report.
+  const epoch = React.useSyncExternalStore(subscribeAuthChanges, getAuthEpoch, getAuthEpoch);
+  return <OperatorSession key={epoch} {...props} />;
+}
+
+function OperatorSession({ initialTab = null }: OperatorScreenProps) {
   const [tab, setTab] = React.useState<OperatorTab>(initialTab ?? 'compose');
   const [vision, setVision] = React.useState('');
   const [era, setEra] = React.useState('');
   const [target, setTarget] = React.useState<MaterialiseTarget>('godot');
-  const [playtest, setPlaytest] = React.useState<PlaytestMode>('auto');
+  const [godotPlaytest, setPlaytest] = React.useState<PlaytestMode>('auto');
+  const playtest = target === 'godot' ? godotPlaytest : 'off';
   const [repairMode, setRepairMode] = React.useState<RepairMode>('suggest');
   /** Caller-supplied seal — never hardcoded; lives only in component state. */
   const [seal, setSeal] = React.useState('');
@@ -28,6 +37,18 @@ export default function OperatorScreen({ initialTab = null }: OperatorScreenProp
   const compose = useOperatorCompose(vision);
   const catalog = useOperatorCatalog();
   const run = useOperatorRun();
+  const appDownload = useGodotDownload(run.appPayload);
+  const source = React.useMemo(() => {
+    const payload = run.enginePayload;
+    if (run.sealAttached || run.engineRequest?.target !== 'godot' || !run.engineRequest.include_files
+        || payload?.succeeded !== true || payload.run?.succeeded !== true || payload.ledger?.valid !== true
+        || payload.forge?.verification?.accepted !== true || !Array.isArray(payload.run.stages)
+        || !payload.run.stages.some(stage => stage?.name === 'seal' && stage.status === 'SUCCEEDED')) return null;
+    return {
+      succeeded: true, files: payload.files, source_export: payload.source_export, source_manifest: payload.source_manifest,
+    };
+  }, [run.enginePayload, run.engineRequest, run.sealAttached]);
+  const engineDownload = useGodotDownload(source);
   const plan = useOperatorPlan();
   const walk = useOperatorWalk();
   const eraIds = React.useMemo(() => catalog.eras.map((e) => e.id), [catalog.eras]);
@@ -41,9 +62,9 @@ export default function OperatorScreen({ initialTab = null }: OperatorScreenProp
   const sealHeaders = React.useMemo(() => {
     const token = seal.trim();
     const weight = actorWeight.trim();
-    if (!token && !weight) return null;
+    if (!token) return null;
     return {
-      seal: token || null,
+      seal: token,
       actorWeight: weight || null,
     };
   }, [seal, actorWeight]);
@@ -108,6 +129,7 @@ export default function OperatorScreen({ initialTab = null }: OperatorScreenProp
         onChangeSeal: setSeal,
         actorWeight,
         onChangeActorWeight: setActorWeight,
+        download: appDownload,
         onRunApp: startApp,
         onRunEngine: startEngine,
         onOpenReport: () => setTab('report'),
@@ -141,6 +163,7 @@ export default function OperatorScreen({ initialTab = null }: OperatorScreenProp
         },
       }}
       beats={{
+        initialAnswers: answers,
         beats: catalog.beats,
         loading: catalog.loading,
         error: catalog.error,
@@ -188,9 +211,10 @@ export default function OperatorScreen({ initialTab = null }: OperatorScreenProp
         onClearHistory: cockpit.clear,
       }}
       report={{
+        download: engineDownload,
         payload: run.enginePayload,
         request: run.engineRequest,
-        sealAttached: !!(sealHeaders?.seal && String(sealHeaders.seal).trim()),
+        sealAttached: run.sealAttached,
       }}
       recovery={{
         phase: run.phase,

@@ -37,7 +37,7 @@ from skeleton.skills.tool_contract import (
 )
 
 from .kv_placement import observe_native_kv_placement
-from .lease_custody import gguf_child_fd_scope
+from .lease_custody import gguf_child_fd_scope, gguf_child_pass_fds
 from .process_group_custody import observe_worker_exit, terminate_owned_process_group
 from .local import (
     LocalInferenceCancelled,

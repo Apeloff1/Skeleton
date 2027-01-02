@@ -15,11 +15,10 @@ from skeleton.app import installer
 from skeleton.app.assembly import load_manifest
 from skeleton.app.health import ProbeResult
 from skeleton.app.preloader import PreloadReport
-from skeleton.app.setup_runtime import SetupResult
 
 
 def _run_install(tmp_path: Path, monkeypatch, *, independent: bool, recovery_ok: bool = True,
-                 setup_ok: bool = True, real_bootstrap: bool = False):
+                 setup_ok: bool = True, with_template: bool = False):
     manifest = load_manifest()
     if independent:
         services = tuple(
@@ -40,24 +39,16 @@ def _run_install(tmp_path: Path, monkeypatch, *, independent: bool, recovery_ok:
             root=tmp_path, platform="test", python=sys.executable, checks=()
         ),
     )
-    if real_bootstrap:
-        # Exercise the actual secret-bootstrap implementation, not a mocked
-        # setup receipt. Only Compose and HTTP are simulated in this test.
+    # Both variants need a physical, private configuration file. Run the real
+    # setup owner, with or without a template, before testing recovery.
+    monkeypatch.setenv("SKELETON_LOCAL_MODEL_DIR", str(tmp_path / "local-models"))
+    if with_template:
         (tmp_path / ".env.example").write_text(
             "MONGO_INITDB_ROOT_USERNAME=admin\n"
             "MONGO_INITDB_ROOT_PASSWORD=\n"
             "JWT_SECRET=\n"
             "AI_PROVIDER=local\n",
             encoding="utf-8",
-        )
-        monkeypatch.setenv("SKELETON_LOCAL_MODEL_DIR", str(tmp_path / "local-models"))
-    else:
-        monkeypatch.setattr(
-            installer, "ensure_runtime_environment",
-            lambda *args, **kwargs: SetupResult(
-                env_path=tmp_path / ".env", created=False, changed=False,
-                configured_keys=(), preserved_keys=(), warnings=()
-            ),
         )
     monkeypatch.setattr(installer, "preflight", lambda *args, **kwargs: ())
     monkeypatch.setattr(installer, "runtime_manifest", lambda m, **kwargs: m)
@@ -148,7 +139,7 @@ def test_real_secret_bootstrap_survives_failed_start_and_setup_only_restart(tmp_
     Compose and HTTP are deterministic fakes, not clean-host/device evidence.
     """
     first, commands, probes = _run_install(
-        tmp_path, monkeypatch, independent=True, real_bootstrap=True
+        tmp_path, monkeypatch, independent=True, with_template=True
     )
     assert not first.ok
     assert probes == [("frontend", "http://127.0.0.1:3000", "/setup", 2.0)]
@@ -160,7 +151,7 @@ def test_real_secret_bootstrap_survives_failed_start_and_setup_only_restart(tmp_
     assert b"GF_KEYHOLDER_SEED=" in initial
     assert not any(phase.name == "readiness" for phase in first.phases)
     second, _, second_probes = _run_install(
-        tmp_path, monkeypatch, independent=True, real_bootstrap=True
+        tmp_path, monkeypatch, independent=True, with_template=True
     )
     assert not second.ok and second_probes
     assert env.read_bytes() == initial

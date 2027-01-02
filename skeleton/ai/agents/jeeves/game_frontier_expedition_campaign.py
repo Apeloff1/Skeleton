@@ -102,11 +102,8 @@ def original_campaign_player()->Traveler:
     )
 
 
-def compile_original_campaign(
-    project_id:str, *, gdd_digest:str, seed:int, islands:int=9,
-    controller_id:str="dual_stick", visual_design:VisualDesign=VisualDesign(),
-)->dict:
-    """Actually build full original game files, QA and continuity receipts."""
+def original_campaign_sources(project_id: str, *, gdd_digest: str, seed: int, islands: int):
+    """Bind the same world, player, dialogue and quests for editing and playing."""
     profile=ArchipelagoProfile(seed=seed,islands=islands)
     source=_digest({
         "schema":"skeleton.game.campaign_brief.v1",
@@ -114,9 +111,21 @@ def compile_original_campaign(
     })
     world=author_archipelago(project_id,source,profile)
     player=original_campaign_player()
-    controller=profile_for(controller_id)
     story=original_expedition_story(world,gdd_digest)
     story.validate_world(world)
+    questbook=original_quest_book(ExpeditionEpisode(world,player),story)
+    return world, player, story, questbook
+
+
+def compile_original_campaign(
+    project_id:str, *, gdd_digest:str, seed:int, islands:int=9,
+    controller_id:str="dual_stick", visual_design:VisualDesign=VisualDesign(),
+)->dict:
+    """Actually build full original game files, QA and continuity receipts."""
+    world, player, story, questbook = original_campaign_sources(
+        project_id, gdd_digest=gdd_digest, seed=seed, islands=islands,
+    )
+    controller=profile_for(controller_id)
     assets=forge_expedition_assets(world,visual_design)
     asset_proof=verify_expedition_assets(world,visual_design,assets)
     base_files=emit_expedition_godot_project(
@@ -134,7 +143,6 @@ def compile_original_campaign(
         dragon,(world,),player,alternative_budget=3,
     )
     dragon_attacks=adversarial_attack_matrix(dragon,(world,),player)
-    questbook=original_quest_book(ExpeditionEpisode(world,player),story)
     world_assurance=compile_world_assurance(world,player,story,questbook)
     verify_world_assurance(world,player,story,questbook,world_assurance)
     storyboard=original_game_storyboard(world,gdd_digest)

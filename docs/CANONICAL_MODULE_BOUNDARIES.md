@@ -57,6 +57,18 @@ Some consolidation workstreams do not yet have a single dedicated package. The m
 - Game/world code may have several experimental or mined implementations. Promotion requires one canonical destination and provenance entry before callers adopt it.
 - `backend/` is not a second owner for root Skeleton domain primitives. It may keep its application-specific middleware/routes while consolidation proceeds, but shared domain/runtime capabilities should move behind reusable contracts rather than being copied in both trees.
 
+### Retrieval overlap inventory
+
+`skeleton/memory/vector.py` remains an overlapping ingestion, retrieval, ranking,
+and storage implementation beside the current Jeeves retrieval owner. Its
+`VectorStore._cosine_similarity` computes dense similarity and `_python_top_k`
+orders those results independently; the rank inventory must classify that real
+implementation explicitly. This records existing overlap without promoting the
+module, changing the canonical owner, or permitting unclassified copies.
+Its legacy `HashEmbedder` is not the pinned semantic embedding model used by the
+`full-guarded-local` Chroma profile, and inventory classification grants no runtime or
+quality qualification.
+
 ## Duplicate and legacy implementation policy
 
 A duplicate implementation must be classified as exactly one of:

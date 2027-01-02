@@ -204,14 +204,22 @@ def test_vault_initialization_preserves_existing_probe_files_and_checks_fallback
     preferred.mkdir()
     sentinel = preferred / ".w_probe"
     sentinel.write_text("user data")
-    assert build_vault._resolve_writable_dir(str(preferred), str(tmp_path / "fallback")) == preferred
+    root, used_fallback = build_vault._resolve_writable_dir(
+        str(preferred), str(tmp_path / "fallback"),
+    )
+    assert root == preferred
+    assert used_fallback is False
     assert sentinel.read_text() == "user data"
     assert sorted(p.name for p in preferred.iterdir()) == [".w_probe"]
 
     unavailable = tmp_path / "not-a-directory"
     unavailable.write_text("file")
     fallback = tmp_path / "fallback"
-    assert build_vault._resolve_writable_dir(str(unavailable), str(fallback)) == fallback
+    root, used_fallback = build_vault._resolve_writable_dir(
+        str(unavailable), str(fallback),
+    )
+    assert root == fallback
+    assert used_fallback is True
     assert list(fallback.iterdir()) == []
 
 

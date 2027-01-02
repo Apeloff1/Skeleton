@@ -3,14 +3,14 @@
   "id": "constraints_17",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 17",
+  "objective": "Filter events while retaining order.",
   "steps": [
     {
-      "prompt": "Convert the word \"oak\" to uppercase ASCII. Reply with only the uppercase word.",
+      "prompt": "The event sequence is open, save, jump, save, close. Remove every save event. Output the remaining event names separated by commas without spaces.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "OAK"
+          "expected": "open,jump,close"
         }
       ],
       "intermediate": false

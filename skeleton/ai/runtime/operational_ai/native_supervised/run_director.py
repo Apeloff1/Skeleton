@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
+from ..model.gguf.file_guard import is_artifact_path
 from .bootstrap import initialize_aligned_model,AlignedGenesis
 from .trainer import train,SupervisedResult
 from .training_receipt import verify as verify_training
@@ -43,7 +44,7 @@ class Delivery:
 
 def bootstrap(policy,*,directory:Path)->dict:
     from .policy import SupervisedPolicy
-    if type(policy) is not SupervisedPolicy or type(directory) is not Path:
+    if type(policy) is not SupervisedPolicy or not is_artifact_path(directory):
         reject("director-bootstrap-contract")
     instance=initialize_aligned_model(policy)
     return publish(
@@ -62,9 +63,9 @@ def deliver(
     from .policy import SupervisedPolicy
     if type(policy) is not SupervisedPolicy:
         reject("director-policy")
-    if type(candidate_directory) is not Path or not candidate_directory.is_absolute():
+    if not is_artifact_path(candidate_directory):
         reject("director-candidate-directory")
-    if type(state_directory) is not Path or not state_directory.is_absolute():
+    if not is_artifact_path(state_directory):
         reject("director-state-directory")
     genesis=initialize_aligned_model(policy)
     # Lock the candidate model lifecycle before first SGD side effect.

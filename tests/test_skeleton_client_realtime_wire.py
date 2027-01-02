@@ -313,3 +313,24 @@ def test_per_execution_snapshot_view_kept():
     builds = BuildsClient(_gw(sync_handler=handler), actor_id="u", tenant_id="t")
     assert builds.events("e1")["next_sequence"] == 1
     assert [e.type for e in builds.stream_execution_events("e1")] == ["x"]
+
+
+def test_public_events_client_forwards_tenant_scope_without_job_filter():
+    from skeleton import client
+
+    assert client.EventsClient is events_mod.EventsClient
+    assert "EventsClient" in client.__all__
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return _sse_response([_ev(9)])
+
+    events = EventsClient(_gw()).stream(
+        actor_id="actor", tenant_id="workspace 2", channels=("build",),
+        http_client=_async_client(handler), realtime_options=_opts(),
+    )
+    assert _take(events, 1)[0].id == "9"
+    assert dict(seen[0].url.params) == {
+        "channels": "build", "actor_id": "actor", "tenant_id": "workspace 2",
+    }

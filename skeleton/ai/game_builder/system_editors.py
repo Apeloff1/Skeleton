@@ -6110,6 +6110,229 @@ for _entry in CATALOG:
             {"key": "voyage_turn_limit", "kind": "int", "default": 128, "minimum": 30, "maximum": 128, "options": []},
             {"key": "vessel_class", "kind": "enum", "default": "sloop", "minimum": None, "maximum": None, "options": ["skiff", "sloop", "schooner"]},
         ])
+# Original traversal mechanics are separately editable but share one guarded replay core.
+for _entry in CATALOG:
+    if _entry["id"] == "parkour":
+        _entry["fields"].extend([
+            {"key":"course_length","kind":"int","default":60,"minimum":36,"maximum":128,"options":[]},
+            {"key":"max_stride","kind":"int","default":5,"minimum":2,"maximum":8,"options":[]},
+            {"key":"stride_divisor","kind":"int","default":8,"minimum":2,"maximum":30,"options":[]},
+            {"key":"sprint_gain","kind":"int","default":4,"minimum":1,"maximum":20,"options":[]},
+            {"key":"sprint_cost","kind":"int","default":8,"minimum":1,"maximum":30,"options":[]},
+            {"key":"jump_cost","kind":"int","default":7,"minimum":1,"maximum":25,"options":[]},
+            {"key":"vault_cost","kind":"int","default":4,"minimum":1,"maximum":20,"options":[]},
+            {"key":"slide_cost","kind":"int","default":3,"minimum":1,"maximum":20,"options":[]},
+            {"key":"wall_run_cost","kind":"int","default":10,"minimum":1,"maximum":30,"options":[]},
+            {"key":"grapple_cost","kind":"int","default":12,"minimum":1,"maximum":40,"options":[]},
+            {"key":"climb_cost","kind":"int","default":7,"minimum":1,"maximum":30,"options":[]},
+            {"key":"grapple_charges","kind":"int","default":5,"minimum":0,"maximum":20,"options":[]},
+            {"key":"grip_strength","kind":"int","default":35,"minimum":10,"maximum":100,"options":[]},
+            {"key":"jump_power","kind":"int","default":4,"minimum":1,"maximum":10,"options":[]},
+            {"key":"climb_power","kind":"int","default":2,"minimum":1,"maximum":8,"options":[]},
+            {"key":"vault_clearance","kind":"int","default":3,"minimum":1,"maximum":4,"options":[]},
+            {"key":"wall_run_height","kind":"int","default":4,"minimum":1,"maximum":4,"options":[]},
+            {"key":"gravity","kind":"int","default":2,"minimum":1,"maximum":8,"options":[]},
+            {"key":"surface_friction","kind":"int","default":1,"minimum":0,"maximum":4,"options":[]},
+            {"key":"wind_period","kind":"int","default":4,"minimum":1,"maximum":20,"options":[]},
+            {"key":"wind_resistance","kind":"int","default":15,"minimum":1,"maximum":100,"options":[]},
+            {"key":"momentum_decay","kind":"int","default":2,"minimum":1,"maximum":15,"options":[]},
+            {"key":"stamina_recovery","kind":"int","default":8,"minimum":1,"maximum":40,"options":[]},
+            {"key":"stamina_regen_per_turn","kind":"int","default":2,"minimum":0,"maximum":15,"options":[]},
+            {"key":"max_health","kind":"int","default":100,"minimum":20,"maximum":200,"options":[]},
+            {"key":"collision_damage","kind":"int","default":20,"minimum":1,"maximum":80,"options":[]},
+            {"key":"hardcore_damage","kind":"int","default":15,"minimum":1,"maximum":80,"options":[]},
+            {"key":"trick_reward","kind":"int","default":10,"minimum":1,"maximum":100,"options":[]},
+            {"key":"medal_bonus","kind":"int","default":30,"minimum":1,"maximum":100,"options":[]},
+            {"key":"completion_bonus","kind":"int","default":200,"minimum":20,"maximum":1000,"options":[]},
+            {"key":"medals_required","kind":"int","default":2,"minimum":1,"maximum":4,"options":[]},
+            {"key":"time_limit","kind":"int","default":128,"minimum":32,"maximum":128,"options":[]},
+            {"key":"jump_cooldown","kind":"int","default":2,"minimum":1,"maximum":8,"options":[]},
+            {"key":"double_jump","kind":"bool","default":False,"minimum":None,"maximum":None,"options":[]},
+            {"key":"difficulty","kind":"enum","default":"flow","minimum":None,"maximum":None,"options":["assisted","flow","hardcore"]},
+        ])
+# Four original sports rulesets share typed controls but not scoring authority.
+for _entry in CATALOG:
+    if _entry["id"] == "sports":
+        _entry["fields"].extend([
+            {"key":"target_score","kind":"int","default":3,"minimum":1,"maximum":12,"options":[]},
+            {"key":"match_turn_limit","kind":"int","default":128,"minimum":20,"maximum":128,"options":[]},
+            {"key":"starting_stamina","kind":"int","default":100,"minimum":20,"maximum":300,"options":[]},
+            {"key":"opponent_skill","kind":"int","default":8,"minimum":1,"maximum":30,"options":[]},
+            {"key":"opponent_speed","kind":"int","default":3,"minimum":1,"maximum":10,"options":[]},
+            {"key":"defense_radius","kind":"int","default":2,"minimum":0,"maximum":6,"options":[]},
+            {"key":"interception_period","kind":"int","default":4,"minimum":2,"maximum":20,"options":[]},
+            {"key":"run_speed","kind":"int","default":6,"minimum":1,"maximum":15,"options":[]},
+            {"key":"sprint_speed","kind":"int","default":10,"minimum":2,"maximum":20,"options":[]},
+            {"key":"pass_distance","kind":"int","default":9,"minimum":1,"maximum":25,"options":[]},
+            {"key":"throw_distance","kind":"int","default":12,"minimum":1,"maximum":30,"options":[]},
+            {"key":"tackle_range","kind":"int","default":3,"minimum":1,"maximum":10,"options":[]},
+            {"key":"shot_range","kind":"int","default":18,"minimum":3,"maximum":40,"options":[]},
+            {"key":"shot_power","kind":"int","default":12,"minimum":1,"maximum":30,"options":[]},
+            {"key":"goal_lane_tolerance","kind":"int","default":1,"minimum":0,"maximum":2,"options":[]},
+            {"key":"contact_cost","kind":"int","default":3,"minimum":0,"maximum":20,"options":[]},
+            {"key":"contact_radius","kind":"int","default":2,"minimum":1,"maximum":8,"options":[]},
+            {"key":"collision_fatigue","kind":"int","default":7,"minimum":0,"maximum":30,"options":[]},
+            {"key":"recovery_per_turn","kind":"int","default":3,"minimum":0,"maximum":20,"options":[]},
+            {"key":"substitution_energy","kind":"int","default":25,"minimum":1,"maximum":100,"options":[]},
+            {"key":"fatigue_limit","kind":"int","default":70,"minimum":20,"maximum":300,"options":[]},
+            {"key":"fatigue_tax","kind":"int","default":2,"minimum":1,"maximum":20,"options":[]},
+            {"key":"strike_precision","kind":"int","default":4,"minimum":1,"maximum":20,"options":[]},
+            {"key":"rally_combo","kind":"int","default":3,"minimum":1,"maximum":12,"options":[]},
+            {"key":"racket_control","kind":"int","default":4,"minimum":0,"maximum":30,"options":[]},
+            {"key":"action_points","kind":"int","default":3,"minimum":1,"maximum":8,"options":[]},
+            {"key":"rain_stride_penalty","kind":"int","default":2,"minimum":0,"maximum":8,"options":[]},
+            {"key":"wind_shot_penalty","kind":"int","default":4,"minimum":0,"maximum":20,"options":[]},
+            {"key":"press_tackle_bonus","kind":"int","default":2,"minimum":0,"maximum":6,"options":[]},
+        ])
+# Terrain, settlement and wildlife simulation constraints.
+for _entry in CATALOG:
+    if _entry["id"] == "procedural_world":
+        _entry["fields"].extend([
+            {"key":"world_radius_chunks","kind":"int","default":3,"minimum":1,"maximum":16,"options":[]},
+            {"key":"resource_density","kind":"int","default":3,"minimum":1,"maximum":12,"options":[]},
+            {"key":"starting_wood","kind":"int","default":8,"minimum":0,"maximum":100,"options":[]},
+            {"key":"starting_stone","kind":"int","default":8,"minimum":0,"maximum":100,"options":[]},
+            {"key":"starting_food","kind":"int","default":30,"minimum":0,"maximum":100,"options":[]},
+            {"key":"starting_water","kind":"int","default":15,"minimum":0,"maximum":100,"options":[]},
+            {"key":"starting_seeds","kind":"int","default":4,"minimum":0,"maximum":50,"options":[]},
+            {"key":"health","kind":"int","default":80,"minimum":10,"maximum":200,"options":[]},
+            {"key":"energy","kind":"int","default":120,"minimum":10,"maximum":250,"options":[]},
+            {"key":"exploration_budget","kind":"int","default":128,"minimum":8,"maximum":128,"options":[]},
+            {"key":"max_edited_tiles","kind":"int","default":64,"minimum":1,"maximum":128,"options":[]},
+            {"key":"shelter_wood","kind":"int","default":3,"minimum":1,"maximum":20,"options":[]},
+            {"key":"shelter_stone","kind":"int","default":2,"minimum":1,"maximum":20,"options":[]},
+            {"key":"rest_energy","kind":"int","default":18,"minimum":1,"maximum":50,"options":[]},
+            {"key":"shelter_healing","kind":"int","default":9,"minimum":0,"maximum":40,"options":[]},
+            {"key":"hydration_gain","kind":"int","default":8,"minimum":1,"maximum":30,"options":[]},
+            {"key":"tool_stone","kind":"int","default":2,"minimum":1,"maximum":20,"options":[]},
+            {"key":"tool_ore","kind":"int","default":1,"minimum":0,"maximum":10,"options":[]},
+            {"key":"survey_reward","kind":"int","default":40,"minimum":1,"maximum":100,"options":[]},
+            {"key":"expedition_bonus","kind":"int","default":200,"minimum":10,"maximum":1000,"options":[]},
+            {"key":"sprint_thirst","kind":"int","default":2,"minimum":0,"maximum":10,"options":[]},
+            {"key":"thirst_period","kind":"int","default":5,"minimum":1,"maximum":20,"options":[]},
+            {"key":"thirst_limit","kind":"int","default":30,"minimum":5,"maximum":100,"options":[]},
+            {"key":"dehydration_damage","kind":"int","default":4,"minimum":1,"maximum":30,"options":[]},
+            {"key":"turn_limit","kind":"int","default":128,"minimum":32,"maximum":128,"options":[]},
+        ])
+# Executable source-defined society and living ecosystem controls.
+for _entry in CATALOG:
+    if _entry["id"] in ("npc_society","ecosystem"):
+        _extension={
+            "npc_society":[
+                {"key":"initial_food","kind":"int","default":90,"minimum":0,"maximum":600,"options":[]},
+                {"key":"food_capacity","kind":"int","default":500,"minimum":10,"maximum":1000,"options":[]},
+                {"key":"initial_materials","kind":"int","default":30,"minimum":0,"maximum":500,"options":[]},
+                {"key":"material_capacity","kind":"int","default":400,"minimum":10,"maximum":1000,"options":[]},
+                {"key":"initial_gold","kind":"int","default":50,"minimum":0,"maximum":1000,"options":[]},
+                {"key":"player_energy","kind":"int","default":100,"minimum":10,"maximum":300,"options":[]},
+                {"key":"dialogue_bond","kind":"int","default":3,"minimum":1,"maximum":15,"options":[]},
+                {"key":"help_food","kind":"int","default":2,"minimum":1,"maximum":20,"options":[]},
+                {"key":"help_bond","kind":"int","default":5,"minimum":1,"maximum":20,"options":[]},
+                {"key":"accusation_penalty","kind":"int","default":8,"minimum":1,"maximum":30,"options":[]},
+                {"key":"trade_cost","kind":"int","default":3,"minimum":1,"maximum":30,"options":[]},
+                {"key":"trade_food","kind":"int","default":4,"minimum":1,"maximum":20,"options":[]},
+                {"key":"work_energy","kind":"int","default":5,"minimum":1,"maximum":30,"options":[]},
+                {"key":"farm_yield","kind":"int","default":8,"minimum":1,"maximum":40,"options":[]},
+                {"key":"work_yield","kind":"int","default":6,"minimum":1,"maximum":40,"options":[]},
+                {"key":"donation_gold","kind":"int","default":4,"minimum":1,"maximum":30,"options":[]},
+                {"key":"donation_trust","kind":"int","default":3,"minimum":1,"maximum":15,"options":[]},
+                {"key":"mediation_trust","kind":"int","default":12,"minimum":1,"maximum":50,"options":[]},
+                {"key":"checkpoint_trust","kind":"int","default":10,"minimum":1,"maximum":100,"options":[]},
+                {"key":"checkpoint_food","kind":"int","default":10,"minimum":0,"maximum":100,"options":[]},
+                {"key":"day_length","kind":"int","default":8,"minimum":4,"maximum":32,"options":[]},
+                {"key":"coarse_period","kind":"int","default":4,"minimum":2,"maximum":16,"options":[]},
+                {"key":"background_cohort","kind":"int","default":100,"minimum":10,"maximum":1000,"options":[]},
+                {"key":"hunger_rate","kind":"int","default":1,"minimum":0,"maximum":10,"options":[]},
+                {"key":"fatigue_rate","kind":"int","default":1,"minimum":0,"maximum":10,"options":[]},
+                {"key":"meal_threshold","kind":"int","default":20,"minimum":5,"maximum":80,"options":[]},
+                {"key":"meal_relief","kind":"int","default":15,"minimum":1,"maximum":80,"options":[]},
+                {"key":"rest_relief","kind":"int","default":4,"minimum":1,"maximum":30,"options":[]},
+                {"key":"focus_radius","kind":"int","default":2,"minimum":1,"maximum":8,"options":[]},
+                {"key":"scarcity_unrest","kind":"int","default":3,"minimum":1,"maximum":30,"options":[]},
+                {"key":"rest_energy","kind":"int","default":15,"minimum":1,"maximum":60,"options":[]},
+                {"key":"turn_limit","kind":"int","default":128,"minimum":32,"maximum":128,"options":[]},
+            ],
+            "ecosystem":[
+                {"key":"initial_population","kind":"int","default":5,"minimum":1,"maximum":40,"options":[]},
+                {"key":"carrying_capacity","kind":"int","default":50,"minimum":5,"maximum":1000,"options":[]},
+                {"key":"seed_bank","kind":"int","default":25,"minimum":0,"maximum":300,"options":[]},
+                {"key":"starting_water","kind":"int","default":20,"minimum":0,"maximum":200,"options":[]},
+                {"key":"medicine","kind":"int","default":4,"minimum":0,"maximum":100,"options":[]},
+                {"key":"credits","kind":"int","default":40,"minimum":0,"maximum":1000,"options":[]},
+                {"key":"food_regrowth","kind":"int","default":5,"minimum":0,"maximum":40,"options":[]},
+                {"key":"drought_threshold","kind":"int","default":25,"minimum":2,"maximum":80,"options":[]},
+                {"key":"evaporation","kind":"int","default":1,"minimum":0,"maximum":10,"options":[]},
+                {"key":"individuals_per_food","kind":"int","default":8,"minimum":1,"maximum":100,"options":[]},
+                {"key":"reproduction_period","kind":"int","default":4,"minimum":1,"maximum":20,"options":[]},
+                {"key":"hunt_period","kind":"int","default":5,"minimum":1,"maximum":30,"options":[]},
+                {"key":"predation_rate","kind":"int","default":1,"minimum":1,"maximum":12,"options":[]},
+                {"key":"disease_resistance","kind":"int","default":10,"minimum":1,"maximum":100,"options":[]},
+                {"key":"migration_period","kind":"int","default":5,"minimum":2,"maximum":30,"options":[]},
+                {"key":"observation_budget","kind":"int","default":40,"minimum":1,"maximum":128,"options":[]},
+                {"key":"seed_cost","kind":"int","default":2,"minimum":1,"maximum":20,"options":[]},
+                {"key":"plant_food","kind":"int","default":12,"minimum":1,"maximum":100,"options":[]},
+                {"key":"water_cost","kind":"int","default":1,"minimum":1,"maximum":20,"options":[]},
+                {"key":"watering_gain","kind":"int","default":15,"minimum":1,"maximum":50,"options":[]},
+                {"key":"restoration_cost","kind":"int","default":5,"minimum":1,"maximum":40,"options":[]},
+                {"key":"restoration_heal","kind":"int","default":15,"minimum":1,"maximum":60,"options":[]},
+                {"key":"protection_cost","kind":"int","default":3,"minimum":1,"maximum":30,"options":[]},
+                {"key":"protection_ticks","kind":"int","default":6,"minimum":1,"maximum":32,"options":[]},
+                {"key":"treatment_strength","kind":"int","default":10,"minimum":1,"maximum":100,"options":[]},
+                {"key":"corridor_cost","kind":"int","default":5,"minimum":1,"maximum":50,"options":[]},
+                {"key":"feed_cost","kind":"int","default":2,"minimum":1,"maximum":20,"options":[]},
+                {"key":"feed_units","kind":"int","default":10,"minimum":1,"maximum":100,"options":[]},
+                {"key":"reintroduction_food","kind":"int","default":5,"minimum":1,"maximum":40,"options":[]},
+                {"key":"reintroduction_cost","kind":"int","default":8,"minimum":1,"maximum":100,"options":[]},
+                {"key":"reintroduction_population","kind":"int","default":3,"minimum":1,"maximum":50,"options":[]},
+                {"key":"minimum_interventions","kind":"int","default":1,"minimum":1,"maximum":8,"options":[]},
+                {"key":"minimum_living_population","kind":"int","default":5,"minimum":1,"maximum":500,"options":[]},
+                {"key":"outbreak_period","kind":"int","default":12,"minimum":2,"maximum":40,"options":[]},
+                {"key":"infection_rate","kind":"int","default":8,"minimum":1,"maximum":30,"options":[]},
+                {"key":"protection_strength","kind":"int","default":1,"minimum":1,"maximum":12,"options":[]},
+                {"key":"cohort_period","kind":"int","default":8,"minimum":2,"maximum":32,"options":[]},
+                {"key":"cohort_food_divisor","kind":"int","default":80,"minimum":10,"maximum":500,"options":[]},
+                {"key":"turn_limit","kind":"int","default":128,"minimum":32,"maximum":128,"options":[]},
+                {"key":"natural_corridors","kind":"bool","default":True,"minimum":None,"maximum":None,"options":[]},
+            ],
+        }[_entry["id"]]
+        _entry["fields"].extend(_extension)
+# Source-verified bounded voxel mechanics; no claim of full GPU world streaming.
+for _entry in CATALOG:
+    if _entry["id"] == "voxel":
+        _entry["fields"].extend([
+            {"key":"initial_wood","kind":"int","default":3,"minimum":0,"maximum":60,"options":[]},
+            {"key":"initial_soil","kind":"int","default":4,"minimum":0,"maximum":60,"options":[]},
+            {"key":"initial_stone","kind":"int","default":2,"minimum":0,"maximum":60,"options":[]},
+            {"key":"initial_sand","kind":"int","default":1,"minimum":0,"maximum":60,"options":[]},
+            {"key":"initial_torches","kind":"int","default":1,"minimum":0,"maximum":16,"options":[]},
+            {"key":"max_health","kind":"int","default":20,"minimum":1,"maximum":100,"options":[]},
+            {"key":"max_stamina","kind":"int","default":20,"minimum":1,"maximum":100,"options":[]},
+            {"key":"mining_energy","kind":"int","default":2,"minimum":1,"maximum":20,"options":[]},
+            {"key":"building_energy","kind":"int","default":1,"minimum":1,"maximum":20,"options":[]},
+            {"key":"day_length","kind":"int","default":12,"minimum":2,"maximum":128,"options":[]},
+            {"key":"darkness_damage","kind":"int","default":1,"minimum":0,"maximum":20,"options":[]},
+            {"key":"fall_damage","kind":"int","default":3,"minimum":0,"maximum":20,"options":[]},
+            {"key":"ore_goal","kind":"int","default":2,"minimum":1,"maximum":20,"options":[]},
+            {"key":"light_radius","kind":"int","default":4,"minimum":1,"maximum":12,"options":[]},
+            {"key":"sand_gravity","kind":"bool","default":True,"minimum":None,"maximum":None,"options":[]},
+        ])
+# Genuine original dialogue social consequence mechanics.
+for _entry in CATALOG:
+    if _entry["id"] == "dialogue":
+        _entry["fields"].extend([
+            {"key":"starting_trust","kind":"int","default":35,"minimum":0,"maximum":100,"options":[]},
+            {"key":"trust_gain","kind":"int","default":12,"minimum":1,"maximum":40,"options":[]},
+            {"key":"disclosure_threshold","kind":"int","default":45,"minimum":1,"maximum":100,"options":[]},
+            {"key":"social_energy","kind":"int","default":20,"minimum":2,"maximum":100,"options":[]},
+            {"key":"conversation_cost","kind":"int","default":1,"minimum":1,"maximum":20,"options":[]},
+            {"key":"gift_tokens","kind":"int","default":2,"minimum":0,"maximum":20,"options":[]},
+            {"key":"gift_trust","kind":"int","default":20,"minimum":1,"maximum":50,"options":[]},
+            {"key":"memory_capacity","kind":"int","default":16,"minimum":1,"maximum":128,"options":[]},
+            {"key":"min_witnesses","kind":"int","default":2,"minimum":2,"maximum":4,"options":[]},
+            {"key":"report_target","kind":"int","default":1,"minimum":1,"maximum":2,"options":[]},
+            {"key":"challenge_cost","kind":"int","default":15,"minimum":1,"maximum":50,"options":[]},
+            {"key":"rest_gain","kind":"int","default":6,"minimum":1,"maximum":40,"options":[]},
+        ])
 MINIMUM_PROGRESSION = "advanced"
 ADVANCED_ENGINE_IDS = frozenset({"maze", "rpg", "platformer", "tactics", "tower_defense", "racing", "survival", "shooter", "deck_battler", "puzzle", "farming", "factory", "colony", "city_builder", "stealth", "metroidvania", "sandbox", "roguelike", "rts", "rhythm", "fighting", "quest_director", "flight", "sailing", "physics"})
 ADVANCED_ENGINE_IDS = ADVANCED_ENGINE_IDS | frozenset({"procedural_world", "voxel", "parkour", "ecosystem", "sports", "npc_society", "dialogue"})
@@ -6206,6 +6429,73 @@ def _normalized_settings(editor_id: str, values: Mapping[str, object] | None) ->
         normalized["board_width"], normalized["board_height"]
     ):
         raise SystemEditorError("tactics range exceeds available board dimensions")
+    if editor_id == "npc_society":
+        if normalized["initial_food"]>normalized["food_capacity"]:
+            raise SystemEditorError("initial society food exceeds actual town capacity")
+        if normalized["initial_materials"]>normalized["material_capacity"]:
+            raise SystemEditorError("initial society materials exceed storage")
+        if normalized["work_energy"]>normalized["player_energy"]:
+            raise SystemEditorError("source citizen cannot perform actual labor")
+        if normalized["help_food"]>normalized["food_capacity"]:
+            raise SystemEditorError("helping must consume bounded food")
+        if normalized["checkpoint_food"]>normalized["food_capacity"]:
+            raise SystemEditorError("civic checkpoint must be physically achievable")
+        if normalized["memory_records"]==0 and normalized["relationship_factors"]>50:
+            raise SystemEditorError("complex witness scoring requires nonzero memory records")
+    if editor_id == "dialogue":
+        if normalized["conversation_cost"] > normalized["social_energy"]:
+            raise SystemEditorError("social cost exceeds energy budget")
+    if editor_id == "voxel":
+        if normalized["mining_energy"] > normalized["max_stamina"]:
+            raise SystemEditorError("voxel miner needs achievable stamina")
+        if normalized["building_energy"] > normalized["max_stamina"]:
+            raise SystemEditorError("voxel builder needs achievable stamina")
+    if editor_id == "ecosystem":
+        if normalized["predators"]>normalized["species"]:
+            raise SystemEditorError("predator species cannot exceed authored species count")
+        if normalized["initial_population"]>normalized["carrying_capacity"]:
+            raise SystemEditorError("starting wildlife exceeds physical carrying capacity")
+        if normalized["reintroduction_population"]>normalized["carrying_capacity"]:
+            raise SystemEditorError("reintroduced wildlife cannot exceed habitat capacity")
+        if normalized["minimum_living_population"]>normalized["species"]*normalized["carrying_capacity"]:
+            raise SystemEditorError("target biodiversity exceeds aggregate species capacity")
+        if normalized["seed_cost"]>normalized["seed_bank"] and normalized["minimum_interventions"]>0 and normalized["credits"]==0:
+            raise SystemEditorError("ecosystem cannot fund an ecological intervention")
+    if editor_id == "procedural_world":
+        if normalized["shelter_wood"]>normalized["starting_wood"]+normalized["resource_density"]*10:
+            raise SystemEditorError("original shelter cannot be constructed from local resources")
+        if normalized["shelter_stone"]>normalized["starting_stone"]+normalized["resource_density"]*10:
+            raise SystemEditorError("original shelter stone budget is unreachable")
+        if normalized["tool_stone"]>normalized["starting_stone"]+normalized["resource_density"]*10:
+            raise SystemEditorError("tool stone cannot be sourced from local biome")
+        if normalized["world_radius_chunks"]*normalized["chunk_size"]<12:
+            raise SystemEditorError("original world cannot fit source exploration landmarks")
+    if editor_id == "sports":
+        if normalized["sprint_speed"] < normalized["run_speed"]:
+            raise SystemEditorError("sports sprint cannot be slower than normal movement")
+        if normalized["pass_distance"] >= normalized["field_length"]:
+            raise SystemEditorError("a sports pass cannot exceed original stadium width")
+        if normalized["rain_stride_penalty"] >= normalized["run_speed"]:
+            raise SystemEditorError("rain cannot eliminate all active athletic movement")
+        if normalized["shot_range"] >= normalized["field_length"]:
+            raise SystemEditorError("original sports shots cannot span the entire field")
+        if normalized["substitutions"] > normalized["team_size"]:
+            raise SystemEditorError("substitution budget cannot exceed roster")
+        if normalized["rules"]=="racket" and normalized["team_size"]>4:
+            raise SystemEditorError("racket sports require original singles or doubles roster")
+        if normalized["rules"]=="turn_based" and normalized["action_points"]>normalized["match_turn_limit"]:
+            raise SystemEditorError("tactical action budget exceeds match")
+    if editor_id == "parkour":
+        if normalized["max_stride"]>normalized["course_length"]//5:
+            raise SystemEditorError("parkour strides cannot leap the entire route")
+        if normalized["sprint_cost"]>normalized["stamina"]:
+            raise SystemEditorError("starting stamina cannot fund a sprint")
+        if normalized["jump_cost"]>normalized["stamina"]:
+            raise SystemEditorError("starting stamina cannot fund a jump")
+        if normalized["grapple_charges"]>0 and normalized["grapple_reach"]==0:
+            raise SystemEditorError("grapple ammunition requires reachable surfaces")
+        if normalized["medals_required"]>normalized["course_length"]//6:
+            raise SystemEditorError("medal schedule exceeds spatial route")
     if editor_id == "sailing":
         if normalized["cargo_contract"] > normalized["cargo_capacity"]:
             raise SystemEditorError("cargo delivery cannot exceed vessel hold capacity")
@@ -6251,6 +6541,36 @@ def validate_editor_document(document: object) -> dict:
     if document != expected:
         raise SystemEditorError("editor document differs from normalized, reviewed settings")
     return expected
+
+# The seven earlier five-field configurations remain available for explicit
+# review. Never substitute these for an accepted source in validate_editor_document.
+_EARLIER_FIELDS = {
+    "procedural_world": "active_chunks biomes chunk_size persistence seed",
+    "voxel": "chunk_edge destruction light_model materials visible_chunks",
+    "parkour": "grapple_reach mantling max_velocity stamina wall_run_ticks",
+    "ecosystem": "food_capacity migration predators season_ticks species",
+    "sports": "field_length match_minutes rules substitutions team_size",
+    "dialogue": "choice_consequences lines_per_scene memory_turns speakers text_delivery",
+    "npc_society": "active_npcs memory_records population relationship_factors simulation_lod",
+}
+
+
+def review_editor_upgrade(document: object) -> dict:
+    """Verify the old checksum and show every proposed setting without editing a project."""
+    if type(document) is not dict or set(document) != {"schema", "editor", "settings", "digest"}:
+        raise SystemEditorError("expected an original editor document")
+    editor, values = document["editor"], document["settings"]
+    if (document["schema"] != SCHEMA or type(editor) is not str or editor not in _EARLIER_FIELDS
+            or type(values) is not dict or set(values) != set(_EARLIER_FIELDS[editor].split())):
+        raise SystemEditorError("expected a supported earlier five-field settings document")
+    payload = {key: document[key] for key in ("schema", "editor", "settings")}
+    if sha256(_canonical(payload).encode()).hexdigest() != document["digest"]:
+        raise SystemEditorError("earlier source checksum mismatch")
+    proposed = make_editor_document(editor, values)
+    additions = {k: v for k, v in proposed["settings"].items() if k not in values}
+    return {"editor": editor, "previous_digest": document["digest"], "added_defaults": additions,
+            "candidate": proposed, "project_changed": False, "review_required": True}
+
 
 def _simulate(editor_id: str, cfg: Mapping[str, object], actions: Sequence[object]) -> dict:
     if editor_id == "platformer":
@@ -6464,4 +6784,4 @@ def editor_source(editor_id: str, settings: Mapping[str, object] | None = None) 
 __all__ = ["SCHEMA","CATALOG","MINIMUM_PROGRESSION","ADVANCED_ENGINE_IDS",
            "ADVANCED_REQUIREMENTS","SystemEditorError","catalog","editor_spec",
            "editor_path","editor_source","make_editor_document",
-           "validate_editor_document","preview_editor"]
+           "validate_editor_document","review_editor_upgrade","preview_editor"]

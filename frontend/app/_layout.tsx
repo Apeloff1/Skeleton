@@ -30,6 +30,7 @@ import { StabilityBanner } from '../src/components/StabilityBanner';
 import { installGlobalErrorHandlers } from '../src/utils/globalErrors';
 import { startTunnelHeartbeat, stopTunnelHeartbeat } from '../src/utils/tunnelHeartbeat';
 import { initSkin, useActiveSkin } from '../src/utils/skinStore';
+import WorkspaceBar from '../src/product/WorkspaceBar';
 import { LocaleProvider } from '../src/i18n';
 
 // Route-level fallback: expo-router renders this for errors thrown by any
@@ -124,6 +125,9 @@ export default function RootLayout() {
         <FeatureFlagProvider>
           <View style={[styles.root, { backgroundColor: theme.colors.bg }]}>
           <StatusBar style="light" />
+          <NonCriticalHostBoundary name="workspace_navigation">
+            <WorkspaceBar pathname={pathname || '/'} />
+          </NonCriticalHostBoundary>
           <ErrorBoundary>
             <ScreenGuard key={pathname || '/'} name={pathname || '/'}>
               <Slot />

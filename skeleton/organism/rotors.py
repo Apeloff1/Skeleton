@@ -38,6 +38,9 @@ def load(root: Optional[Path] = None) -> Dict[str, Any]:
         row.setdefault("axis", {a: 0 for a in AXES})
         for a in AXES:
             row["axis"].setdefault(a, 0)
+        if "cue" in row:
+            # Older snapshots included the operator text. Only expose generated pointers.
+            row["cue"] = compose(row)
         return row
     except Exception:
         return {"kind": "rotors", "i": 0, "axis": {a: 0 for a in AXES}, "stored_prose": 0}
@@ -69,12 +72,12 @@ def tick(root: Optional[Path] = None, *, explicit: str = "") -> Dict[str, Any]:
     state["axis"][axis] = int(state["axis"].get(axis) or 0) + 1
     state["i"] = i + 1
     state["last"] = axis
-    cue = compose(state, explicit=explicit)
-    state["cue"] = cue
+    # Only the generated pointer belongs in the rotor checkpoint.
+    state["cue"] = compose(state)
     state["kind"] = "rotors"
     state["stored_prose"] = 0
     save(state, root)
-    return state
+    return {**state, "cue": compose(state, explicit=explicit)} if explicit else state
 
 
 def compose(state: Dict[str, Any], *, explicit: str = "") -> str:

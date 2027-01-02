@@ -3,14 +3,14 @@
   "id": "constraints_15",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 15",
+  "objective": "Apply an exact delimiter and wrapper.",
   "steps": [
     {
-      "prompt": "Wrap the exact lowercase word \"birch\" in square brackets. Reply only with the bracketed word.",
+      "prompt": "Join \"hill\" and \"forge\" in that order with a single hyphen. Enclose the result in square brackets and output nothing else.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "[birch]"
+          "expected": "[hill-forge]"
         }
       ],
       "intermediate": false

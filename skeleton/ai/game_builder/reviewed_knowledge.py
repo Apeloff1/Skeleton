@@ -697,6 +697,7 @@ class ReviewedKnowledgeStore:
         authorized: bool,
         diversify: bool = True,
         allowed_revisions: dict[str, str] | None = None,
+        match_quoted_terms: bool = False,
     ) -> tuple[KnowledgeHit, ...]:
         if not authorized:
             raise PermissionError("game knowledge retrieval requires authorization")
@@ -708,6 +709,8 @@ class ReviewedKnowledgeStore:
         _integer(min_confidence_ppm, "min_confidence_ppm", 0, 1_000_000)
         if type(diversify) is not bool:
             raise KnowledgeError("diversify must be boolean")
+        if type(match_quoted_terms) is not bool:
+            raise KnowledgeError("match_quoted_terms must be boolean")
         terms = set(_words(query))
         if not terms:
             raise KnowledgeError("query has no searchable terms")
@@ -747,6 +750,10 @@ class ReviewedKnowledgeStore:
                 relevance = sum(
                     3 * text_words[t] + 6 * mech_words[t] + 2 * tag_words[t] + source_words[t] for t in terms
                 )
+                if match_quoted_terms:
+                    # Score only the reviewed span. A repeated word in captured
+                    # text must not outrank the human annotation by repetition.
+                    relevance += len(terms.intersection(_words(entry["exact_quote"])))
                 if relevance == 0:
                     continue
                 found.append(

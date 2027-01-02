@@ -68,3 +68,15 @@ def test_unpriced_items_need_discovery_and_ticks_are_monotonic():
     with pytest.raises(MarketIntegrityError, match="backwards"):
         open_guard.fill("ana", "bo", "herb", 1, 10, tick=0)
     assert econ2.audit()["ok"] and econ2.item_audit()["ok"]
+
+
+def test_legacy_module_and_package_share_guard_types():
+    from pathlib import Path
+    from runpy import run_path
+
+    from skeleton.economy.gameplay import market
+    from skeleton.economy.gameplay.market import guard
+
+    legacy = run_path(str(Path(__file__).resolve().parents[1] / "market.py"))
+    for name in ("Fill", "MarketGuard", "MarketIntegrityError"):
+        assert legacy[name] is getattr(market, name) is getattr(guard, name)

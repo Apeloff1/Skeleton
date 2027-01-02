@@ -69,6 +69,11 @@ def production_studio_handlers(
             "generation":generation,"receipt":receipt,
             "game":session.game.state(),
             "story_choices":len(session.story.moments),
+            "dialogue": [
+                {"scene": scene.scene_id, "speaker": scene.speaker, "opening": scene.opening,
+                 "choices": [{"choice": c.choice_id, "line": c.spoken_line} for c in scene.choices]}
+                for scene in session.story.offered(session.game)[:4]
+            ],
             "story_flags":sorted(session.story.flags),
             "quest_flags":sorted(session.quests.flags),
             "quest_progress":dict(session.quests.progress),

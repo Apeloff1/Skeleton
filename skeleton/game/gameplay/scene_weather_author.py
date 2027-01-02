@@ -9,6 +9,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from skeleton.game.gameplay.flgb_gameplay_runtime import dig
+from skeleton.game.gameplay import scene_travel_weather_author
+from skeleton.game.gameplay.scene_travel_weather_author import (
+    original_authoring_demo as original_authoring_demo,
+    verify_edit as verify_edit,
+)
 from skeleton.game.gameplay.scene_tile_walk import _bounded, _json
 from skeleton.game.gameplay.scene_travel import SceneTravelError, _id, _limit, _object
 from skeleton.game.gameplay.scene_weather import (
@@ -19,9 +24,19 @@ from skeleton.game.gameplay.scene_weather import (
 MAX_EDITS = 64
 
 
-def edit_weather(source: Any, edits: Any, *,
+def edit_weather(source: Any, edits: Any, expected_source_digest: str | None = None, *,
+                 max_states: int = 256, max_depth: int = 32,
                  expected_digest: str | None = None) -> dict[str, Any]:
     """Apply all source edits or none; refuse stale editor state and invalid previews."""
+    if type(source) is dict and "world" in source:
+        if expected_source_digest is not None and expected_digest is not None:
+            raise SceneTravelError("ambiguous weather edit lease")
+        return scene_travel_weather_author.edit_weather(
+            source, edits, expected_source_digest if expected_source_digest is not None else expected_digest,
+            max_states=max_states, max_depth=max_depth,
+        )
+    if expected_source_digest is not None:
+        raise SceneTravelError("unexpected travel edit lease")
     spec = normalize_weather(source)
     if expected_digest is not None and (
         type(expected_digest) is not str or expected_digest != dig(spec)
@@ -95,10 +110,19 @@ def preview_weather(source: Any, actions: Any) -> dict[str, Any]:
 
 
 def cli(argv: Sequence[str]) -> int:
+    if argv and (argv[0] in ("demo", "verify") or any(
+        arg.partition("=")[0] == "--operations-json" for arg in argv
+    )):
+        return scene_travel_weather_author.cli(argv)
     parser = argparse.ArgumentParser(prog="python -m skeleton scene-weather-author")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("demo")
-    p = sub.add_parser("edit")
+    sub.add_parser("demo", help="Edit a travel route and solve it")
+    sub.add_parser("verify", help="Verify a travel route edit receipt")
+    sub.add_parser("survival-demo", help="Preview a survival weather session")
+    p = sub.add_parser(
+        "edit",
+        description="Use --edits-json for survival or --operations-json and --expected-digest for travel.",
+    )
     p.add_argument("--source-json", required=True)
     p.add_argument("--edits-json", required=True)
     p.add_argument("--expected-digest")
@@ -107,7 +131,7 @@ def cli(argv: Sequence[str]) -> int:
     p.add_argument("--actions-json", required=True)
     args = parser.parse_args(list(argv))
     try:
-        if args.command == "demo":
+        if args.command == "survival-demo":
             source, actions = original_weather()
             result = preview_weather(source, actions)
         elif args.command == "edit":

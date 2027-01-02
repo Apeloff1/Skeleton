@@ -78,13 +78,14 @@ func play_cue(cue_shape: String, duration: int, particles: int, cue_trauma: floa
     _apply_shape()
     if _playing:
         _emit_particles()
+        queue_redraw()
 
 
 func play_telegraph(damage: float, max_health: float, era_key: String = "modern",
         cue_shape: String = "", cue_hit_frame: int = -1) -> void:
     ## Stretches lead time with damage share; colour slots come from DANGER_RAMP.
-    var lead := int(clamp(250.0 + 650.0 * (damage / max(max_health, 0.001)), 250.0, 1500.0))
-    var share := clamp(damage / max(max_health, 0.001), 0.0, 1.0)
+    var lead := int(clampf(250.0 + 650.0 * (damage / maxf(max_health, 0.001)), 250.0, 1500.0))
+    var share := clampf(damage / maxf(max_health, 0.001), 0.0, 1.0)
     var tier := "low"
     var slots := 1
     if share > 0.85:
@@ -111,6 +112,22 @@ func notify_hit_frame(frame: int) -> void:
         _elapsed_ms = 0.0
         visible = true
         _emit_particles()
+        queue_redraw()
+
+
+func _draw() -> void:
+    if not _playing:
+        return
+    var tint := Color(1.0, 0.81, 0.33, 0.85)
+    match shape:
+        "ring":
+            draw_arc(Vector2.ZERO, 26, 0, TAU, 32, tint, 4.0)
+        "circle":
+            draw_circle(Vector2.ZERO, 24, tint)
+        "line":
+            draw_line(Vector2.LEFT * 32, Vector2.RIGHT * 32, tint, 5.0)
+        "cone":
+            draw_colored_polygon(PackedVector2Array([Vector2.ZERO, Vector2(36, -18), Vector2(36, 18)]), tint)
 
 
 func _process(delta: float) -> void:
@@ -154,7 +171,7 @@ def combat_vfx_scene(era_key: str | None = None, *, include_pixel_sprites: bool 
     trauma = cue.trauma
 
     nodes: list[str] = [
-        '[gd_scene load_steps=4 format=3 uid="uid://tutolage_combat_vfx"]',
+        '[gd_scene load_steps=2 format=3]',
         "",
         f'[ext_resource type="Script" path="{SCRIPT_PATH}" id="1"]',
         "",
@@ -173,24 +190,23 @@ def combat_vfx_scene(era_key: str | None = None, *, include_pixel_sprites: bool 
 
     for shape_name in ("Circle", "Cone", "Line", "Ring"):
         vis = "true" if shape_name.lower() == shape else "false"
-        color = palette_color(0, colors)
         nodes += [
-            f'[node name="{shape_name}" type="Node2D" parent="CombatVfx"]',
+            f'[node name="{shape_name}" type="Node2D" parent="."]',
             f"visible = {vis}",
             "",
         ]
         if pixel:
             nodes += [
-                f'[node name="Sprite" type="Sprite2D" parent="CombatVfx/{shape_name}"]',
-                f"modulate = {color}",
+                f'[node name="Sprite" type="Sprite2D" parent="{shape_name}"]',
+                "modulate = Color(1, 1, 1, 1)",
                 "",
             ]
         else:
             nodes += [
-                f'[node name="Particles" type="GPUParticles2D" parent="CombatVfx/{shape_name}"]',
+                f'[node name="Particles" type="GPUParticles2D" parent="{shape_name}"]',
                 f"amount = {particles}",
                 "emitting = false",
-                f"modulate = {color}",
+                "modulate = Color(1, 1, 1, 1)",
                 "",
             ]
 
@@ -244,7 +260,7 @@ def telegraph_scene_for(
     pixel = is_pixel_era(era["key"])
     shape = tele.shape or "cone"
     nodes: list[str] = [
-        '[gd_scene load_steps=4 format=3 uid="uid://tutolage_combat_vfx"]',
+        '[gd_scene load_steps=2 format=3]',
         "",
         f'[ext_resource type="Script" path="{SCRIPT_PATH}" id="1"]',
         "",
@@ -263,24 +279,23 @@ def telegraph_scene_for(
     ]
     for shape_name in ("Circle", "Cone", "Line", "Ring"):
         vis = "true" if shape_name.lower() == shape else "false"
-        color = palette_color(0, tele.colors)
         nodes += [
-            f'[node name="{shape_name}" type="Node2D" parent="CombatVfx"]',
+            f'[node name="{shape_name}" type="Node2D" parent="."]',
             f"visible = {vis}",
             "",
         ]
         if pixel:
             nodes += [
-                f'[node name="Sprite" type="Sprite2D" parent="CombatVfx/{shape_name}"]',
-                f"modulate = {color}",
+                f'[node name="Sprite" type="Sprite2D" parent="{shape_name}"]',
+                "modulate = Color(1, 1, 1, 1)",
                 "",
             ]
         else:
             nodes += [
-                f'[node name="Particles" type="GPUParticles2D" parent="CombatVfx/{shape_name}"]',
+                f'[node name="Particles" type="GPUParticles2D" parent="{shape_name}"]',
                 f"amount = {tele.particles}",
                 "emitting = false",
-                f"modulate = {color}",
+                "modulate = Color(1, 1, 1, 1)",
                 "",
             ]
     return "\n".join(nodes)

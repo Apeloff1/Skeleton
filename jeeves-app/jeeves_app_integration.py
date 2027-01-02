@@ -1,65 +1,54 @@
-"""Jeeves understands and can use the full app.
-Integrates forge, crawler, cockpit, godot, economy, chronicle, agents, emergency, decompiler, SOTA builder.
-Jeeves can invoke any vertical and reason about the app.
-"""
-from typing import Dict, Any, Optional, List
-from datetime import datetime
-import hashlib
+"""Dispatch supported desktop operations to the single local workspace."""
+from extensive.jeeves_full_production import ExtensiveJeeves, WorkspaceError, identifier
 
-class JeevesAppIntegration:
-    def __init__(self):
-        self.capabilities = [
-            "jeeves_chat", "forge_execute", "crawler_intake", "cockpit_critique",
-            "godot_emit", "economy_harbor", "chronicle_helix", "agents_mesh",
-            "emergency_generate", "decompile", "sota_build", "full_app_understanding"
-        ]
-        self.app_knowledge = {
-            "forge": "7-step GameForge with era_bind, clipped-G, Godot export",
-            "crawler": "bounded knowledge intake, fail-closed",
-            "cockpit": "4-axis+ critique, Monte Carlo, balance cards",
-            "godot": "project emit, world.tscn, player, verifier",
-            "economy": "cards only, weights sum=1, reversible",
-            "chronicle": "merkle helix, no chain",
-            "sota": "full pipeline vision to export, content gen, world assembly"
-        }
 
-    def understand(self, query: str) -> Dict[str, Any]:
+class JeevesAppIntegration(ExtensiveJeeves):
+    app_knowledge = {
+        "jeeves_chat": "Send a turn in a local conversation.",
+        "knowledge_search": "Search imported local references.",
+        "forge_execute": "Submit a local game build for admission.",
+        "build_status": "Check the saved build request without submitting it again.",
+    }
+    capabilities = tuple(app_knowledge)
+    _build = frozenset({"forge_execute", "forge", "godot_emit", "godot", "sota_build", "sota"})
+
+    def understand(self, query: str) -> dict:
+        """Suggest a destination without dispatching a request."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("A nonempty question is required")
+        q = query.casefold()
         relevant = []
-        q = query.lower()
-        if any(w in q for w in ["game", "build", "forge", "godot"]):
-            relevant.append("forge")
-            relevant.append("sota")
-            relevant.append("godot")
-        if any(w in q for w in ["crawl", "search", "intake"]):
-            relevant.append("crawler")
-        if any(w in q for w in ["balance", "critique", "fun"]):
-            relevant.append("cockpit")
+        if any(word in q for word in ("game", "build", "forge", "godot")):
+            relevant.append("build_status" if "status" in q else "forge_execute")
+        if any(word in q for word in ("source", "reference", "search")):
+            relevant.append("knowledge_search")
         if not relevant:
             relevant = ["jeeves_chat"]
-        return {
-            "query": query,
-            "relevant_verticals": relevant,
-            "app_understood": True,
-            "knowledge": {k: self.app_knowledge.get(k, "available") for k in relevant}
-        }
+        return {"query": query, "relevant_verticals": relevant, "invoked": False,
+                "knowledge": {k: self.app_knowledge[k] for k in relevant}}
 
-    def use(self, vertical: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        if vertical not in self.capabilities and vertical not in self.app_knowledge:
-            raise ValueError(f"unknown vertical {vertical} - fail closed")
-        return {
-            "vertical": vertical,
-            "invoked": True,
-            "payload_received": bool(payload),
-            "result": f"Jeeves used {vertical} successfully",
-            "app_integrated": True,
-            "beta_ready": True,
-            "ts": datetime.utcnow().isoformat()
-        }
+    def use(self, vertical: str, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise ValueError("A structured request is required")
+        fields = set(payload)
+        if vertical == "jeeves_chat" and {"session_id", "message"} <= fields:
+            options = {k: v for k, v in payload.items() if k not in {"session_id", "message"}}
+            result = self.respond(payload["session_id"], payload["message"], options)
+        elif vertical == "knowledge_search" and "query" in fields and fields <= {"query", "limit", "document_ids"}:
+            result = self._request("/v1/knowledge/search", payload)
+        elif (vertical in self._build and fields == {"request_id", "brief"}
+              or vertical == "build_status" and fields == {"request_id"}):
+            rid = identifier(payload["request_id"])
+            result = (self._request("/v1/game-builds/" + rid) if vertical == "build_status"
+                      else self._request("/v1/game-builds", payload, expected=202))
+            if result.get("request_id") != rid or not isinstance(result.get("state"), str):
+                raise WorkspaceError(502, rid)
+        else:
+            raise ValueError("Unsupported local operation or payload")
+        return {"vertical": vertical, "invoked": True, "result": result}
 
-    def full_status(self) -> Dict[str, Any]:
-        return {
-            "jeeves_can_use_app": True,
-            "verticals_understood": list(self.app_knowledge.keys()),
-            "capabilities": self.capabilities,
-            "integration_complete": True
-        }
+    def full_status(self) -> dict:
+        status = self._request("/v1/status")
+        if status.get("local_only") is not True or type(status.get("ready")) is not bool:
+            raise WorkspaceError(502)
+        return {"capabilities": list(self.capabilities), "workspace": status}

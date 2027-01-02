@@ -209,6 +209,7 @@ export const ROUTE_REGISTRY: readonly RouteEntry[] = [
   { path: '/playable', title: 'Playable', category: 'build' },
   { path: '/polish', title: 'Polish', category: 'build' },
   { path: '/product', title: 'Product', category: 'core' },
+  { path: '/surfaces', title: 'Installed Surfaces', category: 'core' },
   { path: '/quality-control', title: 'Quality Control', category: 'build' },
   { path: '/refine', title: 'Refine', category: 'build' },
   { path: '/render-compare', title: 'Render Compare', category: 'build' },

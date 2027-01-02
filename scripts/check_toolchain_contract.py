@@ -80,7 +80,7 @@ DEPENDENCY_SECURITY_MARKERS = (
 )
 
 DEPENDENCY_REVIEW_MARKERS = (
-    "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294",
+    "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
     "fail-on-severity: high",
     "persist-credentials: false",
     "'**/requirements*.txt'",
@@ -495,24 +495,24 @@ def main() -> int:
     require(
         pinned_action_count(ci, "actions/checkout", "v7.0.1") > 0
         and pinned_action_count(ci, "actions/setup-python", "v7.1.0") == 8
-        and pinned_action_count(ci, "actions/setup-node", "v7.1.0") > 0,
+        and pinned_action_count(ci, "actions/setup-node", "v7.2.0") > 0,
         "CI must use immutable proven core action generations",
         failures,
     )
     # These upstream release SHAs are immutable. Match exact identities,
     # not merely an arbitrary 40-hex ref followed by a version comment.
     require(
-        ci.count("actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0") == 1
+        ci.count("actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0") == 1
         and ci.count("actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0") == 8
         and ci.count("actions/setup-python@") == 8
-        and ci.count("astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3") == 3
+        and ci.count("astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2") == 3
         and ci.count("astral-sh/setup-uv@") == 3,
         "CI Node/uv action SHA identities must match verified upstream release pins",
         failures,
     )
     require(
-        pinned_action_count(ci, "astral-sh/setup-uv", "v10.3.3") == 3,
-        "CI must use exactly three immutable setup-uv v10.3.3 sites backed by the repository uv pin",
+        pinned_action_count(ci, "astral-sh/setup-uv", "v10.4.2") == 3,
+        "CI must use exactly three immutable setup-uv v10.4.2 sites backed by the repository uv pin",
         failures,
     )
     ruff_command = f'uvx --from "ruff=={RUFF_CI_VERSION}" ruff check . --output-format=github'

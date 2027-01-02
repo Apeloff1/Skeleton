@@ -3,14 +3,14 @@
   "id": "python_trace_23",
   "domain": "python_trace",
   "severity": "high",
-  "objective": "Measure Python program interpretation and finite logical inference python_trace case 23",
+  "objective": "Distinguish a list alias from a slice copy in Python.",
   "steps": [
     {
-      "prompt": "Mentally run this Python 3 program without executing external code. Return exactly what the print call emits on one line. Program:\ntext = \"planet\"\nprint(text[1:4])",
+      "prompt": "Mentally trace this Python 3 program without running it. Reply only with the single line printed by the program.\na = [2, 4, 6]\nb = a\nc = a[:]\nb[1] += 3\nprint(a[1] - c[1])",
       "checks": [
         {
           "kind": "exact",
-          "expected": "lan"
+          "expected": "3"
         }
       ],
       "intermediate": false

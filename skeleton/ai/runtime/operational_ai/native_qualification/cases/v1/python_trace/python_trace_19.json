@@ -3,14 +3,14 @@
   "id": "python_trace_19",
   "domain": "python_trace",
   "severity": "high",
-  "objective": "Measure Python program interpretation and finite logical inference python_trace case 19",
+  "objective": "Trace a filtered generator and sum in Python.",
   "steps": [
     {
-      "prompt": "Mentally run this Python 3 program without executing external code. Return exactly what the print call emits on one line. Program:\ntext = \"planet\"\nprint(text[0:3])",
+      "prompt": "Mentally trace this Python 3 program without running it. Reply only with the single line printed by the program.\na = [2, 3, 5, 8]\nprint(sum(x * x for x in a if x % 2))",
       "checks": [
         {
           "kind": "exact",
-          "expected": "pla"
+          "expected": "34"
         }
       ],
       "intermediate": false

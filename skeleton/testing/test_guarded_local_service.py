@@ -10,12 +10,14 @@ import time
 import pytest
 
 from skeleton.ai.runtime.inference.guarded_service import CanonicalGuardedLocalService
+from skeleton.ai.runtime.inference.local import LocalInferenceResult
 from skeleton.context.pre_delivery_guard import (
     GuardedLocalInference, ReviewVerdict, TrustedContextSnapshot,
     merkle_root, request_parts,
 )
 from skeleton.context.sealed_sandwich import (
     SealedContextBoundaryError, SealedContextError, SealedContextReplayError,
+    SealedContextIntegrityError,
 )
 
 
@@ -89,6 +91,113 @@ def test_preflight_and_postflight_accept_unchanged_authority():
     ))
     assert answer.result.text == "ok" and engine.calls == 1
     assert authority.calls == 3 and answer.canonical_snapshot_version == 1
+
+
+class _ResultEngine(_Engine):
+    def __init__(self, text):
+        super().__init__()
+        self.result = LocalInferenceResult(
+            text, "fixture-native", "a" * 64, 7, 4,
+            execution_receipt_digest="b" * 64, response_id="fixture-raw-generation",
+        )
+
+    async def generate(self, request, **kwargs):
+        self.calls += 1
+        return self.result
+
+
+def test_canonical_service_prepares_only_outer_whitespace_and_retains_raw_provenance():
+    raw = "\n\t\u2003Ångström, 雪, 👩🏽‍💻\n  inner spacing\tkept\u2003\n"
+    expected = "Ångström, 雪, 👩🏽‍💻\n  inner spacing\tkept"
+    request, engine = _Request(), _ResultEngine(raw)
+    service = _service(engine, _Authority(request))
+    answer = asyncio.run(service.generate(request, tenant_scope_id="tenant", context_id="thread"))
+    assert answer.result.text == expected
+    assert answer.result is not engine.result
+    assert answer.raw_generation is engine.result
+    assert answer.raw_generation.text == raw
+    assert answer.result.execution_receipt_digest == answer.raw_generation.execution_receipt_digest
+    assert answer.result.response_id == answer.raw_generation.response_id
+    assert (answer.result.input_tokens, answer.result.output_tokens) == (7, 4)
+    assert answer.receipt.response_sha256 == sha256(expected.encode()).hexdigest()
+    assert answer.receipt.response_sha256 != sha256(raw.encode()).hexdigest()
+
+
+def test_standalone_guard_retains_its_original_output_contract():
+    raw = "\n  standalone answer\t"
+    request, engine = _Request(), _ResultEngine(raw)
+    service = _service(engine, _Authority(request))
+    result, receipt = asyncio.run(service.guard.generate(
+        request, snapshot=service.snapshots.snapshot, tenant_scope_id="tenant",
+    ))
+    assert result is engine.result and result.text == raw
+    assert receipt.response_sha256 == sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("text", ["", " \t\r\n\u2003", None])
+def test_canonical_service_denies_empty_or_nontext_output(text):
+    request, engine = _Request(), _ResultEngine("placeholder" if text is None else text)
+    if text is None:
+        # A backend mutating a previously valid result cannot smuggle a
+        # nontext payload through the canonical final-text preparation.
+        object.__setattr__(engine.result, "text", None)
+    authority = _Authority(request)
+    service = _service(engine, authority)
+    with pytest.raises(SealedContextError, match="empty|did not produce text"):
+        asyncio.run(service.generate(request, tenant_scope_id="tenant", context_id="thread"))
+    assert engine.calls == 1 and authority.calls == 2
+
+
+@pytest.mark.parametrize("mode", [None, False, object()])
+def test_canonical_service_caller_cannot_disable_or_replace_final_text_mode(mode):
+    request, engine = _Request(), _ResultEngine("  answer  ")
+    authority = _Authority(request)
+    service = _service(engine, authority)
+    with pytest.raises(SealedContextBoundaryError, match="override"):
+        asyncio.run(service.generate(request, tenant_scope_id="tenant", context_id="thread",
+                                     _canonical_final_text=mode))
+    assert engine.calls == 0 and authority.calls == 0
+
+
+def test_standalone_guard_rejects_an_unknown_final_text_transform():
+    request, engine = _Request(), _ResultEngine("answer")
+    service = _service(engine, _Authority(request))
+    with pytest.raises(SealedContextBoundaryError, match="unknown canonical final text mode"):
+        asyncio.run(service.guard.generate(request, snapshot=service.snapshots.snapshot,
+            tenant_scope_id="tenant", _canonical_final_text=lambda result: result))
+    assert engine.calls == 0
+
+
+def test_canonical_service_denies_a_guard_that_skips_required_final_text_mode():
+    request, engine = _Request(), _ResultEngine("  answer  ")
+    service = _service(engine, _Authority(request))
+    original = service.guard.generate
+
+    async def ignore_mode(*args, _canonical_final_text, **kwargs):
+        # Keep the actual guard/receipt path but simulate a consumer dropping
+        # the mandatory fixed mode. A matching raw hash cannot grant release.
+        return await original(*args, **kwargs)
+
+    service.guard.generate = ignore_mode
+    with pytest.raises(SealedContextIntegrityError, match="output changed after review"):
+        asyncio.run(service.generate(request, tenant_scope_id="tenant", context_id="thread"))
+    assert engine.result.text == "  answer  "
+
+
+def test_canonical_service_rejects_changed_output_during_final_source_read():
+    request, engine = _Request(), _ResultEngine("answer")
+
+    class MutatingAuthority(_Authority):
+        async def resolve(self, **kwargs):
+            current = await super().resolve(**kwargs)
+            if self.calls == 3:
+                object.__setattr__(engine.result, "text", "changed after review")
+            return current
+
+    service = _service(engine, MutatingAuthority(request))
+    with pytest.raises(SealedContextIntegrityError, match="output changed after review"):
+        asyncio.run(service.generate(request, tenant_scope_id="tenant", context_id="thread"))
+    assert engine.calls == 1
 
 
 def test_concurrent_policy_or_thread_edit_suppresses_output():

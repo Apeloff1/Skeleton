@@ -119,7 +119,7 @@ def slugify(title: str, *, limit: int = 48) -> str:
 
 
 def find_godot(env: Mapping[str, str] | None = None) -> Path | None:
-    """Resolve Godot the same way the canonical playtest does, console build first."""
+    """Resolve the explicitly configured engine before searching PATH."""
     env = os.environ if env is None else env
     for name in ("SKELETON_GODOT_BIN", "GODOT_BINARY"):
         value = env.get(name, "").strip()
@@ -203,7 +203,7 @@ def doctor(
         ok = parsed is not None and parsed >= MIN_GODOT and parsed[0] == 4
         checks.append(Check(
             "godot", ok, require_godot, f"{godot} -> {reported or 'no version output'}",
-            "" if ok else "Install Godot 4.3 or newer (4.x) and point SKELETON_GODOT_BIN at the console binary.",
+            "" if ok else "Install Godot 4.3 or newer (4.x) and point SKELETON_GODOT_BIN at the full engine executable.",
         ))
     games = default_games_dir(env)
     try:
@@ -427,9 +427,16 @@ def build_via_api(client: ApiClient, brief: str, games_dir: Path, *, playtest: s
 
 
 def _run_godot(runner: Runner, cmd: Sequence[str], cwd: Path, timeout: float) -> tuple[int, str]:
+    from skeleton.forge.playtest import (
+        _isolated_native_environment, _native_run_unavailable_reason,
+    )
+    reason = _native_run_unavailable_reason(cmd[0])
+    if reason:
+        raise FirstInstallError(reason, remediation="Select the full Godot engine executable for bounded proof.")
     try:
-        proc = runner(list(cmd), cwd=str(cwd), capture_output=True, text=True,
-                      timeout=timeout, creationflags=_creationflags())
+        with _isolated_native_environment() as environment:
+            proc = runner(list(cmd), cwd=str(cwd), capture_output=True, text=True,
+                          timeout=timeout, creationflags=_creationflags(), env=environment)
     except subprocess.TimeoutExpired as exc:
         out = exc.stdout or ""
         return 124, out if isinstance(out, str) else out.decode("utf-8", "replace")

@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const ts = require('typescript');
 
-const root = path.resolve(__dirname, '../..');
+const root = path.dirname(require.resolve('../../package.json'));
 const clone = value => JSON.parse(JSON.stringify(value));
 function compiled(relative) {
   const filename = path.join(root, relative);
@@ -100,7 +100,10 @@ function client(overrides = {}) {
   };
   const api = { patch: (route, body, options) => invoke('PATCH', route, body, options),
     post: (route, body, options) => invoke('POST', route, body, options),
-    get: () => { throw new Error('Save boundary unexpectedly issued a GET.'); } };
+    get: (path, options) => {
+      if (overrides.allowCheckpointRead) return invoke('GET', path, null, options);
+      throw new Error('Save boundary unexpectedly issued a GET.');
+    } };
   const actual = evaluate(clientCode, name => {
     if (name === '../utils/apiClient') return { default: api };
     if (name === '../auth/gameforgeAuth') return {
@@ -353,4 +356,85 @@ test('document, catalogue and step-array accessors cannot execute before the loc
     assert.equal(h.calls.length, 0);
   }
   assert.equal(calls, 0);
+});
+
+function simulationClient(modify = () => {}) {
+  const endpoint = '/api/game-frontier-authoring/projects/project-one';
+  let sections;
+  return client({ allowCheckpointRead: true, respond(call, index) {
+    assert.equal(call.options.retries, 0);
+    assert.equal(call.options.headers.Authorization, 'Bearer fixture-session-a');
+    const saved = { project_id: 'project-one', slot: 'forge-simulation', sequence: 3, seal: 'c'.repeat(64) };
+    let response;
+    if (call.route === endpoint + '/gameplay/simulate') {
+      assert.equal(call.method, 'POST');
+      response = success({ schema: 'skeleton.game.frontier_studio_gameplay_reference.v1',
+        project_id: 'project-one', source_sha256: SOURCE, source_version: 3, receipt_sha256: 'd'.repeat(64),
+        native_engine_executed: false, position_xyz_m: call.body.position_xyz_m, mass_kg: call.body.mass_kg,
+        occupied_zones: [], net_force_xyz_n: [2, 0, 0], field_forces: [], environment_accepted: [],
+        missing_sensor_signals: [] });
+    } else if (call.method === 'POST') {
+      assert.equal(call.route, endpoint + '/saves/forge-simulation');
+      sections = clone(call.body.sections);
+      response = success({ ...saved, schema: 'skeleton.game.frontier_save.v1', receipt_root: null });
+    } else {
+      assert.equal(call.route, endpoint + '/saves/forge-simulation?sequence=3');
+      response = success({ ...saved, schema: 'skeleton.game.frontier_restore.v1', backups: [1, 2, 3], sections });
+    }
+    modify(response, index);
+    return response;
+  } });
+}
+
+test('saving and restoring a simulation re-evaluates the exact inputs with no source edit', async () => {
+  const h = simulationClient();
+  const coords = [2, 1, 7], sensors = { pressure: 4 };
+  const probe = await h.api.previewForgeGameplay('project-one', coords, sensors);
+  coords[0] = 88; sensors.pressure = 90;
+  await h.api.saveForgeProbe(document(), probe, 3);
+  const loaded = await h.api.readForgeProbe(document(), 3);
+  assert.deepEqual(loaded.backups, [1, 2, 3]);
+  assert.deepEqual(Object.keys(h.calls[1].body.sections), ['simulation']);
+  assert.equal(h.calls[1].body.sections.simulation.net_force_xyz_n, undefined);
+  const replay = await h.api.replayForgeProbe(document(), loaded.snapshot);
+  assert.equal(replay.receipt_sha256, probe.receipt_sha256);
+  assert.deepEqual(h.calls[3].body, h.calls[0].body);
+  assert.deepEqual(h.calls[3].body.position_xyz_m, [2, 1, 7]);
+  assert.deepEqual(h.calls[3].body.current_signals, { pressure: 4 });
+});
+
+test('a checkpoint conflict or invalid acknowledgement never retries a write', async () => {
+  for (const change of [r => { r.ok = false; r.status = 409; }, r => { r.data.slot = 'other'; },
+    r => { r.data.project_id = 'other'; }, r => { r.data.sequence = 4; }]) {
+    const h = simulationClient((r, n) => { if (n === 2) change(r); });
+    const probe = await h.api.previewForgeGameplay('project-one', [2, 1, 7], {});
+    await assert.rejects(h.api.saveForgeProbe(document(), probe, 3), /Refresh checkpoints/);
+    assert.equal(h.calls.length, 2);
+  }
+});
+
+test('account, source and replay receipt drift prevent simulation restoration', async () => {
+  const h = simulationClient((r, n) => { if (n === 4) r.data.receipt_sha256 = 'e'.repeat(64); });
+  const probe = await h.api.previewForgeGameplay('project-one', [2, 1, 7], {});
+  await h.api.saveForgeProbe(document(), probe, 3);
+  const loaded = await h.api.readForgeProbe(document(), 3);
+  await assert.rejects(h.api.replayForgeProbe(document({ expected_version: 4 }), loaded.snapshot), /different source/);
+  await assert.rejects(h.api.replayForgeProbe(document({ project_id: 'other' }), loaded.snapshot), /different source/);
+  assert.equal(h.calls.length, 3);
+  await assert.rejects(h.api.replayForgeProbe(document(), loaded.snapshot), /results changed/);
+  const switched = h.api.readForgeProbe(document(), 3);
+  h.auth.epoch++;
+  await assert.rejects(switched, /Account changed/);
+});
+
+test('malformed checkpoints and mismatched simulation responses are refused', async () => {
+  for (const change of [v => { v.backups = [3, 2]; }, v => { v.sequence = 4; },
+    v => { v.sections.simulation.project_id = 'other'; }, v => { v.sections.simulation.input.mass_kg = 0; }]) {
+    const h = simulationClient((r, n) => { if (n === 3) change(r.data); });
+    const probe = await h.api.previewForgeGameplay('project-one', [2, 1, 7], {});
+    await h.api.saveForgeProbe(document(), probe, 3);
+    await assert.rejects(h.api.readForgeProbe(document(), 3), /checkpoint did not match/);
+  }
+  const h = simulationClient(r => { r.data.position_xyz_m = [10, 1, 7]; });
+  await assert.rejects(h.api.previewForgeGameplay('project-one', [2, 1, 7], {}), /did not match/);
 });

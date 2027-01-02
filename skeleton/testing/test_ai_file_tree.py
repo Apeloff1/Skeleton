@@ -657,3 +657,41 @@ def test_every_tracked_ai_file_has_governed_owner() -> None:
         if not mapping_owned and not native_owned:
             unowned.append(path)
     assert unowned == []
+
+
+def test_facade_requires_real_top_level_import(tmp_path: Path) -> None:
+    module = _module()
+    facade = tmp_path / "facade.py"
+    required = "from skeleton.contracts import projects as _canonical"
+    cases = (
+        (required + "\n", True),
+        ("# " + required + "\n", False),
+        (repr(required) + "\n", False),
+        ("if False:\n    " + required + "\n", False),
+        ("from skeleton.contracts import projects as other\n", False),
+        (required + "\nreturn\n", False),
+        (required + "\nOPENAI_API_KEY = None\n", False),
+    )
+    for source, valid in cases:
+        facade.write_text(source, encoding="utf-8")
+        assert (not module._validate_facade(
+            facade, required_import=required, label="facade"
+        )) == valid, source
+
+
+def test_facade_import_prefix_and_wildcard_contract(tmp_path: Path) -> None:
+    module = _module()
+    facade = tmp_path / "facade.py"
+    cases = (
+        ("from example import (\n    value,\n)\n", "from example import (", True),
+        ("from example import value\n", "from example import", True),
+        ("from example.other import value\n", "from example import", False),
+        ("from .example import value\n", "from example import", False),
+        ("from example import *\n", "from example import *", True),
+        ("from example import value\n", "from example import *", False),
+    )
+    for source, required, valid in cases:
+        facade.write_text(source, encoding="utf-8")
+        assert (not module._validate_facade(
+            facade, required_import=required, label="facade"
+        )) == valid, source

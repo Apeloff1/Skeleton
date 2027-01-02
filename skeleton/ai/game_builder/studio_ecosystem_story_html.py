@@ -281,11 +281,26 @@ def story_source(documents: Mapping[str, Any]) -> dict[str, object]:
             or len(beats) != len(program.stages)):
         raise StudioQuestError("invalid authored story presentation")
     stages=[]
-    for stage,scene,beat in zip(program.stages,scenes,beats,strict=True):
+    legacy = any(isinstance(beat, dict) and ("name" in beat or "effect" in beat)
+                 for beat in beats)
+    for act,(stage,scene,beat) in enumerate(zip(program.stages,scenes,beats,strict=True), 1):
         if type(beat) is not dict:
             raise StudioQuestError("invalid authored story beat")
-        for key in ("goal", "decision"):
-            if type(beat.get(key)) is not str or not 1 <= len(beat[key]) <= 1024:
+        # The first two catalog editions provide named cause/effect beats.
+        # Bind these to their original quest objectives for presentation only.
+        # Never rewrite the narrative bytes that identify a replay.
+        if legacy:
+            if (set(beat) != {"act", "name", "cause", "effect"}
+                    or type(beat["act"]) is not int or beat["act"] != act):
+                raise StudioQuestError("ambiguous or unordered legacy story beat")
+            goal = documents["quest"].get("objective")
+            decision = beat["effect"]
+            texts = (beat["name"], beat["cause"], goal, decision)
+        else:
+            goal, decision = beat.get("goal"), beat.get("decision")
+            texts = (goal, decision)
+        for text in texts:
+            if type(text) is not str or not 1 <= len(text) <= 1024 or not text.strip():
                 raise StudioQuestError("invalid authored story beat presentation")
         if stage.key!=scene["quest_stage"]:
             raise StudioQuestError("scene and authored quest stage differ")
@@ -294,7 +309,7 @@ def story_source(documents: Mapping[str, Any]) -> dict[str, object]:
                        "choice_effects":{choice:list(tokens)
                                          for choice,tokens in stage.choice_effects},
                        "scene_id":scene["scene_id"],"objects":list(scene["objects"]),
-                       "authored_goal":beat["goal"],"authored_decision":beat["decision"]})
+                       "authored_goal":goal,"authored_decision":decision})
     return {"schema":"skeleton.game_builder.offline_story_source.v1",
             "project_id":program.project_id,"source_digest":program.source_digest,
             "premise":premise,"protagonist_name":name,

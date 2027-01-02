@@ -1,12 +1,24 @@
 """Regression for canonical quality/automation CI dependency floors."""
 from __future__ import annotations
 
+import re
 import unittest
 
 from scripts.check_ci_runtime_dependency_parity import CHECKS, ROOT, validate, validate_source
 
 
 class CiRuntimeDependencyFloorContract(unittest.TestCase):
+    def test_exact_mongo_and_zstandard_ci_pins_match_the_backend(self) -> None:
+        pin = re.compile(r"\b(?:motor|pymongo|zstandard)==[\w.+-]+", re.IGNORECASE)
+        requirements = (ROOT / "backend/requirements.txt").read_text(encoding="utf-8")
+        supported = {line.strip().lower() for line in requirements.splitlines() if pin.fullmatch(line.strip())}
+        observed = set()
+        for workflow in (ROOT / ".github/workflows").glob("*.y*ml"):
+            for spec in pin.findall(workflow.read_text(encoding="utf-8")):
+                self.assertIn(spec.lower(), supported, f"Stale dependency in {workflow.name}: {spec}")
+                observed.add(spec.lower())
+        self.assertEqual(observed, supported)
+
     def test_current_workflow_versions_match_supported_floors(self) -> None:
         self.assertEqual(validate(), [])
 

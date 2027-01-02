@@ -47,7 +47,11 @@ class TestChallengeIntegrity(unittest.TestCase):
 
     def test_source_mutation_fails_full_inventory(self):
         wrong=list(self.cases)
-        wrong[0]=replace(wrong[0],case_id=self.cases[1].case_id)
+        # A forged ID is rejected at construction. A duplicate well-formed
+        # record must independently fail the complete inventory check.
+        with self.assertRaisesRegex(SupervisedRejected, "case-id-mismatch"):
+            replace(wrong[0], case_id=self.cases[1].case_id)
+        wrong[0] = self.cases[1]
         self.assertFalse(verify_exact(tuple(wrong)))
 
     def test_missing_case_fails_full_inventory(self):

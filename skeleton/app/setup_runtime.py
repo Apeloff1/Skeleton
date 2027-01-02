@@ -19,7 +19,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
 
-from skeleton.app.assembly import _dotenv_value, find_repo_root
+from skeleton.app.assembly import _dotenv_value, find_repo_root, runtime_directory
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,18 @@ def _parse_env(text: str) -> dict[str, str]:
         if key:
             values[key] = _dotenv_value(value)
     return values
+
+
+def fresh_webhook_custody() -> dict[str, str]:
+    """For new private installations only. The backend owns parsing and rewrap."""
+    # EnvKeyProvider accepts unpadded URL-safe base64. An independent random
+    # identifier prevents unrelated installs from reporting the same active key.
+    kid = "local-" + secrets.token_hex(8)
+    return {
+        "SKELETON_BACKEND_CORE_KEKS": kid + ":" + secrets.token_urlsafe(32),
+        "SKELETON_BACKEND_CORE_ACTIVE_KEK": kid,
+        "SKELETON_BACKEND_CORE_CURSOR_KEY": secrets.token_hex(32),
+    }
 
 
 def _is_placeholder(value: str) -> bool:
@@ -237,7 +249,9 @@ def runtime_source_fingerprint(root: Path) -> str:
     """
     try:
         root = Path(root)
-        source = root / ".env"
+        state = runtime_directory(root)
+        source = state / ".env"
+        state_before = os.lstat(state)
         root_before = os.lstat(root)
         file_before = os.lstat(source)
         if (not stat.S_ISDIR(root_before.st_mode)
@@ -247,8 +261,12 @@ def runtime_source_fingerprint(root: Path) -> str:
             source, label="runtime .env", private=False
         )
         root_after = os.lstat(root)
+        state_after = os.lstat(state)
         file_after = os.lstat(source)
         if (not stat.S_ISDIR(root_after.st_mode)
+                or not stat.S_ISDIR(state_after.st_mode)
+                or (state_before.st_dev, state_before.st_ino) !=
+                   (state_after.st_dev, state_after.st_ino)
                 or not stat.S_ISREG(file_after.st_mode)
                 or (root_before.st_dev, root_before.st_ino) !=
                    (root_after.st_dev, root_after.st_ino)
@@ -261,6 +279,7 @@ def runtime_source_fingerprint(root: Path) -> str:
             raise ValueError("runtime source identity changed during admission")
         identity = {
             "root": (root_after.st_dev, root_after.st_ino),
+            "state": (state_after.st_dev, state_after.st_ino),
             "file": (file_after.st_dev, file_after.st_ino,
                      file_after.st_size, file_after.st_mtime_ns,
                      file_after.st_ctime_ns),
@@ -384,16 +403,28 @@ def _operator_admin(email: str | None, password_file: Path | None) -> tuple[str,
     return _operator_admin_values(email, password)
 
 
+def local_model_directory(root: Path, values: dict[str, str]) -> Path:
+    """Resolve the same absolute bind source during setup and Compose dispatch."""
+    raw = values.get("SKELETON_LOCAL_MODEL_DIR", "").strip() or "./data/local-ai"
+    if "\x00" in raw or len(raw) > 4096:
+        raise ValueError("SKELETON_LOCAL_MODEL_DIR must be a valid local directory path")
+    state = runtime_directory(root)
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = state / path
+    if state != root:
+        # Never bind the private profile itself (contains credentials), a
+        # network share, a shared application path or a redirected directory.
+        if (path == state or not path.is_relative_to(state) or ".." in path.parts
+                or path.resolve() != path):
+            raise ValueError("Machine installations require a private model subdirectory")
+    return path
+
+
 def _prepare_model_directory(root: Path, values: dict[str, str]) -> bool:
     """Prepare the operator's bind root before Docker can create it as root."""
 
-    raw = os.environ.get("SKELETON_LOCAL_MODEL_DIR", values.get("SKELETON_LOCAL_MODEL_DIR", ""))
-    raw = raw.strip() or "./data/local-ai"
-    if "\x00" in raw or len(raw) > 4096:
-        raise ValueError("SKELETON_LOCAL_MODEL_DIR must be a valid local directory path")
-    path = Path(raw).expanduser()
-    if not path.is_absolute():
-        path = root / path
+    path = local_model_directory(root, {**values, **os.environ})
     # Never chmod an existing model mount: it may contain operator-private
     # weights or metadata. The previous unconditional chmod(0o755) silently
     # widened a pre-existing 0700 directory to world-readable on POSIX.
@@ -445,7 +476,8 @@ def _ensure_runtime_environment_locked(
 
     root = (root or find_repo_root()).resolve()
     operator_admin = _operator_admin(admin_email, admin_password_file)
-    env_path = root / ".env"
+    state = runtime_directory(root)
+    env_path = state / ".env"
     example_path = root / ".env.example"
     if env_path.is_symlink():
         raise ValueError("runtime .env must not be a symbolic link")
@@ -567,6 +599,29 @@ def _ensure_runtime_environment_locked(
         else:
             preserved.append(key)
 
+    # A missing key on upgrade may represent lost custody. Never silently
+    # replace it, populate a partial rotation, or copy private keys from the
+    # ambient process. A seeded administrator gets no installation privileges.
+    keyring = "SKELETON_BACKEND_CORE_KEKS"
+    active = "SKELETON_BACKEND_CORE_ACTIVE_KEK"
+    cursor = "SKELETON_BACKEND_CORE_CURSOR_KEY"
+    if created and any(values.get(k) for k in (
+        keyring, active, cursor, "SKELETON_BACKEND_CORE_OPERATOR", "SKELETON_BACKEND_CORE_OPERATOR_TENANT",
+    )):
+        raise ValueError("private webhook settings must not be supplied by .env.example")
+    if created and not any(os.environ.get(k) for k in (keyring, active)):
+        for key, value in fresh_webhook_custody().items():
+            if key == cursor and (values.get(key) or os.environ.get(key)):
+                continue
+            text = _replace_env_value(text, key, value)
+            values[key] = value
+            configured.append(key)
+    for key in (keyring, active, cursor):
+        if values.get(key) and key not in configured:
+            preserved.append(key)
+    if not (values.get(keyring) or os.environ.get(keyring)):
+        warnings.append("Webhook operations require SKELETON_BACKEND_CORE_KEKS. Restore the original keyring before use.")
+
     signing_seed = values["GF_KEYHOLDER_SEED"]
     if len(signing_seed) != 64 or any(c not in "0123456789abcdefABCDEF" for c in signing_seed):
         warnings.append("GF_KEYHOLDER_SEED must be exactly 32 bytes of hexadecimal data")
@@ -656,7 +711,7 @@ def ensure_runtime_environment(
 ) -> SetupResult:
     """Cross-process, fail-closed runtime bootstrap with stable secret custody."""
     root = (root or find_repo_root()).resolve()
-    with _setup_process_lock(root):
+    with _setup_process_lock(runtime_directory(root)):
         return _ensure_runtime_environment_locked(
             root,
             rotate_secrets=rotate_secrets,

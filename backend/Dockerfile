@@ -10,7 +10,7 @@
 # automated base-image bump to 3.15 made the guard below fail on every build.
 # Alpine keeps the builder/runtime ABI aligned
 # so compiled wheels and native extensions do not cross a glibc/musl boundary.
-FROM python:3.14-alpine@sha256:f6a589d43c42b9e7f7dc67a12d37132491f362859a5d750607710cc56da3bc72 AS builder
+FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS builder
 
 WORKDIR /app
 
@@ -41,7 +41,7 @@ RUN --mount=type=secret,id=proxy_ca \
 
 # Prepare the existing flat backend layout in a source-only stage. The
 # Dockerfile-specific context allowlist excludes secrets and runtime data.
-FROM python:3.14-alpine@sha256:f6a589d43c42b9e7f7dc67a12d37132491f362859a5d750607710cc56da3bc72 AS runtime-source
+FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS runtime-source
 WORKDIR /source
 COPY . .
 RUN mv backend /runtime \
@@ -51,7 +51,7 @@ RUN mv backend /runtime \
     && cp scripts/check_jeeves_training_modules.py /runtime/scripts/check_jeeves_training_modules.py
 
 # Stage 2: Production
-FROM python:3.14-alpine@sha256:f6a589d43c42b9e7f7dc67a12d37132491f362859a5d750607710cc56da3bc72 AS production
+FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS production
 
 # Apply the current Alpine security repository updates to the runtime layer.
 # The pinned base remains reproducible while util-linux and other OS packages
@@ -66,19 +66,23 @@ RUN --mount=type=secret,id=proxy_ca \
 # development stage below can restore pip from Python's bundled ensurepip when
 # developer-only tools are explicitly requested.
 RUN python - <<'PY'
+import importlib.util
 import pathlib
 import shutil
 import sysconfig
 
-site = pathlib.Path(sysconfig.get_path("purelib"))
+site = pathlib.Path(sysconfig.get_path("purelib")).resolve(strict=True)
 if not site.is_dir() or not site.is_relative_to(pathlib.Path("/usr/local/lib")):
     raise SystemExit("unexpected Python site-packages path; refusing runtime pip cleanup")
-shutil.rmtree(site / "pip", ignore_errors=True)
+if (site / "pip").exists():
+    shutil.rmtree(site / "pip")
 for dist in site.glob("pip-*.dist-info"):
     shutil.rmtree(dist)
 for pip_bin in pathlib.Path("/usr/local/bin").glob("pip*"):
     if pip_bin.is_file() or pip_bin.is_symlink():
         pip_bin.unlink()
+if importlib.util.find_spec("pip") is not None or any(site.glob("pip-*.dist-info")):
+    raise SystemExit("pip remains available in production")
 PY
 
 # Explicitly identify the application host as production so exec_guard can

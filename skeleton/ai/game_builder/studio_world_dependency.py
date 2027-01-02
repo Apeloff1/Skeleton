@@ -12,12 +12,11 @@ import os
 from pathlib import Path
 import re
 import secrets
-import stat
 from typing import Any
 
 from skeleton.ai.game_builder.studio_ecosystem_quest import StudioQuestError
 from skeleton.ai.game_builder.studio_ecosystem_scene_schedule import (
-    _canonical, _digest, _lease, _open_directory, _write_all,
+    _canonical, _digest, _lease, _open_directory, _read_private, _write_all,
 )
 from skeleton.ai.game_builder.studio_world_batch import (
     MAX_STEPS, compile_world_batch_plan, replay_world_batch_plan,
@@ -119,7 +118,7 @@ def replay_dependency_world_batch(proof: object, *, authorized: bool) -> dict[st
         proof.get("graph"), authorized=True,
         expected_catalog_digest=proof.get("catalog_digest"),
     )
-    if verified != proof:
+    if _canonical(verified) != _canonical(proof):
         raise StudioQuestError("world dependency proof failed source replay")
     return verified
 
@@ -152,7 +151,7 @@ def replay_dependency_execution(receipt: object, *, authorized: bool) -> dict[st
     verified = execute_dependency_world_batch(
         receipt.get("dependency_proof"), authorized=True,
     )
-    if verified != receipt:
+    if _canonical(verified) != _canonical(receipt):
         raise StudioQuestError("world dependency execution failed canonical replay")
     return verified
 
@@ -205,6 +204,8 @@ def publish_dependency_execution(
             os.close(out)
         os.link(temp, FILENAME, src_dir_fd=fd, dst_dir_fd=fd,
                 follow_symlinks=False)
+        os.unlink(temp, dir_fd=fd)
+        created = False
         os.fsync(fd)
     finally:
         try:
@@ -225,23 +226,8 @@ def restore_dependency_execution(
     if authorized is not True:
         raise PermissionError("world dependency restore requires authorization")
     _lease(expected_catalog_digest, "world dependency restore catalog")
-    fd = _open_directory(directory)
-    try:
-        handle = os.open(FILENAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                         dir_fd=fd)
-        try:
-            info = os.fstat(handle)
-            if (not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_RECEIPT_BYTES
-                    or (os.name == "posix" and (info.st_uid != os.getuid()
-                        or info.st_mode & 0o077 or info.st_nlink != 1))):
-                raise StudioQuestError("world dependency receipt must be private")
-            raw = os.read(handle, MAX_RECEIPT_BYTES + 1)
-        finally:
-            os.close(handle)
-    finally:
-        os.close(fd)
-    if not raw or len(raw) > MAX_RECEIPT_BYTES:
-        raise StudioQuestError("invalid world dependency receipt size")
+    raw = _read_private(Path(directory) / FILENAME, MAX_RECEIPT_BYTES, "world dependency receipt")
+
     def unique(pairs):
         output = {}
         for key, value in pairs:

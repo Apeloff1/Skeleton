@@ -314,6 +314,32 @@ def test_canonical_application_source_factory_configuration_is_one_time():
         )
 
 
+def test_guarded_stack_excludes_later_legacy_source_compositions(tmp_path):
+    from types import SimpleNamespace
+    from skeleton.app.guarded_stack import GuardedEngineConfig, TrustedGuardedStack
+    from skeleton.testing.test_guarded_stack_assembly import engine_role
+    from skeleton.ai.runtime.inference.canonical_execution_source_factory import CanonicalExecutionSourceFactory
+    from skeleton.testing.test_canonical_execution_source_factory import Resolver, Conversation
+    from skeleton.persistence.mongo_source_epoch import MongoCanonicalSourceEpoch
+    from skeleton.testing.test_mongo_source_epoch import Database
+
+    state = ServerState()
+    stack = TrustedGuardedStack(GuardedEngineConfig.from_dict(engine_role(tmp_path)))
+    state.configure_trusted_guarded_stack(stack)
+    factory = CanonicalExecutionSourceFactory(conversation=Conversation(), resolver=Resolver())
+    with pytest.raises(RuntimeError, match="replaced"):
+        state.configure_engine_canonical_sources(factory=factory, policy_sha256="a" * 64)
+    epoch = MongoCanonicalSourceEpoch(Database())
+    with pytest.raises(RuntimeError, match="replaced"):
+        state.configure_engine_canonical_mongo_owners(
+            conversation=SimpleNamespace(canonical_source_epoch=epoch), shared_epoch=epoch,
+            policy_sha256="a" * 64,
+        )
+    assert state._trusted_guarded_stack is stack
+    assert getattr(state, "_engine_canonical_sources", None) is None
+    assert getattr(state, "_engine_canonical_mongo_owners", None) is None
+
+
 def test_trusted_protected_bootstrap_requires_complete_real_owner_registration():
     from types import SimpleNamespace
     from skeleton.api.server import _run_trusted_protected_bootstrap

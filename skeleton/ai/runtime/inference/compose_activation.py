@@ -9,9 +9,18 @@ remains unavailable on any ambiguous or stale observation.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 import re
+import hashlib
+import json
+import secrets
+import threading
+import time
+from types import MappingProxyType
+from collections.abc import Mapping
 from typing import Any
 
 from skeleton.persistence.mongo_source_epoch import (
@@ -25,6 +34,8 @@ from .reviewer_custody import ReviewerCustodyError, ReviewerCustodyVerifier, Rev
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _MAX_PROBE_SECONDS = 5.0
 _MAX_TOTAL_AUTHORITY_SECONDS = 10.0
+_SCOPED_AUTHORITY_SECONDS = 30.0
+_SCOPED_IDENTITY_DRAIN_SECONDS = 10.0
 
 
 class ActivationBlocked(ProviderPolicyError):
@@ -487,6 +498,414 @@ class MongoGuardedActivation:
             self._auth_at_activation = None
 
 
+@dataclass(slots=True)
+class _ExecutionActivation:
+    metadata: Mapping
+    permit: ActivationPermit
+    parent_generation: int
+    generation_id: str
+    owner_task: asyncio.Task
+    active: bool = True
+
+
+class _ScopedNativeIdentityWorker:
+    """One owned physical check; cancellation never releases its capacity."""
+
+    def __init__(self, check):
+        # Gate construction may run in the already owned native-start thread.
+        # Bind no event loop and start no worker until the first async check.
+        self._check = check
+        self._capacity = asyncio.Lock()
+        self._waiters = 0
+        self._active = None
+        self._thread = None
+        self._closed = False
+
+    async def run(self):
+        if self._closed or self._waiters >= 8:
+            raise ActivationBlocked("native identity check capacity unavailable")
+        self._waiters += 1
+        try:
+            await self._capacity.acquire()
+        finally:
+            self._waiters -= 1
+        if self._closed:
+            self._capacity.release()
+            raise ActivationBlocked("native identity worker is closed")
+        failures = []
+
+        def check():
+            try:
+                self._check()
+            except BaseException as error:
+                failures.append(error)
+
+        thread = threading.Thread(target=check, name="guarded-native-identity", daemon=False)
+        self._thread = thread
+        try:
+            thread.start()
+        except BaseException:
+            self._thread = None
+            self._capacity.release()
+            raise
+        self._active = asyncio.create_task(self._retire(thread), name="guarded-native-identity-drain")
+        # The owned retirement task, rather than this waiter, releases capacity.
+        # Even repeated timeout/cancellation leaves it attached to the thread.
+        await asyncio.shield(self._active)
+        if failures:
+            raise failures[0]
+
+    async def _retire(self, thread):
+        while thread.is_alive():
+            try:
+                await asyncio.sleep(.005)
+            except asyncio.CancelledError:
+                continue
+        thread.join(timeout=0)
+        self._thread = None
+        self._active = None
+        self._capacity.release()
+
+    async def close(self):
+        self._closed = True
+        active = self._active
+        deadline = time.monotonic() + _SCOPED_IDENTITY_DRAIN_SECONDS
+        cancelled = None
+        while active is not None and not active.done():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ActivationBlocked("native identity worker drainage unproven")
+            try:
+                async with asyncio.timeout(remaining):
+                    await asyncio.shield(active)
+            except asyncio.CancelledError as error:
+                cancelled = error
+            except TimeoutError:
+                raise ActivationBlocked("native identity worker drainage unproven") from None
+        if active is not None:
+            active.result()
+        if self._thread is not None:
+            raise ActivationBlocked("native identity physical retirement unproven")
+        if cancelled is not None:
+            raise cancelled
+
+
+class ExecutionScopedMongoGuardedActivation(MongoGuardedActivation):
+    """Deployment custody with fresh, task-owned authority for each execution.
+
+    The startup actor establishes live deployment custody only. Every actual
+    request uses its durable actor/context and current epoch; a previous turn's
+    acknowledged write does not invalidate the next turn's fresh admission.
+    """
+
+    def __init__(self, *, database, epoch, backend, reviewer,
+                 reviewer_authority_id, reviewer_trust_anchor,
+                 source_binding, source_verifier, tenant_id, actor_id, context_id,
+                 expected_model_digest, expected_runtime_digest, expected_tokenizer_digest,
+                 policy_version, policy_sha256):
+        from .resident_guarded_gguf import ResidentGuardedGGUF
+        from .signed_reviewer_client import SignedReviewerClient
+        from skeleton.persistence.source_writer_custody import SourceDeploymentBinding, MongoSourceCustodyVerifier
+        if (type(source_binding) is not SourceDeploymentBinding
+                or type(source_verifier) is not MongoSourceCustodyVerifier
+                or type(epoch) is not MongoCanonicalSourceEpoch
+                or epoch._database is not database or epoch.source_binding != source_binding
+                or source_verifier.binding != source_binding
+                or source_verifier.database.name != database.name
+                or source_verifier.database.client is not database.client
+                or database.name != source_binding.epoch_database):
+            raise ActivationBlocked("exact declared source deployment and live verifier required")
+        if type(backend) is not ResidentGuardedGGUF:
+            raise ActivationBlocked("exact resident native backend required")
+        if (type(reviewer) is not SignedReviewerClient
+                or type(reviewer_trust_anchor) is not ReviewerTrustAnchor
+                or reviewer._anchor != reviewer_trust_anchor
+                or reviewer_authority_id != reviewer_trust_anchor.authority_id
+                or reviewer.protocol_version != 2
+                or reviewer.review_policy_sha256 is None
+                or reviewer.review_policy_sha256 != reviewer_trust_anchor.review_policy_sha256):
+            raise ActivationBlocked("exact independently pinned bound reviewer required")
+        for value in (expected_model_digest, expected_runtime_digest, expected_tokenizer_digest, policy_sha256):
+            if type(value) is not str or _HEX64.fullmatch(value) is None:
+                raise ActivationBlocked("independently pinned activation digest required")
+        if type(policy_version) is not int or not 1 <= policy_version <= 2**63-1:
+            raise ActivationBlocked("bounded instruction policy version required")
+        self._validate_scope(tenant_id, actor_id, context_id)
+        self._database,self._epoch,self._backend=database,epoch,backend
+        self._reviewer,self._reviewer_authority_id=reviewer,reviewer_authority_id
+        self._reviewer_trust_anchor=reviewer_trust_anchor
+        self._reviewer_verifier=ReviewerCustodyVerifier(reviewer=reviewer,
+            authority_id=reviewer_authority_id,trust_anchor=reviewer_trust_anchor)
+        self._source_binding,self._source_verifier=source_binding,source_verifier
+        from cryptography.hazmat.primitives import serialization
+        self._source_public_key=source_verifier._key.public_bytes(
+            serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+        self._tenant_id,self._actor_id,self._context_id=tenant_id,actor_id,context_id
+        self._identity=(expected_model_digest,expected_runtime_digest,expected_tokenizer_digest)
+        self._session_digest=backend.session_custody_digest
+        self._policy_version,self._policy_sha256=policy_version,policy_sha256
+        self._phase=ActivationPhase.BLOCKED;self._generation=0;self._next_execution=0
+        self._lock=asyncio.Lock();self._parent_custody=None;self._scope_resolver=None
+        self._execution=ContextVar("skeleton.guarded.mongo_execution",default=None)
+        self._identity_worker = _ScopedNativeIdentityWorker(self._verify_backend)
+        self._verify_backend()
+
+    @staticmethod
+    def _validate_scope(tenant,actor,context):
+        try:
+            MongoCanonicalSourceEpoch._key(tenant,actor)
+            MongoCanonicalSourceEpoch._key(tenant,context)
+        except Exception:raise ActivationBlocked("bounded canonical activation scope required") from None
+
+    def _verify_backend(self):
+        try:
+            custody = self._backend.session_custody_digest  # Performs the full current identity check.
+            if ((self._backend.model_digest,self._backend.runtime_digest,self._backend.tokenizer_digest)
+                    != self._identity or custody != self._session_digest):
+                raise ActivationBlocked("activated native artifacts or session changed")
+        except ActivationBlocked:raise
+        except Exception:raise ActivationBlocked("native artifact/session custody unavailable") from None
+
+    async def _verify_backend_owned(self):
+        worker = self._identity_worker
+        if (type(worker) is not _ScopedNativeIdentityWorker
+                or getattr(worker._check, "__self__", None) is not self
+                or getattr(worker._check, "__func__", None) is not type(self)._verify_backend):
+            raise ActivationBlocked("exact owned native identity worker required")
+        await worker.run()
+
+    @property
+    def source_binding(self):return self._source_binding
+
+    @property
+    def source_identity(self):
+        if self._phase is not ActivationPhase.ACTIVE or self._parent_custody is None:
+            raise ActivationBlocked("source deployment is not activated")
+        return MappingProxyType({"binding_sha256":self._source_binding.digest,
+            "writer_session_id":self._parent_custody[2],
+            "deployment_generation":self._source_binding.generation})
+
+    def set_scope_resolver(self,resolver):
+        if self._scope_resolver is not None or not callable(resolver) or self._next_execution:
+            raise ActivationBlocked("durable execution scope resolver is one-time startup state")
+        self._scope_resolver=resolver
+
+    async def resolve_execution_scope(self,**metadata):
+        if self._scope_resolver is None:
+            raise ActivationBlocked("durable execution scope resolver unavailable")
+        try:
+            async with asyncio.timeout(_MAX_TOTAL_AUTHORITY_SECONDS):
+                return await self._scope_resolver(**metadata)
+        except Exception:raise ActivationBlocked("durable execution scope unavailable") from None
+
+    @staticmethod
+    def _topology(hello,binding):
+        from bson.objectid import ObjectId
+        if (type(hello) is not dict or hello.get("setName") != binding.replica_set
+                or hello.get("isWritablePrimary") is not True):
+            raise ActivationBlocked("declared Mongo replica-set primary required")
+        result=[]
+        for name in ("setName","me","primary","electionId","setVersion"):
+            value=hello.get(name)
+            allowed=(ObjectId,type(None)) if name=="electionId" else ((int,type(None)) if name=="setVersion" else (str,type(None)))
+            if type(value) not in allowed or (type(value) is int and not 0<=value<=2147483647):
+                raise ActivationBlocked("Mongo topology identity malformed")
+            if type(value) is str and (not value or len(value)>512 or not value.isascii()
+                    or any(ord(c)<33 or ord(c)>126 for c in value)):
+                raise ActivationBlocked("Mongo topology identity malformed")
+            result.append(value)
+        return tuple(result)
+
+    async def _probe_scope(self,scope):
+        from skeleton.persistence.source_writer_custody import (
+            verify_authenticated_source_database,verify_active_source_migration,source_writer_inventory_digest,
+        )
+        from cryptography.hazmat.primitives import serialization
+        deadline = time.monotonic() + _SCOPED_AUTHORITY_SECONDS
+        try:
+            async with asyncio.timeout_at(deadline):
+                binding=self._source_binding;verifier=self._source_verifier
+                if (verifier.binding != binding or self._epoch.source_binding != binding
+                        or verifier._key.public_bytes(serialization.Encoding.Raw,
+                            serialization.PublicFormat.Raw) != self._source_public_key):
+                    raise ActivationBlocked("source verifier identity changed")
+                await self._verify_backend_owned();self._verify_reviewer_binding()
+                first_topology=self._topology(await self._database.command("hello"),binding)
+                principal=await verify_authenticated_source_database(self._database,binding)
+                await verify_active_source_migration(self._database,binding)
+                first_session=await verifier.sessions.find_one({"_id":verifier.authority_id},max_time_ms=2000)
+                def writer_session(row):
+                    if (type(row) is not dict or row.get("status")!="active"
+                            or row.get("binding_sha256")!=binding.digest
+                            or row.get("inventory_sha256")!=source_writer_inventory_digest()
+                            or type(row.get("session_id")) is not str or _HEX64.fullmatch(row["session_id"]) is None):
+                        raise ActivationBlocked("live inventoried source writer required")
+                    return row["session_id"]
+                session_id=writer_session(first_session)
+                epoch=await self._epoch.read_epoch(**scope)
+                await verifier.verify(**scope,epoch=epoch)
+                reviewer_started = time.time()
+                reviewer_expires = int(reviewer_started) + 30
+                reviewer_observed_expiry = await self._reviewer_verifier.verify(**scope,epoch=epoch,
+                    model_digest=self._identity[0],runtime_digest=self._identity[1],tokenizer_digest=self._identity[2])
+                if type(reviewer_observed_expiry) is not int or not 1 <= reviewer_observed_expiry < 2**63:
+                    raise ActivationBlocked("verified reviewer proof expiry unavailable")
+                self._verify_reviewer_binding()
+                await self._verify_backend_owned()
+                source_started = time.time()
+                source_expires = int(source_started) + 10
+                source_observed_expiry = await verifier.verify(**scope,epoch=epoch)
+                if type(source_observed_expiry) is not int or not 1 <= source_observed_expiry < 2**63:
+                    raise ActivationBlocked("verified source proof expiry unavailable")
+                if await self._epoch.read_epoch(**scope)!=epoch:
+                    raise ActivationBlocked("canonical source changed during activation")
+                if (await verify_authenticated_source_database(self._database,binding)!=principal
+                        or self._topology(await self._database.command("hello"),binding)!=first_topology
+                        or writer_session(await verifier.sessions.find_one({"_id":verifier.authority_id},max_time_ms=2000))!=session_id):
+                    raise ActivationBlocked("source principal, primary or writer session changed")
+                self._verify_reviewer_binding()
+                self._backend.assert_live_session(self._session_digest)
+                if (self._backend.model_digest,self._backend.runtime_digest,self._backend.tokenizer_digest) != self._identity:
+                    raise ActivationBlocked("native artifact pins changed before publication")
+                instant = time.time()
+                if (time.monotonic() >= deadline or instant < reviewer_started or instant < source_started
+                        or instant >= reviewer_expires or instant >= source_expires
+                        or instant >= reviewer_observed_expiry or instant >= source_observed_expiry):
+                    raise ActivationBlocked("scoped authority proof expired before publication")
+                return epoch,(principal,first_topology,session_id,binding.digest)
+        except ActivationBlocked:raise
+        except Exception:raise ActivationBlocked("live scoped activation authority unavailable") from None
+
+    async def activate(self):
+        async with self._lock:
+            if self._phase is ActivationPhase.REVOKED:
+                raise ActivationBlocked("revoked deployment cannot reactivate in place")
+            self._phase=ActivationPhase.VERIFYING;self._generation+=1
+            try:
+                epoch,custody=await self._probe_scope(dict(tenant_id=self._tenant_id,
+                    actor_id=self._actor_id,context_id=self._context_id))
+            except BaseException:
+                self._phase=ActivationPhase.BLOCKED;self._parent_custody=None;raise
+            self._parent_custody=custody;self._phase=ActivationPhase.ACTIVE
+            return ActivationPermit(self._generation,self._tenant_id,self._actor_id,
+                self._context_id,epoch,*self._identity)
+
+    def _active_execution(self,*,allow_worker=False):
+        record=self._execution.get()
+        try:task=asyncio.current_task()
+        except RuntimeError:task=None
+        if (type(record) is not _ExecutionActivation or not record.active
+                or record.owner_task.done() or (task is None and not allow_worker)
+                or (task is not None and task is not record.owner_task)
+                or self._phase is not ActivationPhase.ACTIVE
+                or record.parent_generation!=self._generation):
+            raise ActivationBlocked("task-owned execution activation required")
+        return record
+
+    @asynccontextmanager
+    async def execution_scope(self,metadata):
+        if self._execution.get() is not None:
+            raise ActivationBlocked("nested or inherited execution activation denied")
+        if not isinstance(metadata,Mapping) or set(metadata)!={"execution_id","tenant_id","actor_id","context_id","request_digest"}:
+            raise ActivationBlocked("closed durable execution scope required")
+        values=dict(metadata);self._validate_scope(values["tenant_id"],values["actor_id"],values["context_id"])
+        if (type(values["execution_id"]) is not str or not 1<=len(values["execution_id"])<=128
+                or not values["execution_id"].isascii() or any(ord(c)<33 or ord(c)>126 for c in values["execution_id"])
+                or type(values["request_digest"]) is not str or _HEX64.fullmatch(values["request_digest"]) is None):
+            raise ActivationBlocked("durable execution identity invalid")
+        async with self._lock:
+            if self._phase is not ActivationPhase.ACTIVE:raise ActivationBlocked("deployment is not active")
+            generation=self._generation;self._next_execution+=1;sequence=self._next_execution
+        scope={key:values[key] for key in ("tenant_id","actor_id","context_id")}
+        epoch,custody=await self._probe_scope(scope)
+        if self._phase is not ActivationPhase.ACTIVE or self._generation!=generation or custody!=self._parent_custody:
+            raise ActivationBlocked("deployment custody changed before execution")
+        permit=ActivationPermit(sequence,values["tenant_id"],values["actor_id"],values["context_id"],epoch,*self._identity)
+        record=_ExecutionActivation(MappingProxyType(values),permit,generation,secrets.token_hex(24),asyncio.current_task())
+        token=self._execution.set(record)
+        try:yield permit
+        finally:record.active=False;self._execution.reset(token)
+
+    async def assert_active(self,permit=None):
+        record=self._active_execution()
+        if permit is not None and (type(permit) is not ActivationPermit or permit!=record.permit):
+            raise ActivationBlocked("execution permit is stale or mismatched")
+        scope={key:record.metadata[key] for key in ("tenant_id","actor_id","context_id")}
+        epoch,custody=await self._probe_scope(scope)
+        self._active_execution()
+        if epoch!=record.permit.epoch or custody!=self._parent_custody:
+            record.active=False
+            raise ActivationBlocked("execution source or deployment changed")
+        return record.permit
+
+    def review_authority(self,request,snapshot):
+        from skeleton.context.review_envelope import ReviewAuthority
+        record=self._active_execution(allow_worker=True);self._verify_backend();self._verify_reviewer_binding()
+        if (request.digest!=record.metadata["request_digest"]
+                or snapshot.tenant_id!=record.metadata["tenant_id"]
+                or snapshot.context_id!=record.metadata["context_id"] or snapshot.policy_sha256!=self._policy_sha256):
+            raise ActivationBlocked("review authority differs from durable execution")
+        pins=self._backend.artifact_pins();session=self._backend.execution_session_custody()
+        session.update(source_writer_session=self._parent_custody[2],deployment_generation=self._source_binding.generation)
+        return ReviewAuthority.from_dict({"generation_id":record.generation_id,
+            "request_id":record.metadata["execution_id"],"trusted_scope":{
+                key:record.metadata[key] for key in ("tenant_id","actor_id","context_id")},
+            "policy_version":self._policy_version,"policy_sha256":self._policy_sha256,
+            "source_epoch":record.permit.epoch,"model_artifact_pins":{"model_sha256":self._identity[0]},
+            "runtime_artifact_pins":{"runtime_sha256":self._identity[1],"server_sha256":pins["server_sha256"],
+                "libraries_sha256":hashlib.sha256(json.dumps(pins["runtime_libraries"],sort_keys=True,separators=(",",":")).encode()).hexdigest()},
+            "tokenizer_profile_pins":{"tokenizer_sha256":self._identity[2],
+                "renderer_sha256":hashlib.sha256(pins["renderer"].encode()).hexdigest()},
+            "execution_session_custody":session})
+
+    async def authorize_delivery(self, permit, *, request, result, receipt):
+        """Order exact reviewed output against the backend's actor revocation."""
+        from dataclasses import asdict
+        from skeleton.context.pre_delivery_guard import PreDeliveryReceipt
+        from skeleton.persistence.mongo_source_epoch import DeliveryAuthorizationReceipt
+        record = self._active_execution()
+        if (type(permit) is not ActivationPermit or permit != record.permit
+                or type(receipt) is not PreDeliveryReceipt
+                or request.digest != record.metadata["request_digest"]
+                or receipt.request_digest != request.digest
+                or receipt.review_generation_id != record.generation_id
+                or receipt.review_policy_sha256 != self._reviewer_trust_anchor.review_policy_sha256
+                or receipt.reviewer_id != self._reviewer_trust_anchor.authority_id
+                or type(result.text) is not str
+                or receipt.response_sha256 != hashlib.sha256(result.text.encode("utf-8")).hexdigest()
+                or any(type(value) is not str or _HEX64.fullmatch(value) is None
+                       for value in (receipt.preflight_binding_sha256, receipt.postflight_binding_sha256))
+                or receipt.preflight_binding_sha256 == receipt.postflight_binding_sha256):
+            raise ActivationBlocked("delivery does not bind the reviewed execution")
+        request_identity = {**dict(record.metadata), "source_binding_sha256": self._source_binding.digest}
+        canonical = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
+        request_hash = hashlib.sha256(b"skeleton.execution-delivery-request.v2\0" + canonical(request_identity)).hexdigest()
+        review_hash = hashlib.sha256(b"skeleton.execution-delivery-review.v2\0" + canonical(asdict(receipt))).hexdigest()
+        authorized = await self._source_verifier.authorize_delivery(
+            tenant_id=record.metadata["tenant_id"], actor_id=record.metadata["actor_id"],
+            context_id=record.metadata["context_id"], epoch=permit.epoch,
+            request_sha256=request_hash, output_sha256=receipt.response_sha256,
+            reviewer_generation_sha256=review_hash,
+            execution_id=record.metadata["execution_id"], native_request_sha256=request.digest,
+        )
+        self._active_execution()
+        if (type(authorized) is not DeliveryAuthorizationReceipt
+                or authorized.binding_sha256 != self._source_binding.digest
+                or authorized.source_epoch != permit.epoch
+                or authorized.request_sha256 != request_hash
+                or authorized.output_sha256 != receipt.response_sha256
+                or authorized.reviewer_generation_sha256 != review_hash
+                or (authorized.tenant_id, authorized.actor_id)
+                   != (record.metadata["tenant_id"], record.metadata["actor_id"])):
+            raise ActivationBlocked("backend delivery authorization does not match output")
+        await self.assert_active(permit)
+        return authorized
+
+    async def revoke(self):
+        async with self._lock:
+            self._phase=ActivationPhase.REVOKED;self._generation+=1;self._parent_custody=None
+            await self._identity_worker.close()
+
 
 async def compose_mongo_guarded_native_adapter(
     runtime: Any, *,
@@ -568,5 +987,6 @@ async def compose_mongo_guarded_native_adapter(
 
 __all__ = [
     "ActivationBlocked", "ActivationPhase", "ActivationPermit", "MongoGuardedActivation",
+    "ExecutionScopedMongoGuardedActivation",
     "compose_mongo_guarded_native_adapter",
 ]

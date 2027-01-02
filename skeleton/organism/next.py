@@ -56,7 +56,7 @@ def hint(org, *, neo=None) -> Dict[str, Any]:
     follow_bias = 0.0
     try:
         from skeleton.organism.follow import bias as follow_bias_fn
-        follow_bias = follow_bias_fn(str(getattr(org, "last_stim", "") or ""))
+        follow_bias = follow_bias_fn(str(getattr(org, "last_stim", "") or ""), root=getattr(org, "root", None))
     except Exception:
         follow_bias = 0.0
     return {

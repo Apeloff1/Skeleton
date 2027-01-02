@@ -8,6 +8,7 @@ exist only when explicitly configured.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,7 @@ from fastapi.security import OAuth2PasswordBearer
 import jwt
 from jwt.exceptions import InvalidTokenError
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from pymongo.errors import ConnectionFailure, ExecutionTimeout
 
 from core.auth_security import (
     auth_enforced,
@@ -201,6 +203,13 @@ class TokenOut(BaseModel):
     role: str
 
 
+def _account_store_unavailable() -> HTTPException:
+    # A replica election must not become a logout, an invalid-password notice,
+    # or a traceback containing private deployment addresses.
+    return HTTPException(status_code=503, detail="Account storage is temporarily unavailable.",
+                         headers={"Retry-After": "3"})
+
+
 def get_current_user(token: Annotated[str | None, Depends(oauth2_scheme)]):
     if not token or len(token) > _MAX_BEARER_CHARS:
         return None
@@ -224,6 +233,8 @@ def get_current_user(token: Annotated[str | None, Depends(oauth2_scheme)]):
                 {"email": sess.get("email"), "disabled": {"$ne": True}},
                 {"_id": 0, "password_hash": 0},
             )
+    except (ConnectionFailure, ExecutionTimeout):
+        raise _account_store_unavailable() from None
     except Exception:  # noqa: BLE001
         pass
     # 2) JWT (email/password login).
@@ -236,10 +247,13 @@ def get_current_user(token: Annotated[str | None, Depends(oauth2_scheme)]):
             return None
     except InvalidTokenError:
         return None
-    return _users().find_one(
-        {"email": email, "disabled": {"$ne": True}},
-        {"_id": 0, "password_hash": 0},
-    )
+    try:
+        return _users().find_one(
+            {"email": email, "disabled": {"$ne": True}},
+            {"_id": 0, "password_hash": 0},
+        )
+    except (ConnectionFailure, ExecutionTimeout):
+        raise _account_store_unavailable() from None
 
 
 def require_authenticated_identity(user=Depends(get_current_user)) -> dict[str, str]:
@@ -281,8 +295,7 @@ def require_role(min_role: Role):
     return dep
 
 
-@router.post("/register", response_model=TokenOut)
-def register(body: RegisterIn):
+def _register_account(body: RegisterIn):
     seed_admin()
     users = _users()
     if users.find_one({"email": body.email.lower()}):
@@ -297,14 +310,31 @@ def register(body: RegisterIn):
             "created_at": datetime.now(timezone.utc),
         }
     )
-    return {
-        "access_token": create_access_token(sub=body.email.lower(), role="viewer"),
-        "role": "viewer",
-    }
+    return users.find_one({"email": body.email.lower()}, {"_id": 0, "password_hash": 0})
 
 
-@router.post("/login", response_model=TokenOut)
-def login(body: LoginIn):
+async def _onboard_guarded_principal(principal: dict) -> None:
+    from core.guarded_sources import provision_authenticated_actor
+    from skeleton.persistence.mongo_source_epoch import MongoSourceEpochError
+    try:
+        # Motor and writer ContextVars remain on this request's event loop.
+        await provision_authenticated_actor(principal)
+    except MongoSourceEpochError:
+        raise HTTPException(status_code=503, detail={"code": "source_onboarding_unavailable",
+            "message": "Protected source onboarding is unavailable. Your account is retained; retry sign in after setup."}) from None
+
+
+@router.post("/register", response_model=TokenOut)
+async def register(body: RegisterIn):
+    try:
+        principal = await asyncio.to_thread(_register_account, body)
+    except (ConnectionFailure, ExecutionTimeout):
+        raise _account_store_unavailable() from None
+    await _onboard_guarded_principal(principal)
+    return {"access_token": create_access_token(sub=principal["email"], role=principal["role"]), "role": principal["role"]}
+
+
+def _authenticate_account(body: LoginIn):
     seed_admin()
     user = _users().find_one(
         {"email": body.email.lower(), "disabled": {"$ne": True}}
@@ -314,10 +344,17 @@ def login(body: LoginIn):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    return {
-        "access_token": create_access_token(sub=user["email"], role=user["role"]),
-        "role": user["role"],
-    }
+    return {key: value for key, value in user.items() if key not in ("_id", "password_hash")}
+
+
+@router.post("/login", response_model=TokenOut)
+async def login(body: LoginIn):
+    try:
+        principal = await asyncio.to_thread(_authenticate_account, body)
+    except (ConnectionFailure, ExecutionTimeout):
+        raise _account_store_unavailable() from None
+    await _onboard_guarded_principal(principal)
+    return {"access_token": create_access_token(sub=principal["email"], role=principal["role"]), "role": principal["role"]}
 
 
 @router.get("/me")
@@ -400,6 +437,11 @@ async def google_session(body: SessionIn):
             }
         )
 
+    # The externally validated account follows the same explicit source
+    # onboarding gate before a usable session is persisted or returned.
+    principal = await asyncio.to_thread(lambda: _users().find_one(
+        {"email": email, "disabled": {"$ne": True}}, {"_id": 0, "password_hash": 0}))
+    await _onboard_guarded_principal(principal)
     now = datetime.now(timezone.utc)
     _sessions().update_one(
         _session_lookup(session_token),

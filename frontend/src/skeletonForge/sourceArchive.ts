@@ -210,3 +210,59 @@ export function buildGodotSourceArchive(payload: RunPayload): GodotSourceArchive
     manifestSha256: digest,
   };
 }
+
+/**
+ * Check a Forge server ZIP in place, without extracting or running its source.
+ * Accept only the same single-disk, stored-member layout used by Forge.
+ */
+export function playableChallengeBytes(bytes: Uint8Array): Uint8Array | null {
+  const end = bytes.byteLength - 22;
+  if (end < 0 || bytes.byteLength > MAX_EXPORT_ARCHIVE_BYTES) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u16 = (at: number) => view.getUint16(at, true);
+  const u32 = (at: number) => view.getUint32(at, true);
+  const count = u16(end + 10);
+  const central = u32(end + 16);
+  if (u32(end) !== 0x06054b50 || u32(end + 4) || u16(end + 20)
+    || count !== u16(end + 8) || !count || count > MAX_EXPORT_FILES
+    || central + u32(end + 12) !== end) return null;
+  const names = new Set<string>();
+  const folders = new Set<string>();
+  const required = new Set(['project.godot', 'scripts/runtime/playable_game.gd', 'data/field_challenge.json']);
+  let challenge: Uint8Array | null = null;
+  let at = central, local = 0;
+  for (let i = 0; i < count; i++) {
+    if (at + 46 > end || local + 30 > central || u32(at) !== 0x02014b50
+      || u32(local) !== 0x04034b50 || u32(at + 42) !== local) return null;
+    const flags = u16(at + 8);
+    const length = u16(at + 28);
+    const size = u32(at + 24);
+    const body = local + 30 + length;
+    const kind = u32(at + 38) >>> 28;
+    if ((kind && kind !== 8) || (u32(at + 38) & 0x10) || (flags !== 0 && flags !== 0x800) || u16(local + 6) !== flags
+      || u16(at + 10) || u16(local + 8) || u32(at + 30) || u16(at + 34) || u16(local + 28)
+      || length > 240 || length !== u16(local + 26) || at + 46 + length > end || body + size > central
+      || u32(at + 20) !== size || u32(local + 18) !== size || u32(local + 22) !== size
+      || u32(at + 16) !== u32(local + 14) || crc32(bytes.subarray(body, body + size)) !== u32(at + 16)) return null;
+    const path = bytes.subarray(at + 46, at + 46 + length);
+    const name = String.fromCharCode(...path);
+    if (!safeSourcePath(name) || names.has(name.toLowerCase())
+      || !path.every((char, index) => char === bytes[local + 30 + index])) return null;
+    const folded = name.toLowerCase();
+    if (folders.has(folded)) return null;
+    for (let pos = folded.indexOf('/'); pos !== -1; pos = folded.indexOf('/', pos + 1)) {
+      const folder = folded.slice(0, pos);
+      if (names.has(folder)) return null;
+      folders.add(folder);
+    }
+    names.add(folded);
+    if (size) required.delete(name);
+    if (name === 'data/field_challenge.json') {
+      if (size > 16 * 1024) return null;
+      challenge = bytes.subarray(body, body + size);
+    }
+    local = body + size;
+    at += 46 + length;
+  }
+  return at === end && local === central && !required.size ? challenge : null;
+}

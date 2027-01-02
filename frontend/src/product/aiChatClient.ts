@@ -6,7 +6,7 @@ import {
   getConversationTurn, startConversationTurn,
   validateConversationMessage, validateConversationThread,
   type ConversationRequestOptions, type ConversationThread,
-  type ConversationTurn, type ConversationTurnMemoryPolicy, type ConversationMessage,
+  type ConversationTurn, type ConversationTurnMemoryPolicy, type ConversationMemoryReference, type ConversationMessage,
 } from './governedConversationClient';
 import { ChatClientError, asChatError, chatAbortError, chatApiError } from './chatErrors';
 import { normalizeChatCooperation, validateChatCooperationReceipts, validateChatCooperationSummary, type ChatCooperationPolicy } from './chatCooperation';
@@ -76,6 +76,7 @@ export type ChatTurnInput = {
   idempotencyKey: string;
   context?: string;
   memoryPolicy?: ConversationTurnMemoryPolicy;
+  memoryReferences?: ConversationMemoryReference[];
   attachmentRefs?: string[];
   model?: ChatModel | null;
   maxOutputTokens?: number;

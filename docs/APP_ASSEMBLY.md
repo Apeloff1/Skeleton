@@ -391,9 +391,11 @@ The Windows distribution wraps the same setup/runtime plane in two executable
 layers:
 
 1. `Skeleton-Setup-<version>-windows-x64.exe` is the normal Windows installer
-   wizard produced by Inno Setup. It installs per-user under
-   `%LOCALAPPDATA%\\Programs\\Skeleton`, registers uninstall metadata, creates
-   Start Menu shortcuts, and can add an optional desktop shortcut.
+   wizard produced by Inno Setup. It defaults to a per-user installation under
+   `%LOCALAPPDATA%\Programs\Skeleton`. Choose all users in the wizard or pass
+   `/ALLUSERS` to install the public application in Program Files and create
+   common Start menu shortcuts. Pass `/CURRENTUSER` for unattended per-user
+   installation. The desktop shortcut remains optional.
 2. `Skeleton.exe` is the installed setup/runtime control surface. It is frozen
    with PyInstaller and carries its own Python runtime, so the user does not
    need a system Python or pip installation.
@@ -420,9 +422,25 @@ dist/windows/Skeleton-Setup-16.0.0-windows-x64.exe.sha256
 ```
 
 The `Windows Installer` GitHub Actions workflow performs the same build on a
-Windows runner and publishes those files as a workflow artifact. Uninstall
-stops the Compose services first and removes the generated local `.env`
-secret file.
+Windows runner and publishes those files as a workflow artifact.
+
+All-users setup requires an administrator and a fresh Program Files destination.
+An existing directory or a redirected destination blocks extraction. Open
+Skeleton from the Start menu as your normal Windows account. Each account
+gets a private `%LOCALAPPDATA%\Skeleton Desktop` folder for the generated
+`.env`, setup lock and default local model directory. Keep model mounts in a
+subdirectory of this private folder, separate from credentials. Separate Compose
+projects and container names keep user volumes distinct. Docker administrators
+retain control over the daemon and its volumes. Give each account its own Docker
+Desktop access. Stop the previous account’s services before reusing its ports
+or choose different frontend, backend and engine ports in the private profile.
+
+Before removing a machine installation, stop services from every account and
+back up private profiles and volumes. The elevated uninstaller cannot run the
+per-user application or stop other accounts’ Docker projects. A normal per-user
+uninstall asks the launcher to stop that account’s services. Both modes retain
+generated credentials and database volumes for recovery. Reinstalling the
+public package does not migrate old data or qualify a guarded installation.
 
 
 ## Canonical commands

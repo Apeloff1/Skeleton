@@ -1,34 +1,7 @@
 name: GameForge creator + native quest convergence
 
 on:
-  pull_request:
-    paths:
-      - 'frontend/src/skeletonForge/**'
-      - 'frontend/scripts/skeleton-forge/**'
-      - 'frontend/app/galaxy.tsx'
-      - 'frontend/app/skeleton-forge.tsx'
-      - 'frontend/src/features/GalaxyStudioFactory/draftCustody.ts'
-      - 'frontend/src/features/GalaxyStudioFactory/galaxyDraftCodec.ts'
-      - 'frontend/src/features/GalaxyStudioFactory/genreRegistry.ts'
-      - 'frontend/src/features/GalaxyStudioFactory/GalaxyStudioFactoryModal.tsx'
-      - 'backend/routes/skeleton_gameforge.py'
-      - 'skeleton/context/**'
-      - 'skeleton/ai/game_builder/godot_quest_bridge.py'
-      - 'skeleton/testing/test_creator_quest_convergence.py'
-      - 'skeleton/testing/test_gameforge_playable_quest_convergence.py'
-      - 'skeleton/testing/test_gameforge_archetype_playtest.py'
-      - 'skeleton/forge/playtest.py'
-      - 'skeleton/forge/archetype_content.py'
-      - 'skeleton/ai/forge/archetype_content.py'
-      - 'skeleton/forge/playable_portal.py'
-      - 'skeleton/testing/test_gameforge_playable_portal.py'
-      - 'skeleton/testing/test_archetype_playable_e2e.py'
-      - 'skeleton/testing/test_gameforge_native_archive_custody.py'
-      - 'scripts/qualify_gameforge_godot_native.py'
-      - 'skeleton/testing/test_gameforge_source_archive.py'
-      - 'frontend/src/skeletonForge/sourceArchive.ts'
-      - 'frontend/src/skeletonForge/shareSourceArchive.ts'
-      - '.github/workflows/gameforge-creator-quest-convergence.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -36,7 +9,7 @@ permissions:
 
 concurrency:
   group: gameforge-convergence-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   creator-native-python:
@@ -69,6 +42,8 @@ jobs:
             skeleton/testing/test_gameforge_archetype_playtest.py \
             skeleton/testing/test_gameforge_playable_portal.py \
             skeleton/testing/test_gameforge_source_archive.py \
+            skeleton/testing/test_multigenre_playable_slices.py \
+            skeleton/testing/test_expanded_playable_hud_contract.py \
             skeleton/testing/test_archetype_playable_e2e.py \
             skeleton/testing/test_gameforge_native_archive_custody.py \
             skeleton/testing/test_gameforge_instrument_overrides.py \
@@ -91,7 +66,7 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Install frontend dependencies

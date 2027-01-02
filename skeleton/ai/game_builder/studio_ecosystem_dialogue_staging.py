@@ -9,7 +9,7 @@ from hashlib import sha256
 import json
 from typing import Any, Mapping
 
-from .studio_ecosystem_canon_proof import audit_canon_source
+from .studio_ecosystem_canon_proof import audit_canon_source, canon_scene_view
 from .studio_ecosystem_quest import (
     StudioQuestError, compile_quest_program, replay_quest, verify_quest_session,
 )
@@ -67,14 +67,15 @@ def compile_dialogue_staging(
     program = compile_quest_program(documents)
     session = replay_quest(documents, actions, authorized=True)
     verify_quest_session(session, documents, program=program)
-    scenes = documents.get("scene", {}).get("episode_plan")
-    beats = documents.get("narrative", {}).get("plot_beats")
+    narrative, scene_source, legacy = canon_scene_view(documents)
+    scenes = scene_source.get("episode_plan")
+    beats = narrative.get("plot_beats")
     support = documents.get("cast", {}).get("support")
     if (type(scenes) is not list or not 1 <= len(scenes) <= MAX_SCENES
             or type(beats) is not list or len(beats) != len(scenes)
             or type(support) is not list or len(support) > MAX_SCENES):
         raise StudioQuestError("invalid authored scene, beat or cast inventory")
-    order = documents["scene"].get("continuity", {}).get("canonical_order")
+    order = scene_source.get("continuity", {}).get("canonical_order")
     if type(order) is not list or len(order) != len(scenes):
         raise StudioQuestError("invalid dialogue scene chronology")
     people: dict[str, dict[str, Any]] = {}
@@ -103,22 +104,25 @@ def compile_dialogue_staging(
             raise StudioQuestError("scene dialogue references unknown quest or NPC")
         npc = people[npc_id]
         beat = beats[index]
-        # Some original NPCs have a documented goal rather than an authored
-        # knowledge claim. Preserve that distinction instead of manufacturing
-        # a witness statement or rejecting an otherwise valid original cast.
-        cue_field = ("knows" if npc.get("knows") is not None else
-                     "goal" if npc.get("goal") is not None else "role")
-        cue_kind = {"knows": "npc_knowledge", "goal": "npc_goal",
-                    "role": "npc_role"}[cue_field]
+        # Keep source references on the original fields, including older
+        # acts that document a cause and effect instead of a decision.
+        if legacy:
+            cue_field = {"guide": "knows", "antagonist": "agenda",
+                         "witness": "knows", "rival": "wants"}[npc_id]
+            relationship = "trust" if npc_id in ("guide", "antagonist") else "condition"
+            beat_fields = ("name", "cause", "effect")
+        else:
+            cue_field = ("knows" if npc.get("knows") is not None else
+                         "goal" if npc.get("goal") is not None else "role")
+            relationship = "relationship"
+            beat_fields = ("goal", "decision", "consequence")
+        cue_kind = {"knows": "npc_knowledge", "goal": "npc_goal", "role": "npc_role",
+                    "agenda": "npc_agenda", "wants": "npc_wants"}[cue_field]
         cues = [
             (cue_kind, npc.get(cue_field), f"cast.support.{npc_id}.{cue_field}"),
-            ("npc_relationship", npc.get("relationship"),
-             f"cast.support.{npc_id}.relationship"),
-            ("scene_goal", beat.get("goal"), f"narrative.plot_beats.{sid}.goal"),
-            ("scene_decision", beat.get("decision"),
-             f"narrative.plot_beats.{sid}.decision"),
-            ("scene_consequence", beat.get("consequence"),
-             f"narrative.plot_beats.{sid}.consequence"),
+            ("npc_relationship", npc.get(relationship), f"cast.support.{npc_id}.{relationship}"),
+            *((f"scene_{field}", beat.get(field), f"narrative.plot_beats.{sid}.{field}")
+              for field in beat_fields),
         ]
         authored = [
             {"kind": kind, "text": _text(value, kind), "source_ref": source_ref}
@@ -135,7 +139,7 @@ def compile_dialogue_staging(
             "quest_stage": stage_id,
             "npc_id": npc_id,
             "npc_name": _text(npc.get("name"), "NPC name"),
-            "npc_role": _text(npc.get("role"), "NPC role"),
+            "npc_role": _text(npc.get("role", npc_id if legacy else None), "NPC role"),
             "site": _text(scene.get("site"), "scene site"),
             "status": status,
             "prerequisites": list(stage.prerequisites),

@@ -105,7 +105,8 @@ def verify_world_batch_step(
     """Check result identity, digest chain and source again after execution."""
     if authorized is not True:
         raise PermissionError("world batch result verification requires authorization")
-    if (type(request) is not dict or type(router_receipt) is not dict
+    if (type(request) is not dict or type(request.get("arguments")) is not dict
+            or type(router_receipt) is not dict
             or type(binding) is not dict):
         raise StudioQuestError("invalid world batch provenance evidence")
     if (binding.get("request_digest") != _digest(request)
@@ -124,8 +125,9 @@ def verify_world_batch_step(
                 if key != "receipt_digest"
             })):
         raise StudioQuestError("world batch router custody chain invalid")
+    # The router receives the whole request. Only its arguments go to the tool.
     if (result.get("project_id") != binding["project_id"]
-            or result.get("request_digest") != binding["request_digest"]
+            or result.get("request_digest") != _digest(request["arguments"])
             or result.get("file_write_performed") is not False
             or result.get("release_certified") is not False
             or result.get("result_digest") != _digest({

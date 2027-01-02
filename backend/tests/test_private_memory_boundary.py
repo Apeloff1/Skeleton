@@ -1,7 +1,6 @@
 """Authenticated ASGI privacy checks for the registered product memory adapters."""
 from copy import deepcopy
 
-import jwt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -40,12 +39,12 @@ def memory_boundary(monkeypatch):
     memory.collection = _VectorCollection("private-test")
     monkeypatch.setattr(jeeves_core, "jeeves_memory", memory)
     service, state, db, projections = _service()
-    monkeypatch.setattr("services.rag_service.RAGService", lambda: service)
+    monkeypatch.setattr("services.rag_service.get_rag_service", lambda: service)
     app = FastAPI()
     app.include_router(memory_engine.router)
     app.include_router(jeeves_core.router)
     headers = {
-        name: {"Authorization": "Bearer " + jwt.encode({"sub": name + "@example.test", "role": "viewer"}, auth._secret(), algorithm="HS256")}
+        name: {"Authorization": "Bearer " + auth.create_access_token(sub=name + "@example.test", role="viewer")}
         for name in ("alice", "bob")
     }
     with TestClient(app) as client:

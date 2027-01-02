@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from importlib import resources
@@ -385,8 +386,29 @@ def _read_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _windows_folder(identifier: int) -> Path:
+    """Use shell known folders, independent of the caller's environment."""
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, identifier, None, 0, buffer) != 0:
+        raise OSError("Windows application folder unavailable")
+    path = Path(buffer.value)
+    if not path.is_absolute() or not path.is_dir():
+        raise OSError("Windows application folder is invalid")
+    return path
+
+
+def runtime_directory(root: Path) -> Path:
+    """Keep shared program bytes separate from each Windows account's state."""
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        if Path(sys.executable).resolve().parent == root == _windows_folder(0x26) / "Skeleton":
+            return _windows_folder(0x1C) / "Skeleton Desktop"
+    return root
+
+
 def _runtime_env(root: Path, environ: Mapping[str, str] | None) -> dict[str, str]:
-    values = _read_dotenv(root / ".env")
+    values = _read_dotenv(runtime_directory(root) / ".env")
     source = os.environ if environ is None else environ
     values.update({str(key): str(value) for key, value in source.items()})
     return values
@@ -789,6 +811,8 @@ def checks_ok(checks: Iterable[AssemblyCheck]) -> bool:
     return all(check.ok or not check.required for check in checks)
 
 
+COMPOSE_STOP_SECONDS = 120
+
 CHROMA_FULL_PROFILE_BLOCKED = (
     "Full-profile startup is unavailable: the pinned Chroma image writes /data "
     "outside the configured volume. Preserve any existing Chroma container and "
@@ -840,7 +864,9 @@ def compose_command(
         profiles = tuple(dict.fromkeys(service.profile for service in manifest.services if service.profile))
         for profile in profiles:
             base.extend(["--profile", profile])
-        return (*base, "stop")
+        # Existing containers may still carry the old 10s daemon default.
+        # Pass the grace period explicitly to cover upgrades without recreation.
+        return (*base, "stop", "--timeout", str(COMPOSE_STOP_SECONDS))
     if action == "ps":
         return (*base, "ps")
     if action == "logs":

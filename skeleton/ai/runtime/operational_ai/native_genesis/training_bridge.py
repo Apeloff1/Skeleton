@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
+from ..model.gguf.file_guard import is_artifact_path
 import time
 
 from .factory import GenesisInstance
@@ -41,7 +42,7 @@ def train_candidate_from_genesis(
     if type(instance) is not GenesisInstance:
         refuse("training-native-genesis-required")
     required_sha(trainer_code_sha256, "training-code")
-    if any(type(path) is not Path or not path.is_absolute()
+    if any(not is_artifact_path(path)
            for path in (bootstrap_directory,candidate_directory,state_directory)):
         refuse("training-private-paths-required")
     # Publishing a genesis snapshot first creates an explicit immutable starting

@@ -1,7 +1,9 @@
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import api, { type ApiResult } from '../utils/apiClient';
-import { authHeaders, getAuthToken } from '../auth/gameforgeAuth';
+import { authHeaders, getAuthToken, getAuthEpoch } from '../auth/gameforgeAuth';
 import { ChatClientError, chatApiError } from './chatErrors';
 import { crawlRequestKey,validateDeepArchiveSearch,type DeepArchiveSearch } from './crawlerClient';
+import type { CreatorCitation } from './dragonCreatorProject';
 
 export type DragonMechanic = { id: string; label: string; practice_supported: boolean };
 export type DragonKnowledgeReadiness = {
@@ -22,7 +24,7 @@ export type DragonKnowledgeCandidate = {
   start: number; end: number; exact_quote: string; statement: string; mechanic: string; valid_until: string; created_at: string; current_source_usable?: boolean; current_source_error?: string | null;
   review: null | { review_id: string; decision: 'approve_design_reference' | 'reject'; rationale: string; reviewed_at: string; reviewer_id: string; rights_reference?: string | null; training_allowed: false };
   prepared_review?: null | { review_id: string; decision: 'approve_design_reference' | 'reject'; rationale: string; rights_reference?: string | null; reviewed_at: string; training_allowed: false };
-  knowledge: null | { source_id: string; revision: number; revision_digest: string; note_id: string };
+  knowledge: null | { source_id: string; revision: number; revision_digest: string; note_id: string; source_text_digest: string };
 };
 export type DragonPracticeReceipt = {
   practice_id: string; status: string; steps: number; return?: number; reward_components?: Record<string, number>; error_code?: string | null;
@@ -51,10 +53,11 @@ function crawlerReference(value: unknown): value is DragonCrawlerReference {
 }
 async function request<T>(method: 'get' | 'post', path: string, body: unknown, signal?: AbortSignal, key?: string): Promise<T> {
   const token = getAuthToken();
+  const epoch = getAuthEpoch();
   if (body && new TextEncoder().encode(JSON.stringify(body)).byteLength > 16384) throw new ChatClientError('The review request exceeds its bounded size.', { kind: 'validation' });
   const options = { headers: authHeaders(), signal, retries: 0, timeoutMs: 65000, idempotencyKey: key };
   const result: ApiResult<T> = await (method === 'get' ? api.get<T>(ROOT + path, options) : api.post<T>(ROOT + path, body, options));
-  if (signal?.aborted || token !== getAuthToken()) throw new ChatClientError('Your account changed or the Dragon request was detached.', { kind: 'authorization', retryable: false });
+  if (signal?.aborted || epoch !== getAuthEpoch() || token !== getAuthToken()) throw new ChatClientError('Your account changed or the Dragon request was detached.', { kind: 'authorization', retryable: false });
   if (!result.ok || result.data === null) throw chatApiError(result, 'The Dragon evidence operation could not be confirmed.');
   if (new TextEncoder().encode(JSON.stringify(result.data)).byteLength > 2 * 1024 * 1024) invalid('The Dragon evidence response exceeds its bound.');
   return result.data;
@@ -132,25 +135,228 @@ export function dragonEvidenceKey(action: string) { return crawlRequestKey('drag
 
 
 export type DragonReviewedPin = { schema_version: 'skeleton.dragon.reviewed_reference.v1'; candidate_id: string; review_id: string; source_id: string; revision_digest: string; note_id: string; content_digest: string; crawler_reference: DragonCrawlerReference };
+type DragonCitation = {
+  source_id: string; source_url: string; source_title: string; source_text_digest: string;
+  revision: number; revision_digest: string; note_id: string; license_id: string; observed_at: string;
+  mechanic: string; statement: string; exact_quote: string; start: number; end: number;
+};
+type ReviewReason = 'identical_content' | 'canonical_origin' | 'shared_lineage';
+type ReviewContext = {
+  related: string[];
+  reasons: ReviewReason[];
+  statement_only_years: number[];
+};
+
 export type DragonDesignReference = {
-  statement: string; exact_quote: string; text: string; mechanic: string; source_url: string; source_ref: DragonCrawlerReference;
-  citation: Record<string, unknown>; review_pin: DragonReviewedPin;
+  review_context?: ReviewContext;
+  reference_id: string; content_digest: string; valid_until: string;
+  statement: string; exact_quote: string; text: string; mechanic: string; source_url: string;
+  source_ref: DragonCrawlerReference; source_pin: DragonCrawlerReference;
+  citation: DragonCitation; review_pin: DragonReviewedPin;
   classification: 'human_reviewed_design_reference'; truth_verified: false; training_allowed: false;
 };
-export async function searchDragonReferences(query: string, signal?: AbortSignal) {
-  const q = query.trim(); if (!q || q.length > 300) throw new ChatClientError('Enter a design-reference query of 1–300 characters.', { kind: 'validation' });
-  const result = await request<{ references: DragonDesignReference[]; evidence_refs: DragonReviewedPin[] }>('get', '/knowledge/search?q=' + encodeURIComponent(q) + '&limit=8', null, signal);
-  return validateReviewedReferenceSearch(result);
+type ReviewedSearch = {
+  schema_version: 'skeleton.dragon.reviewed_references.v1';
+  references: DragonDesignReference[]; evidence_refs: DragonReviewedPin[];
+  requires_human_decision: true; training_allowed: false;
+};
+
+function sameSource(left: DragonCrawlerReference, right: DragonCrawlerReference) {
+  return crawlerReference(left) && crawlerReference(right)
+    && left.schema_version === right.schema_version && left.session_id === right.session_id
+    && left.source_id === right.source_id && left.source_digest === right.source_digest
+    && left.request_digest === right.request_digest && left.consent_id === right.consent_id
+    && (left.schema_version !== 'skeleton.dragon.crawler_reference.v2'
+      || right.schema_version === left.schema_version && left.source_use_version === right.source_use_version);
 }
-function validateReviewedReferenceSearch(result:{references:DragonDesignReference[];evidence_refs:DragonReviewedPin[]}) {
-  if (!result || !Array.isArray(result.references) || result.references.length > 8 || !Array.isArray(result.evidence_refs) || result.evidence_refs.length > 64
-    || result.evidence_refs.some(ref => !ref || ref.schema_version !== 'skeleton.dragon.reviewed_reference.v1' || !IDENTIFIER.test(ref.candidate_id) || !IDENTIFIER.test(ref.review_id) || !IDENTIFIER.test(ref.source_id) || !SHA.test(ref.revision_digest) || !SHA.test(ref.content_digest) || typeof ref.note_id !== 'string' || ref.note_id.length > 256 || !crawlerReference(ref.crawler_reference))) invalid('The design-reference search is invalid.');
-  for (const ref of result.references) if (!ref || typeof ref.statement !== 'string' || typeof ref.exact_quote !== 'string' || typeof ref.text !== 'string'
-    || typeof ref.mechanic !== 'string' || typeof ref.source_url !== 'string' || ref.source_url.length > 4096 || !crawlerReference(ref.source_ref)
-    || !ref.citation || typeof ref.citation !== 'object' || ref.classification !== 'human_reviewed_design_reference'
-    || ref.truth_verified !== false || ref.training_allowed !== false) invalid('A design reference has an unsupported authority classification.');
+
+function validPin(pin: DragonReviewedPin) {
+  return !!pin && Object.keys(pin).length === 8 && pin.schema_version === 'skeleton.dragon.reviewed_reference.v1'
+    && typeof pin.candidate_id === 'string' && SHA.test(pin.candidate_id)
+    && typeof pin.review_id === 'string' && SHA.test(pin.review_id)
+    && pin.source_id === 'crawler-review:' + pin.candidate_id && pin.note_id === 'note-' + pin.candidate_id
+    && typeof pin.revision_digest === 'string' && SHA.test(pin.revision_digest)
+    && typeof pin.content_digest === 'string' && SHA.test(pin.content_digest)
+    && crawlerReference(pin.crawler_reference);
+}
+
+function validSpan(ref: DragonDesignReference) {
+  const { citation: cite, review_pin: pin } = ref;
+  return !!cite && int(cite.start, 0, 999999) && int(cite.end, cite.start + 1, 1000000)
+    && cite.end - cite.start <= 1000 && typeof ref.exact_quote === 'string'
+    && Array.from(ref.exact_quote).length === cite.end - cite.start
+    && typeof ref.statement === 'string' && !!ref.statement.trim() && Array.from(ref.statement).length <= 2048
+    && typeof ref.mechanic === 'string' && IDENTIFIER.test(ref.mechanic)
+    && typeof ref.source_url === 'string' && /^https:\/\/[^\s]+$/.test(ref.source_url) && ref.source_url.length <= 2048
+    && typeof cite.source_title === 'string' && !!cite.source_title.trim() && Array.from(cite.source_title).length <= 300
+    && typeof cite.source_text_digest === 'string' && SHA.test(cite.source_text_digest)
+    && typeof cite.license_id === 'string' && !!cite.license_id && cite.license_id.length <= 128
+    && typeof cite.observed_at === 'string' && Number.isFinite(Date.parse(cite.observed_at))
+    && cite.source_url === ref.source_url && cite.mechanic === ref.mechanic
+    && cite.statement === ref.statement && cite.exact_quote === ref.exact_quote
+    && cite.source_id === pin.source_id && cite.note_id === pin.note_id
+    && int(cite.revision) && cite.revision_digest === pin.revision_digest;
+}
+
+const reviewLabels: Record<ReviewReason, string> = {
+  identical_content: 'identical document text',
+  canonical_origin: 'the same page path',
+  shared_lineage: 'a repeated quotation',
+};
+
+function validReviewContext(ref: DragonDesignReference, rows: DragonDesignReference[]) {
+  const context = ref.review_context;
+  if (context === undefined) return true; // Older search responses omit the advisory.
+  if (!context || Object.keys(context).length !== 3) return false;
+  const { related, reasons, statement_only_years: years } = context;
+  if (!Array.isArray(related) || related.length >= rows.length || new Set(related).size !== related.length
+    || !Array.isArray(reasons) || reasons.length > 3 || new Set(reasons).size !== reasons.length
+    || !!related.length !== !!reasons.length || !Array.isArray(years) || years.length > 200
+    || !reasons.every(reason => typeof reason === 'string' && Object.prototype.hasOwnProperty.call(reviewLabels, reason))) return false;
+  const mentions = (text: string) => new Set(Array.from(text.matchAll(/(?:^|[^\p{Nd}])((?:19|20)[0-9]{2})(?!\p{Nd})/gu), m => Number(m[1])));
+  const quoted = mentions(ref.exact_quote);
+  const absent = [...mentions(ref.statement)].filter(year => !quoted.has(year)).sort((a, b) => a - b);
+  return years.length === absent.length && years.every((year, i) => year === absent[i])
+    && related.every(id => typeof id === 'string' && id !== ref.reference_id
+      && rows.some(other => other?.reference_id === id && Array.isArray(other.review_context?.related)
+        && other.review_context.related.includes(ref.reference_id)));
+}
+
+/** Fixed UI copy only. Neither quotations nor source metadata become instructions. */
+export function dragonReviewAdvice(ref: DragonDesignReference): string {
+  const context = ref.review_context;
+  if (!context) return '';
+  const notes: string[] = [];
+  const count = context.related.length;
+  if (count) {
+    const reasons = context.reasons.map(reason => reviewLabels[reason]).join(', ');
+    notes.push(`Check for overlap with ${count} other result${count === 1 ? '' : 's'}. This group shares ${reasons}.`);
+  }
+  const years = context.statement_only_years;
+  if (years.length) {
+    const list = years.slice(0, 6).join(', ') + (years.length > 6 ? ` and ${years.length - 6} more` : '');
+    notes.push(`The note mentions ${list}. Check another source for these dates because the quotation omits them.`);
+  }
+  return notes.join(' ');
+}
+
+// Both the direct search and the federated Wiki must bind each display row
+// to exactly one returned pin before any external quotation becomes visible.
+async function validateReviewedReferenceSearch(result: ReviewedSearch, epoch: number, signal?: AbortSignal) {
+  if (!result || result.schema_version !== 'skeleton.dragon.reviewed_references.v1'
+    || result.requires_human_decision !== true || result.training_allowed !== false
+    || !Array.isArray(result.references) || result.references.length > 8
+    || !Array.isArray(result.evidence_refs) || result.evidence_refs.length !== result.references.length) {
+    invalid('The design-reference search is missing its review evidence.');
+  }
+  const seen = new Set<string>();
+  for (const [i, ref] of result.references.entries()) {
+    const pin = result.evidence_refs[i];
+    if (!ref || !validPin(pin) || !validPin(ref.review_pin)
+      || seen.has(pin.candidate_id) || ref.review_pin.candidate_id !== pin.candidate_id
+      || ref.review_pin.review_id !== pin.review_id || ref.review_pin.revision_digest !== pin.revision_digest
+      || ref.review_pin.content_digest !== pin.content_digest || ref.content_digest !== pin.content_digest
+      || !sameSource(pin.crawler_reference, ref.source_ref) || !sameSource(pin.crawler_reference, ref.source_pin)
+      || !sameSource(pin.crawler_reference, ref.review_pin.crawler_reference)
+      || ref.classification !== 'human_reviewed_design_reference' || ref.truth_verified !== false
+      || ref.training_allowed !== false || !validSpan(ref) || !validReviewContext(ref, result.references)
+      || ref.text !== ref.statement + '\nExact source quotation: ' + ref.exact_quote) {
+      invalid('This design reference does not match its human review and source.');
+    }
+    seen.add(pin.candidate_id);
+    // These two identity fields are ASCII and in canonical key order.
+    const identity = JSON.stringify({ note_id: pin.note_id, revision_digest: pin.revision_digest });
+    const [idDigest, textDigest] = await Promise.all([
+      digestStringAsync(CryptoDigestAlgorithm.SHA256, identity),
+      digestStringAsync(CryptoDigestAlgorithm.SHA256, ref.text),
+    ]);
+    if (idDigest !== ref.reference_id || textDigest !== ref.content_digest) invalid('The cited text or revision has changed.');
+  }
+  if (signal?.aborted || epoch !== getAuthEpoch()) invalid('The review account changed. Search again.');
+  if (result.references.some(ref => typeof ref.valid_until !== 'string' || !(Date.parse(ref.valid_until) > Date.now()))) {
+    invalid('Source permission expired. Search again for current references.');
+  }
   return result;
 }
+
+export async function searchDragonReferences(query: string, signal?: AbortSignal) {
+  const q = query.trim();
+  if (!q || q.length > 300) throw new ChatClientError('Enter a design-reference query of 1–300 characters.', { kind: 'validation' });
+  const epoch = getAuthEpoch();
+  const result = await request<ReviewedSearch>('get', '/knowledge/search?q=' + encodeURIComponent(q) + '&limit=8', null, signal);
+  return validateReviewedReferenceSearch(result, epoch, signal);
+}
+
+/** An inbox row can be retained after withdrawal. Reopening a citation also
+ * requires live permission and the exact approved revision and passage. */
+export async function reopenDragonReference(ref: DragonDesignReference, signal?: AbortSignal) {
+  const pin = ref.review_pin;
+  const current = await getDragonCandidate(pin.candidate_id, signal);
+  return verifiedReview(current, ref);
+}
+
+function verifiedReview(current: DragonKnowledgeCandidate, ref: DragonDesignReference) {
+  const pin = ref.review_pin;
+  const { review, knowledge } = current;
+  if (current.candidate_id !== pin.candidate_id || current.state !== 'approved'
+    || current.current_source_usable !== true || current.current_source_error != null
+    || !(Date.parse(current.valid_until) > Date.now()) || current.valid_until !== ref.valid_until
+    || !sameSource(current.source_ref, pin.crawler_reference)
+    || review?.decision !== 'approve_design_reference' || review.review_id !== pin.review_id
+    || review.rights_reference !== ref.citation.license_id || review.reviewed_at !== ref.citation.observed_at
+    || knowledge?.source_id !== pin.source_id || knowledge.note_id !== pin.note_id
+    || knowledge.revision_digest !== pin.revision_digest || knowledge.revision !== ref.citation.revision
+    || knowledge.source_text_digest !== ref.citation.source_text_digest
+    || current.start !== ref.citation.start || current.end !== ref.citation.end
+    || current.source_url !== ref.source_url || current.title !== ref.citation.source_title
+    || current.statement !== ref.statement || current.exact_quote !== ref.exact_quote || current.mechanic !== ref.mechanic) {
+    invalid('This review changed or its source is unavailable. Search again for current references.');
+  }
+  return current;
+}
+
+// Project titles are limited to 200 Unicode characters. The unabridged
+// title stays with the original source and appears only after revalidation.
+function creatorTitle(title: string) {
+  const characters = Array.from(title.replace(/[\n\t]/g, ' '));
+  return characters.length <= 200 ? characters.join('') : characters.slice(0, 199).join('') + '…';
+}
+export function dragonCreatorCitation(ref: DragonDesignReference): CreatorCitation {
+  return {
+    source_id: ref.review_pin.source_id, revision_digest: ref.review_pin.revision_digest,
+    title: creatorTitle(ref.citation.source_title), url: ref.source_url,
+  };
+}
+
+/** Use just the saved identifiers for lookup. A project URL is never fetched,
+ * and no quotation, approval or live authority travels inside a saved brief. */
+export async function resolveDragonCitation(saved: CreatorCitation, signal?: AbortSignal, expected?: DragonDesignReference) {
+  const { source_id, revision_digest } = saved;
+  if (!/^crawler-review:[0-9a-f]{64}$/.test(source_id) || !SHA.test(revision_digest)) {
+    throw new ChatClientError('Choose a citation from Dragon review.', { kind: 'validation' });
+  }
+  const response = await request<{
+    schema_version: string; candidate: DragonKnowledgeCandidate;
+    training_allowed: boolean; truth_verified: boolean; network_executed: boolean;
+  }>('post', '/knowledge/citations/resolve', { source_id, revision_digest }, signal);
+  if (!response || response.schema_version !== 'skeleton.dragon.creator_citation.v1'
+    || response.training_allowed !== false || response.truth_verified !== false || response.network_executed !== false) {
+    invalid('The citation check is missing its design-use limits.');
+  }
+  const current = candidate(response.candidate, source_id.slice('crawler-review:'.length));
+  const { review, knowledge } = current;
+  if (current.state !== 'approved' || current.current_source_usable !== true || current.current_source_error != null
+    || !(Date.parse(current.valid_until) > Date.now()) || review?.decision !== 'approve_design_reference'
+    || !SHA.test(review.review_id) || !review.rights_reference || !review.rationale.trim()
+    || knowledge?.source_id !== source_id || knowledge.revision_digest !== revision_digest
+    || knowledge.note_id !== 'note-' + current.candidate_id || !SHA.test(knowledge.source_text_digest)
+    || !current.title.trim() || Array.from(current.title).length > 300 || creatorTitle(current.title) !== saved.title
+    || current.source_url !== saved.url || !/^https:\/\/[^\s]+$/.test(saved.url)) {
+    invalid('This citation does not match a current reviewed source. Search again before using it.');
+  }
+  return expected ? verifiedReview(current, expected) : current;
+}
+
 export async function getDragonPracticeHistory(candidateId: string, signal?: AbortSignal) {
   const result = await request<{ practices: DragonPracticeReceipt[] }>('get', '/knowledge/candidates/' + id(candidateId) + '/practice', null, signal);
   if (!Array.isArray(result.practices) || result.practices.length > 128) invalid('The practice history exceeds its bounded page.');
@@ -164,11 +370,12 @@ export async function resumeDragonReview(current: DragonKnowledgeCandidate, sign
 }
 
 export async function searchHoagHistory(query:string,cursor?:string,signal?:AbortSignal){
+ const epoch = getAuthEpoch();
  if(!query.trim()||query.length>300)invalid('Invalid Hoag archive query.');
- const p=await request<{schema:string;archive_candidates:DeepArchiveSearch;wiki_state:'available'|'unavailable';wiki_reviewed:{references:DragonDesignReference[];evidence_refs:DragonReviewedPin[]}|null;archive_route:string[];source_review_required:true;history_only:true;automatic_promotion:false;training_allowed:false}>('get','/knowledge/hoag-archive?q='+encodeURIComponent(query)+(cursor?'&cursor='+encodeURIComponent(cursor):''),null,signal);
+ const p=await request<{schema:string;archive_candidates:DeepArchiveSearch;wiki_state:'available'|'unavailable';wiki_reviewed:ReviewedSearch|null;archive_route:string[];source_review_required:true;history_only:true;automatic_promotion:false;training_allowed:false}>('get','/knowledge/hoag-archive?q='+encodeURIComponent(query)+(cursor?'&cursor='+encodeURIComponent(cursor):''),null,signal);
  if(!p||p.schema!=='skeleton.dragon.hoag-archive-federation.v1'||!['available','unavailable'].includes(p.wiki_state)||p.source_review_required!==true||p.history_only!==true||p.automatic_promotion!==false||p.training_allowed!==false||JSON.stringify(p.archive_route)!=='["memory","editor","wiki"]')invalid('Invalid Hoag federation authority.');
  if(p.wiki_state==='available'&&!p.wiki_reviewed||p.wiki_state==='unavailable'&&p.wiki_reviewed!==null)invalid('Invalid Wiki availability.');
- return {...p,wiki_reviewed:p.wiki_reviewed?validateReviewedReferenceSearch(p.wiki_reviewed):null,archive_candidates:validateDeepArchiveSearch(p.archive_candidates)};
+ return {...p,wiki_reviewed:p.wiki_reviewed?await validateReviewedReferenceSearch(p.wiki_reviewed, epoch, signal):null,archive_candidates:validateDeepArchiveSearch(p.archive_candidates)};
 }
 
 

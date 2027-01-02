@@ -15,6 +15,8 @@ import {
 import { useRouter } from 'expo-router';
 import api, { _circuitBreakerStats, _circuitBreakerReset } from '../src/utils/apiClient';
 import { _safeStorageStats, pruneExpired } from '../src/utils/safeStorage';
+import { loadDeliveryHistory } from '../src/features/deliveryHistory';
+import DeliveryInspector from '../src/product/DeliveryInspector';
 import theme from '../src/theme/tokens';
 
 const C = theme.colors, S = theme.spacing, R = theme.radii;
@@ -95,6 +97,11 @@ export default function HealthScreen() {
           <TouchableOpacity accessibilityRole="button" testID="health-refresh" style={styles.actionBtn} onPress={refreshBackend}>
             <Text style={styles.actionTxt}>↻ refresh</Text>
           </TouchableOpacity>
+        </View>
+
+        <View style={styles.module}>
+          <Text style={styles.modTitle}>WEBHOOK DELIVERIES</Text>
+          <DeliveryInspector loadHistory={loadDeliveryHistory} />
         </View>
 
         {/* CIRCUIT BREAKERS */}

@@ -95,3 +95,50 @@ def verify_claim_batch(
         ) for r in reviews),
         digest,
     )
+
+
+@dataclass(frozen=True)
+class ReviewedPassage:
+    reference_id: str
+    source_url: str
+    source_digest: str
+    statement: str
+    quotation: str
+
+
+def review_passages(passages: tuple[ReviewedPassage, ...], *, authorized: bool) -> dict[str, dict]:
+    """Return advisory evidence gaps for this page only, without reranking it.
+
+    A reviewed note can add dates that its cited passage never mentioned.
+    Shared documents, common page paths and repeated quotations are also
+    reasons to check the source before counting it as another witness.
+    """
+    from .dragon_provenance_binding import provenance_groups
+    from .dragon_source_independence import SourceProvenance
+    from .temporal_semantics import explicit_years
+
+    if not authorized:
+        raise PermissionError("reviewed passage analysis requires authorization")
+    if len(passages) > 8:
+        raise ValueError("reviewed passage page exceeds the search limit")
+    provenance = []
+    for item in passages:
+        if not (0 < len(item.quotation) <= 1000 and 0 < len(item.statement) <= 2048):
+            raise ValueError("reviewed passage exceeds the text limit")
+        normalized = " ".join(item.quotation.casefold().split())
+        provenance.append(SourceProvenance(
+            item.reference_id, item.source_digest, item.source_url,
+            lineage_tokens=(sha256(normalized.encode("utf-8")).hexdigest(),),
+        ))
+    groups = provenance_groups(tuple(provenance), authorized=authorized, limit=8)
+    result = {}
+    for item in passages:
+        group = groups[item.reference_id]
+        quoted = explicit_years(item.quotation)
+        unquoted = sorted(set(explicit_years(item.statement)).difference(quoted))
+        result[item.reference_id] = {
+            "related": [other for other in group.source_ids if other != item.reference_id],
+            "reasons": list(group.reasons),
+            "statement_only_years": unquoted,
+        }
+    return result

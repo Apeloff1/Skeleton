@@ -326,7 +326,8 @@ export function operatorVerdict(payload: EngineRunPayload | null | undefined, re
   if (p.state === 'blocked' || (p.gating && p.state !== 'passed')) reasons.push({ level: 'blocked', text: `Required playtest did not pass: ${p.detail}` });
   else if (p.state === 'failed') reasons.push({ level: 'review', text: `Playtest boot failed: ${p.detail}` });
   else if (p.state === 'unavailable') reasons.push({ level: 'review', text: `Playtest not run: ${p.detail}` });
-  else if (p.state === 'off') reasons.push({ level: 'review', text: 'Playtest disabled — only static checks ran.' });
+  else if (p.state === 'off') reasons.push({ level: 'review', text: request?.target === 'yaml' || request?.target === 'json'
+    ? 'Review the blueprint before using it in a game.' : 'Playtest disabled — only static checks ran.' });
 
   const r = repairSummary(payload, request?.repair_mode);
   if (r.mode === 'suggest' && r.proposed > 0) reasons.push({ level: 'review', text: `${r.proposed} repair(s) proposed but not applied (suggest mode).` });

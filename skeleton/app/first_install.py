@@ -81,6 +81,58 @@ def critical_backend_route_report(backend_base: str, *, timeout: float = 3.0) ->
     return report
 
 
+
+def canonical_ai_readiness_report(
+    backend_base: str, *, provider: str, configured: bool, timeout: float = 3.0,
+) -> dict[str, object]:
+    """Observe the actual public provider-row contract, without model dispatch.
+
+    A healthy socket or a different active provider cannot qualify the selected
+    installation. Public rows are already filtered by the backend's canonical
+    engine boundary; never infer availability from configuration or a tag alone.
+    """
+    report: dict[str, object] = {
+        "observed": False, "available": None,
+        "scope": "Canonical AI readiness could not be observed; configuration does not establish availability.",
+    }
+    if (type(provider) is not str or provider not in {"local", "openai"}
+            or type(configured) is not bool or not configured):
+        return report
+    status = _bounded_json(backend_base.rstrip("/") + "/api/ai/providers", timeout=timeout)
+    if (type(status) is not dict or status.get("engine") != "skeleton-engine"
+            or status.get("configured") is not True
+            or status.get("active") != provider
+            or status.get("availability_observed") is not True
+            or type(status.get("llm_available")) is not bool):
+        return report
+    rows = status.get("providers")
+    if type(rows) is not list or not 1 <= len(rows) <= 32:
+        return report
+    seen: set[str] = set()
+    selected = None
+    for row in rows:
+        if (type(row) is not dict or type(row.get("id")) is not str
+                or not 1 <= len(row["id"]) <= 64 or row["id"] != row["id"].strip()
+                or any(ord(char) < 33 or ord(char) > 126 for char in row["id"])
+                or row["id"] in seen or type(row.get("available")) is not bool
+                or row.get("ownership") != "engine-process"):
+            return report
+        seen.add(row["id"])
+        if row["id"] == provider:
+            selected = row
+    if selected is None or selected["available"] is not status["llm_available"]:
+        return report
+    code = status.get("active_readiness_code")
+    denied_codes = {"local_guard_unavailable", "local_guard_configuration_invalid"}
+    if status["llm_available"] is True and type(code) is str and code in denied_codes:
+        return report
+    report.update(observed=True, available=status["llm_available"],
+                  scope="Canonical AI readiness projection; no inference or model quality claim.")
+    if provider == "local" and status["llm_available"] is False and type(code) is str and code in denied_codes:
+        report["readiness_code"] = code
+    return report
+
+
 def first_install_report(
     root: Path | None = None,
     *,
@@ -174,40 +226,9 @@ def first_install_report(
         backend_base = manifest.service("backend").public_url.rstrip("/")
         route_registry = critical_backend_route_report(backend_base, timeout=timeout)
         services_ready = bool(services_ready) and route_registry["ready"] is True
-        status_url = backend_base + "/api/ai/providers"
-        status = _bounded_json(status_url, timeout=timeout)
-        if (
-            status is not None
-            and status.get("engine") == "skeleton-engine"
-            and isinstance(status.get("providers"), list)
-            and len(status["providers"]) <= 32
-            and all(type(name) is str and 0 < len(name) <= 64
-                    for name in status["providers"])
-            # The active provider must actually exist in the canonical
-            # advertised inventory; an inconsistent response cannot attest
-            # configured local or hosted model availability.
-            and provider in status["providers"]
-            and type(status.get("llm_available")) is bool
-            and status.get("availability_observed") is True
-            # A healthy *different* provider must never certify the selected
-            # provider. The active provider is an exact canonical identity.
-            and status.get("active") == provider
-            and configured
-        ):
-            ai.update(
-                available=status["llm_available"],
-                observed=True,
-                scope="Canonical AI readiness projection; no inference or model quality claim.",
-            )
-            code = status.get("active_readiness_code")
-            if (provider == "local" and status["llm_available"] is False
-                    and status.get("active") == "local" and isinstance(code, str)
-                    and code in {"local_guard_unavailable", "local_guard_configuration_invalid"}):
-                ai["readiness_code"] = code
-        else:
-            ai["scope"] = (
-                "Canonical AI readiness could not be observed; configuration does not establish availability."
-            )
+        ai.update(canonical_ai_readiness_report(
+            backend_base, provider=provider, configured=configured, timeout=timeout,
+        ))
 
     next_steps = []
     if not host.ready:

@@ -41,7 +41,9 @@ def test_shape_emitter_traverses_nested_particles_in_godot_scene():
     assert "for emitter in child.get_children():" in script
     assert "if emitter is GPUParticles2D:" in script
     assert "emitter.restart()" in script
-    assert 'parent="CombatVfx/Cone"' in scene
+    # Godot resolves parent paths relative to the packed scene root.
+    assert 'name="Cone" type="Node2D" parent="."' in scene
+    assert 'name="Particles" type="GPUParticles2D" parent="Cone"' in scene
 
 
 def test_scene_has_combat_vfx_and_shape_nodes():
@@ -123,3 +125,62 @@ def test_blank_template_has_no_combat_vfx():
 def test_available_templates_still_lists_combat_capable():
     ids = {t["id"] for t in available_templates()}
     assert {"platformer2d", "topdown2d", "blank2d"} <= ids
+
+
+def test_generated_projects_share_the_controller_catalog_and_export_contract(tmp_path):
+    from gameforge.godot_engine.controllers import controller_for
+    from gameforge.godot_engine.presets import preset_names
+    from gameforge.godot_engine.scenes import playable_scene
+
+    for kind in ("platformer", "topdown"):
+        result = scaffold_project(ProjectSpec(title=kind, template=kind + "2d"), tmp_path)
+        root = result.project_dir
+        assert (root / "scenes/main.tscn").read_text() == playable_scene(kind)
+        assert (root / "scripts/player.gd").read_text() == controller_for(kind)[1]
+        assert (root / "scenes/combat_vfx.tscn").read_text() == combat_vfx_scene("modern")
+        assert (root / "scripts/combat_vfx.gd").read_text() == combat_vfx_script()
+        assert result.to_dict()["export_presets"] == preset_names()
+        config = (root / "export_presets.cfg").read_text()
+        for preset in ("linux", "windows", "web", "android", "macos"):
+            assert f'name="{preset}"' in config
+
+
+def test_playable_scaffolds_can_collect_stars_and_score_in_headless_godot(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import pytest
+
+    godot = shutil.which("godot4") or shutil.which("godot")
+    if not godot:
+        pytest.skip("Godot 4 is required for the engine smoke test")
+    for template in ("platformer2d", "topdown2d", "blank2d"):
+        result = scaffold_project(ProjectSpec(title=template, template=template), tmp_path)
+        root = result.project_dir
+        # Exercise the generated scenes directly, even before the first editor import.
+        (root / "check.gd").write_text('''extends SceneTree
+func _initialize():
+    call_deferred("run")
+
+func run():
+    var game = load("res://scenes/main.tscn").instantiate()
+    root.add_child(game)
+    if ProjectSettings.get_setting("application/config/name") != "blank2d":
+        for star in game.get_node("Stars").get_children():
+            game.get_node("Player").position = star.position
+            game._physics_process(0.01)
+            game._physics_process(0.01)
+        assert(game.get_node("HUD").score == 3)
+        assert(game.get_node("CombatVfx/Ring/Particles").emitting)
+        assert(game.get_node("HUD/Margin/Score").text.contains("All stars"))
+    print("Scaffold verified")
+    quit()
+''', encoding="utf-8")
+        run = subprocess.run(
+            [godot, "--headless", "--path", str(root), "--quit-after", "12", "--script", "res://check.gd"],
+            env={**os.environ, "HOME": str(tmp_path), "GODOT_SILENCE_ROOT_WARNING": "1"},
+            text=True, capture_output=True, timeout=30, check=False,
+        )
+        output = run.stdout + run.stderr
+        assert run.returncode == 0 and "Scaffold verified" in output, output
+        assert "ERROR:" not in output and "SCRIPT ERROR" not in output, output

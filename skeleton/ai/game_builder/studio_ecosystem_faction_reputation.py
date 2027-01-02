@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from .studio_ecosystem_canon_proof import audit_canon_source
 from .studio_ecosystem_quest import StudioQuestError
+from .studio_ecosystem_social import compile_factions
 
 REPUTATION_SCHEMA = "skeleton.game_builder.studio_faction_reputation.v1"
 MAX_FACTIONS = 32
@@ -64,7 +65,12 @@ def simulate_faction_reputation(
     if type(cast) is not dict:
         raise StudioQuestError("missing authored cast")
     factions = cast.get("factions")
-    rules = cast.get("social_rules")
+    dialects = [key for key in ("social_rules", "social_effects", "dialogue_branches")
+                if key in cast]
+    if len(dialects) != 1:
+        raise StudioQuestError("missing or ambiguous social-rule inventory")
+    dialect = dialects[0]
+    rules = cast[dialect]
     if (type(factions) is not list or not 1 <= len(factions) <= MAX_FACTIONS
             or type(rules) is not list or not 1 <= len(rules) <= MAX_RULES):
         raise StudioQuestError("invalid faction or social-rule inventory")
@@ -76,6 +82,16 @@ def simulate_faction_reputation(
                 or faction["id"] in state):
             raise StudioQuestError("invalid or repeated faction record")
         state[faction["id"]] = faction["reputation"]
+    if dialect != "social_rules":
+        # Preserve exact legacy field ownership before the shared compiler
+        # normalizes choices. Unexpected flat deltas must never be dropped.
+        fields = ({"choice", *state} if dialect == "social_effects"
+                  else {"choice", "reputation_delta"})
+        if any(type(rule) is not dict or set(rule) != fields for rule in rules):
+            raise StudioQuestError("ambiguous legacy faction rule")
+        authored = compile_factions(documents)
+        rules = [{"decision": label, "reputation_delta": dict(delta)}
+                 for label, delta in authored.decisions]
     table: dict[str, dict[str, int]] = {}
     for rule in rules:
         if type(rule) is not dict or not _identifier(rule.get("decision")):

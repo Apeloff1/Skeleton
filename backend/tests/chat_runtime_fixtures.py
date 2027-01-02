@@ -70,6 +70,17 @@ class SQLiteAsyncConversationAuthority:
         metadata = await self.chat_execution(thread_id, message_id, tenant_id=tenant_id, owner_id=owner_id)
         return None if metadata is None else metadata["command"]
 
+    async def chat_dispatch_state(self, thread_id, message_id, *, tenant_id, owner_id, record_digest):
+        metadata = await self.chat_execution(thread_id, message_id, tenant_id=tenant_id, owner_id=owner_id)
+        if metadata is None or metadata["record_digest"] != record_digest:
+            return None
+        with self.repository._lock:
+            row = self.repository._connection.execute(
+                "SELECT dispatch FROM fixture_chat_execution WHERE namespace=? AND message_id=?",
+                (self.repository.namespace, message_id),
+            ).fetchone()
+        return None if row is None else json.loads(row["dispatch"])
+
     async def chat_dispatch(self, thread_id, message_id, *, tenant_id, owner_id, record_digest, action="read"):
         metadata = await self.chat_execution(thread_id, message_id, tenant_id=tenant_id, owner_id=owner_id)
         if metadata is None or metadata["record_digest"] != record_digest:

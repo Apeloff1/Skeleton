@@ -59,8 +59,14 @@ def load_machine_config(root: str | Path) -> MachineConfig:
         raise ValueError("machine config cannot be resolved") from exc
     if not resolved.is_relative_to(root_path):
         raise ValueError("machine config escapes repository root")
-    with config_path.open("rb") as handle:
-        raw = tomllib.load(handle)
+    return parse_machine_config(config_path.read_bytes(), default_name=root_path.name)
+
+
+def parse_machine_config(data: bytes, *, default_name: str = "repository") -> MachineConfig:
+    """Apply the same taxonomy to a checkout or a pinned Git object."""
+    if not data or len(data) > MAX_CONFIG_BYTES:
+        raise ValueError("machine config size is outside policy")
+    raw = tomllib.loads(data.decode("utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("machine config must be a mapping")
     repository = raw.get("repository")
@@ -109,7 +115,7 @@ def load_machine_config(root: str | Path) -> MachineConfig:
 
     return MachineConfig(
         schema_version=1,
-        name=str(repository.get("name", root_path.name)),
+        name=str(repository.get("name", default_name)),
         default_owner=default_owner.strip().casefold(),
         max_files=_positive_int(repository, "max_files", 50000),
         max_file_bytes=_positive_int(repository, "max_file_bytes", 2_000_000),

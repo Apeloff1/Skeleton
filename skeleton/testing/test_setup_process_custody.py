@@ -459,6 +459,27 @@ def test_admin_password_path_swap_rejected_before_read(tmp_path, monkeypatch):
     assert not (root / ".env").exists()
 
 
+def _replace_after_descriptor_read(monkeypatch, target, replacement):
+    """Trigger the race at read time, independent of pathlib's lstat calls."""
+    fdopen = os.fdopen
+    identity = target.stat()
+
+    def open_and_swap(fd, *args, **kwargs):
+        stream = fdopen(fd, *args, **kwargs)
+        if os.path.samestat(identity, os.fstat(fd)):
+            read = stream.read
+
+            def swap(*read_args, **read_kwargs):
+                data = read(*read_args, **read_kwargs)
+                os.replace(replacement, target)
+                return data
+
+            stream.read = swap
+        return stream
+
+    monkeypatch.setattr(os, "fdopen", open_and_swap)
+
+
 def test_existing_env_path_swap_during_read_is_rejected(tmp_path, monkeypatch):
     """A validated descriptor cannot authorize a different published pathname."""
     root = _root(tmp_path)
@@ -468,18 +489,7 @@ def test_existing_env_path_swap_during_read_is_rejected(tmp_path, monkeypatch):
     replacement.write_bytes(env.read_bytes())
     if os.name != "nt":
         replacement.chmod(0o600)
-    original_lstat = os.lstat
-    visits = 0
-
-    def swap_after_admission(path, *args, **kwargs):
-        nonlocal visits
-        if Path(path) == env:
-            visits += 1
-            if visits == 4:
-                os.replace(replacement, env)
-        return original_lstat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "lstat", swap_after_admission)
+    _replace_after_descriptor_read(monkeypatch, env, replacement)
     with pytest.raises(ValueError, match="identity changed during read"):
         ensure_runtime_environment(root)
     assert not list(root.glob(".env.*.tmp"))
@@ -495,18 +505,7 @@ def test_admin_password_path_swap_during_read_is_rejected(tmp_path, monkeypatch)
     if os.name != "nt":
         password.chmod(0o600)
         replacement.chmod(0o600)
-    original_lstat = os.lstat
-    visits = 0
-
-    def swap_after_admission(path, *args, **kwargs):
-        nonlocal visits
-        if Path(path) == password:
-            visits += 1
-            if visits == 3:
-                os.replace(replacement, password)
-        return original_lstat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "lstat", swap_after_admission)
+    _replace_after_descriptor_read(monkeypatch, password, replacement)
     with pytest.raises(ValueError, match="identity changed during read"):
         ensure_runtime_environment(root, admin_email="admin@example.test", admin_password_file=password)
     assert not (root / ".env").exists()

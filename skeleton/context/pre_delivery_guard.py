@@ -7,7 +7,7 @@ Callers must obtain the snapshot root from independently authorized state.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from contextlib import nullcontext
 from contextvars import copy_context
 import asyncio
@@ -23,6 +23,10 @@ from skeleton.context.delivery_regex import match_delivery_regex, validate_deliv
 from skeleton.context.delivery_schema import (
     parse_and_validate_delivery_json,
     validate_delivery_schema,
+)
+from skeleton.context.review_envelope import (
+    ReviewAuthority, ReviewEnvelope, BoundReviewVerdict, ReviewEnvelopeError,
+    make_review_envelope,
 )
 from skeleton.context.sealed_sandwich import (
     SealedContextBoundaryError,
@@ -204,6 +208,7 @@ class _PreflightEvidence:
     request_digest: Any
     delivery_schema: str | None
     native_schema: str | None
+    review_authority: ReviewAuthority | None = None
 
 
 class BoundedAdversarialReviewer(Protocol):
@@ -236,6 +241,10 @@ class PreDeliveryReceipt:
     request_digest: str
     response_sha256: str
     token_sequence_sha256: str | None = None
+    preflight_binding_sha256: str | None = None
+    postflight_binding_sha256: str | None = None
+    review_policy_sha256: str | None = None
+    review_generation_id: str | None = None
 
 
 class GuardedLocalInference:
@@ -257,9 +266,20 @@ class GuardedLocalInference:
         require_token_echo: bool = True,
         review_timeout_seconds: float = 5.0,
         native_timeout_seconds: float = 5.0,
+        require_bound_review: bool = False,
+        review_authority: Any = None,
     ) -> None:
         if not hasattr(engine, "generate") or not callable(reviewer):
             raise SealedContextError("local engine and independent reviewer are required")
+        if type(require_bound_review) is not bool:
+            raise SealedContextError("bound review selection must be boolean")
+        if require_bound_review and (
+                getattr(reviewer, "protocol_version", None) != 2
+                or not callable(getattr(reviewer, "review_bound", None))
+                or (type(review_authority) is not ReviewAuthority and not callable(review_authority))):
+            raise SealedContextBoundaryError("protected v2 reviewer and trusted authority required")
+        self.require_bound_review = require_bound_review
+        self.review_authority = review_authority
         if (isinstance(review_timeout_seconds, bool)
                 or not isinstance(review_timeout_seconds, (int, float))
                 or not math.isfinite(review_timeout_seconds)
@@ -362,21 +382,70 @@ class GuardedLocalInference:
             token_digest = _hash(encoded)
         untrusted = "\n".join(text for _, text in request.history) + "\n" + request.prompt
         context_sha = _hash(untrusted.encode("utf-8", errors="strict"))
+        authority = self._resolve_review_authority(request, snapshot) if self.require_bound_review else None
         return _PreflightEvidence(actual_root, token_digest, token_sequence_digest,
                                   untrusted, context_sha, getattr(request, "digest", None),
-                                  delivery_schema, native_schema)
+                                  delivery_schema, native_schema, authority)
+
+    def _resolve_review_authority(self, request: Any, snapshot: TrustedContextSnapshot) -> ReviewAuthority:
+        """Resolve only the trusted constructor dependency, never request options."""
+        try:
+            authority = (self.review_authority(request, snapshot)
+                         if callable(self.review_authority) else self.review_authority)
+            if type(authority) is not ReviewAuthority:
+                raise ReviewEnvelopeError("trusted authority missing")
+            fields = authority.to_dict()
+            if (fields["trusted_scope"]["tenant_id"] != snapshot.tenant_id
+                    or fields["trusted_scope"]["context_id"] != snapshot.context_id
+                    or fields["policy_sha256"] != snapshot.policy_sha256):
+                raise ReviewEnvelopeError("trusted authority scope mismatch")
+            return authority
+        except Exception:
+            raise SealedContextBoundaryError("bound review authority unavailable or changed") from None
+
+    def _review_envelope(self, request: Any, snapshot: TrustedContextSnapshot,
+                         evidence: _PreflightEvidence, contract: DeliveryContract,
+                         *, stage: str, output_text: str | None = None) -> ReviewEnvelope | None:
+        if not self.require_bound_review:
+            return None
+        try:
+            return make_review_envelope(request, snapshot, evidence.review_authority,
+                                        stage=stage, delivery_contract=contract, output_text=output_text)
+        except Exception:
+            raise SealedContextBoundaryError("bound review envelope unavailable") from None
+
+    def _finish_bound_review(self, envelope: ReviewEnvelope, verdict: Any) -> str:
+        try:
+            fields = envelope.to_dict()
+            if (type(verdict) is not BoundReviewVerdict or verdict.allowed is not True
+                    or any(getattr(verdict, key) != fields[key]
+                           for key in ("stage", "nonce", "binding_sha256", "policy_sha256"))
+                    or verdict.review_policy_sha256 != getattr(self.reviewer, "review_policy_sha256", None)
+                    or not _DIGEST.fullmatch(verdict.review_policy_sha256)
+                    or not verdict.reviewer_id or not verdict.deployment_domain or not verdict.reason_code):
+                raise ReviewEnvelopeError("bound verdict differs or denies")
+            return verdict.reviewer_id
+        except Exception:
+            raise SealedContextBoundaryError("bound adversarial review declined or was unbound") from None
 
     def _finish_preflight(
         self, request: Any, *, contract: DeliveryContract,
         evidence: _PreflightEvidence, verdict: Any,
+        review_envelope: ReviewEnvelope | None = None,
     ) -> tuple[str, str | None, str, str | None]:
-        if (not isinstance(verdict, ReviewVerdict) or verdict.allowed is not True
+        if self.require_bound_review:
+            if type(review_envelope) is not ReviewEnvelope:
+                raise SealedContextBoundaryError("bound preflight review missing")
+            reviewer_id = self._finish_bound_review(review_envelope, verdict)
+        elif (not isinstance(verdict, ReviewVerdict) or verdict.allowed is not True
                 or verdict.context_sha256 != evidence.untrusted_sha256
                 or not isinstance(verdict.reviewer_id, str) or not verdict.reviewer_id.strip()
                 or len(verdict.reviewer_id) > 256
                 or not isinstance(verdict.reason_code, str) or not verdict.reason_code.strip()
                 or len(verdict.reason_code) > 256):
             raise SealedContextBoundaryError("adversarial review declined or was unbound")
+        else:
+            reviewer_id = verdict.reviewer_id
         if contract.format != "text" and contract.require_sampler_enforcement:
             if contract.format == "json" and contract.json_schema is not None:
                 configured = getattr(request, "structured_output_schema", None)
@@ -387,7 +456,7 @@ class GuardedLocalInference:
                     )
             if self.sampler_support is None or self._native_callback(self.sampler_support, self.engine.model, contract) is not True:
                 raise SealedContextBoundaryError("local sampler lacks required grammar constraint")
-        return evidence.root, evidence.token_echo, verdict.reviewer_id, evidence.token_sequence_digest
+        return evidence.root, evidence.token_echo, reviewer_id, evidence.token_sequence_digest
 
     def preflight(
         self, request: Any, *, snapshot: TrustedContextSnapshot,
@@ -403,16 +472,19 @@ class GuardedLocalInference:
             evidence = self._preflight_evidence(
                 request, snapshot=snapshot, tenant_scope_id=tenant_scope_id, contract=contract,
             )
+            envelope = self._review_envelope(request, snapshot, evidence, contract, stage="preflight")
             if not self._review_slot.acquire(blocking=False):
                 raise SealedContextBoundaryError("adversarial reviewer is busy")
             try:
                 try:
-                    verdict = self.reviewer(evidence.untrusted_text, evidence.untrusted_sha256)
+                    verdict = (self.reviewer.review_bound(envelope) if envelope is not None else
+                               self.reviewer(evidence.untrusted_text, evidence.untrusted_sha256))
                 except Exception:
                     raise SealedContextBoundaryError("adversarial reviewer unavailable") from None
             finally:
                 self._review_slot.release()
-            return self._finish_preflight(request, contract=contract, evidence=evidence, verdict=verdict)
+            return self._finish_preflight(request, contract=contract, evidence=evidence, verdict=verdict,
+                                          review_envelope=envelope)
         finally:
             self._native_verification_slot.release()
 
@@ -465,7 +537,8 @@ class GuardedLocalInference:
             raise SealedContextBoundaryError("native verification unavailable") from None
         return value
 
-    async def _bounded_review(self, evidence: _PreflightEvidence, timeout: float) -> tuple[Any, Any]:
+    async def _bounded_review(self, evidence: _PreflightEvidence, timeout: float,
+                              envelope: ReviewEnvelope | None = None) -> tuple[Any, Any]:
         if not self._review_slot.acquire(blocking=False):
             raise SealedContextBoundaryError("adversarial reviewer is busy")
         reviewer = self.reviewer
@@ -474,7 +547,8 @@ class GuardedLocalInference:
 
         def run_review() -> None:
             try:
-                verdict = reviewer(evidence.untrusted_text, evidence.untrusted_sha256)
+                verdict = (reviewer.review_bound(envelope) if envelope is not None else
+                           reviewer(evidence.untrusted_text, evidence.untrusted_sha256))
                 failed = False
             except BaseException:
                 verdict = None
@@ -589,10 +663,17 @@ class GuardedLocalInference:
         self, request: Any, *, snapshot: TrustedContextSnapshot,
         tenant_scope_id: str, contract: DeliveryContract = DeliveryContract(),
         _before_dispatch: Callable[[], Awaitable[None]] | None = None,
+        _canonical_final_text: Any = None,
         **engine_options: Any,
     ) -> tuple[Any, PreDeliveryReceipt]:
-        if "tenant_scope_id" in engine_options or "prepared_input" in engine_options:
+        if any(name in engine_options for name in (
+                "tenant_scope_id", "prepared_input", "review_authority", "require_bound_review",
+                "review_envelope", "review_verdict")):
             raise SealedContextBoundaryError("caller cannot override verified local scopes")
+        if _canonical_final_text is not None:
+            from skeleton.ai.runtime.inference.guarded_service import _CanonicalFinalText
+            if type(_canonical_final_text) is not _CanonicalFinalText:
+                raise SealedContextBoundaryError("unknown canonical final text mode")
         deadline = engine_options.get("deadline")
 
         def remaining_timeout(limit: float) -> float:
@@ -611,7 +692,9 @@ class GuardedLocalInference:
                 request, snapshot=snapshot, tenant_scope_id=tenant_scope_id, contract=contract,
             ), remaining_timeout(self.native_timeout_seconds),
         )
-        reviewer, verdict = await self._bounded_review(evidence, remaining_timeout(self.review_timeout_seconds))
+        preflight_envelope = self._review_envelope(request, snapshot, evidence, contract, stage="preflight")
+        reviewer, verdict = await self._bounded_review(
+            evidence, remaining_timeout(self.review_timeout_seconds), preflight_envelope)
 
         def finish_admission():
             after_review = self._preflight_evidence(
@@ -619,7 +702,8 @@ class GuardedLocalInference:
             )
             if after_review != evidence:
                 raise SealedContextIntegrityError("local input changed during adversarial review")
-            return self._finish_preflight(request, contract=contract, evidence=evidence, verdict=verdict)
+            return self._finish_preflight(request, contract=contract, evidence=evidence, verdict=verdict,
+                                          review_envelope=preflight_envelope)
 
         root, token_echo, reviewer_id, _ = await self._bounded_native_call(
             finish_admission, remaining_timeout(self.native_timeout_seconds),
@@ -667,11 +751,17 @@ class GuardedLocalInference:
         self._assert_request_matches_evidence(request, contract, evidence)
         if reviewer is not self.reviewer:
             raise SealedContextIntegrityError("adversarial reviewer changed during admission")
+        if self.require_bound_review and self._resolve_review_authority(request, snapshot) != evidence.review_authority:
+            raise SealedContextIntegrityError("review authority changed before dispatch")
         remaining_timeout(self.native_timeout_seconds)
         with verified_scope():
             result = await self.engine.generate(
                 request, tenant_scope_id=tenant_scope_id, **engine_options,
             )
+        if _canonical_final_text is not None:
+            # Invoke only the fixed canonical owner implementation. No callback,
+            # provider metadata or engine option can choose output rewriting.
+            result = _CanonicalFinalText.prepare(_canonical_final_text, result)
 
         delivery = await self._bounded_native_call(
             lambda: self._validate_delivery(
@@ -680,5 +770,33 @@ class GuardedLocalInference:
             ), remaining_timeout(self.native_timeout_seconds),
         )
         self._assert_request_matches_evidence(request, contract, evidence)
+        if self.require_bound_review:
+            postflight_envelope = self._review_envelope(
+                request, snapshot, evidence, contract, stage="postflight", output_text=result.text)
+            post_reviewer, post_verdict = await self._bounded_review(
+                evidence, remaining_timeout(self.review_timeout_seconds), postflight_envelope)
+            if post_reviewer is not reviewer or reviewer is not self.reviewer:
+                raise SealedContextIntegrityError("reviewer changed during postflight")
+            self._finish_bound_review(postflight_envelope, post_verdict)
+
+            def finish_bound_delivery():
+                self._assert_request_matches_evidence(request, contract, evidence)
+                if self._resolve_review_authority(request, snapshot) != evidence.review_authority:
+                    raise SealedContextIntegrityError("review authority changed during generation")
+                reviewed = postflight_envelope.to_dict()["exact_postflight_output_and_sha256"]
+                if type(result.text) is not str or result.text != reviewed["text"]:
+                    raise SealedContextIntegrityError("output changed after signed postflight")
+                current_result, current_receipt = self._validate_delivery(
+                    request, result, contract=contract, evidence=evidence, reviewer_id=reviewer_id,
+                    pinned_schema=evidence.delivery_schema, pinned_native_schema=evidence.native_schema)
+                return current_result, replace(
+                    current_receipt,
+                    preflight_binding_sha256=preflight_envelope.binding_sha256,
+                    postflight_binding_sha256=postflight_envelope.binding_sha256,
+                    review_policy_sha256=post_verdict.review_policy_sha256,
+                    review_generation_id=evidence.review_authority.to_dict()["generation_id"],
+                )
+            delivery = await self._bounded_native_call(
+                finish_bound_delivery, remaining_timeout(self.native_timeout_seconds))
         remaining_timeout(self.native_timeout_seconds)
         return delivery

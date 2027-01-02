@@ -37,6 +37,14 @@ class EngineSubmitBody(BaseModel):
     actor_id: str = Field(min_length=1, max_length=512)
     tenant_id: str = Field(min_length=1, max_length=512)
     command: dict[str, Any]
+    defer_start: bool = Field(default=False, strict=True)
+
+
+class EngineStartBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    actor_id: str = Field(min_length=1, max_length=512)
+    tenant_id: str = Field(min_length=1, max_length=512)
+    submission_digest: str = Field(pattern="^[0-9a-f]{64}$")
 
 
 class EngineCancelBody(BaseModel):
@@ -705,13 +713,31 @@ async def submit_execution(
             verified_service_principal=principal,
             actor_id=body.actor_id,
             tenant_id=body.tenant_id,
+            defer_start=body.defer_start,
         )
-        if coordinator is not None:
+        if coordinator is not None and service.execution_start_allowed(command):
             await coordinator.ensure_started(command)
     except Exception as exc:
         _raise_engine_error(exc)
         raise
-    return ack.as_dict()
+    stored = service.submissions.get_by_execution_id(command.execution_request.execution_id)
+    return {**ack.as_dict(), "start_state": stored.start_state}
+
+
+@router.post("/executions/{execution_id}/start", status_code=status.HTTP_202_ACCEPTED)
+async def start_execution(execution_id: str, body: EngineStartBody, request: Request,
+    service: EngineExecutionService = Depends(_engine_service),
+    service_token: str = Depends(_engine_service_token), coordinator=Depends(_engine_coordinator)) -> dict[str, Any]:
+    principal = _verified_service_principal(request, service_token)
+    try:
+        stored = service.start_execution(execution_id, verified_service_principal=principal,
+            actor_id=body.actor_id, tenant_id=body.tenant_id, submission_digest=body.submission_digest)
+        if coordinator is not None:
+            await coordinator.ensure_execution(execution_id)
+        return {**stored.ack.as_dict(), "start_state": stored.start_state}
+    except Exception as exc:
+        _raise_engine_error(exc)
+        raise
 
 
 @router.post("/admission/storage")
@@ -902,6 +928,45 @@ def execution_handoff_binding(
             actor_id=actor_id,
             tenant_id=tenant_id,
         )
+    except Exception as exc:
+        _raise_engine_error(exc)
+        raise
+
+
+@router.get("/executions/{execution_id}/drain")
+async def execution_drain(
+    execution_id: str,
+    request: Request,
+    actor_id: str = Query(..., min_length=1, max_length=512),
+    tenant_id: str = Query(..., min_length=1, max_length=512),
+    service: EngineExecutionService = Depends(_engine_service),
+    service_token: str = Depends(_engine_service_token),
+    coordinator=Depends(_engine_coordinator),
+) -> dict[str, Any]:
+    principal = _verified_service_principal(request, service_token)
+    try:
+        # Reuse exact service/actor/tenant ownership and engine:read authority.
+        # The coordinator's in-process task inventory never authenticates a
+        # request or substitutes for the durable service's access decision.
+        owned = service.status(execution_id, verified_service_principal=principal,
+            actor_id=actor_id, tenant_id=tenant_id)
+        from skeleton.api.engine_runtime import EngineExecutionCoordinator, EngineExecutionCoordinatorError
+        observe = getattr(coordinator, "observe_execution_drain", None)
+        if (type(coordinator) is not EngineExecutionCoordinator or coordinator.service is not service
+                or getattr(observe, "__self__", None) is not coordinator
+                or getattr(observe, "__func__", None) is not EngineExecutionCoordinator.observe_execution_drain):
+            raise HTTPException(status_code=503, detail="engine physical custody observation unavailable")
+        try:
+            observed = await coordinator.observe_execution_drain(execution_id)
+        except EngineExecutionCoordinatorError as exc:
+            raise HTTPException(status_code=503, detail="engine physical custody observation unavailable") from exc
+        if (observed["operation_id"] != owned.operation_id
+                or observed["execution_id"] != execution_id
+                or observed["actor_id"] != actor_id or observed["tenant_id"] != tenant_id):
+            raise HTTPException(status_code=503, detail="engine physical custody observation changed")
+        return observed
+    except HTTPException:
+        raise
     except Exception as exc:
         _raise_engine_error(exc)
         raise

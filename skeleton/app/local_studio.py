@@ -23,8 +23,11 @@ from __future__ import annotations
 import hmac
 import io
 import json
+import os
 import re
 import secrets
+import sys
+import tempfile
 import threading
 import time
 import zipfile
@@ -123,6 +126,35 @@ def _project_file(project: Path, rel: str) -> Path:
     if not target.resolve().is_relative_to(project.resolve()):
         raise wfi.FirstInstallError("path escapes the project")
     return target
+
+
+def _replace_edited_file(target: Path, content: str) -> None:
+    """Keep the original intact while Windows scanners briefly hold a file.
+
+    Each save owns its staging file. Only Windows sharing/access errors are
+    retried, for at most two seconds; ACLs and file attributes are never changed.
+    """
+    descriptor, name = tempfile.mkstemp(prefix=f".{target.name}.studio-", suffix=".tmp", dir=target.parent)
+    staging = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        deadline = time.monotonic() + 2.0
+        delay = 0.025
+        while True:
+            try:
+                staging.replace(target)
+                return
+            except PermissionError as exc:
+                remaining = deadline - time.monotonic()
+                if sys.platform != "win32" or getattr(exc, "winerror", None) not in {5, 32, 33} or remaining <= 0:
+                    raise
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, 0.2)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def _sidecar(project: Path) -> dict[str, Any]:
@@ -294,6 +326,8 @@ def create_studio_app(settings: StudioSettings) -> Any:
             return HTTPException(status_code=404, detail=str(exc))
         if isinstance(exc, wfi.FirstInstallError):
             return HTTPException(status_code=422, detail=str(exc))
+        if isinstance(exc, PermissionError):
+            return HTTPException(status_code=423, detail="The file is busy or write-protected. Your changes are still in the editor; try Save again.")
         return HTTPException(status_code=502, detail=f"{type(exc).__name__}")
 
     @app.get(STUDIO_PREFIX, include_in_schema=False)
@@ -386,9 +420,7 @@ def create_studio_app(settings: StudioSettings) -> Any:
                 raise LookupError("only existing project files can be edited")
             if target.suffix.lower() not in EDITABLE_SUFFIXES or PurePosixPath(rel).name == SIDECAR:
                 raise wfi.FirstInstallError("this file type cannot be edited here")
-            tmp = target.with_name(target.name + ".studio-tmp")
-            tmp.write_text(content, encoding="utf-8", newline="\n")
-            tmp.replace(target)
+            _replace_edited_file(target, content)
         except Exception as exc:
             raise fail(exc) from None
         return {"path": rel, "bytes": len(content.encode("utf-8")), "saved": True}

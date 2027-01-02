@@ -358,7 +358,7 @@ lifecycle = "transitional"
 
 [[zone]]
 name = "build-delivery"
-prefixes = ["skeleton/build/", "skeleton/forge/", "skeleton/deploy/", "skeleton/release/", "skeleton/ops/", "skeleton/developer/", "skeleton/ubuntu/", "skeleton/godot_export/", "skeleton/mass_build/", "packaging/", "java-accelerators/", "deploy.py"]
+prefixes = ["skeleton/build/", "skeleton/forge/", "skeleton/deploy/", "skeleton/release/", "skeleton/ops/", "skeleton/developer/", "skeleton/ubuntu/", "skeleton/godot_export/", "skeleton/mass_build/", "packaging/", "java-accelerators/", "deploy.py", "deploy/", "jeeves-desktop.sh"]
 owner = "delivery-plane"
 criticality = "high"
 purpose = "Build graph, packaging, installers, release, deployment and developer delivery tooling."
@@ -502,7 +502,7 @@ lifecycle = "canonical"
 
 [[zone]]
 name = "tests"
-prefixes = ["tests/", "skeleton/testing/"]
+prefixes = ["tests/", "skeleton/testing/", "e2e/"]
 owner = "quality-plane"
 criticality = "high"
 purpose = "Regression, contract, integration, reliability and repository-control validation."
@@ -556,7 +556,7 @@ lifecycle = "canonical"
 
 [[zone]]
 name = "integrations"
-prefixes = ["skeleton/skills/", "skeleton/provider_runtime.py"]
+prefixes = ["skeleton/skills/", "skeleton/provider_runtime.py", "skeleton/provider_model_readiness.py"]
 owner = "integration-runtime"
 criticality = "medium"
 purpose = "Provider, skill and service integration boundaries that remain outside the canonical tool-edge package."
@@ -610,7 +610,7 @@ lifecycle = "support"
 
 [[zone]]
 name = "docs"
-prefixes = ["docs/", "README", "BACKLOG", "CHANGELOG", "AGENTS", "CLAUDE", "GEMINI", "SECURITY", "LICENSE", "design_guidelines.json"]
+prefixes = ["docs/", "README", "BACKLOG", "CHANGELOG", "AGENTS", "CLAUDE", "GEMINI", "SECURITY", "LICENSE", "design_guidelines.json", "BOT_BRIEF.md", "GROKBOT_FIRST.md", "NEXT.md", "PROMOTION_PREP.md", "TODO.md", "design/", "examples/"]
 owner = "documentation-plane"
 criticality = "medium"
 purpose = "Human-facing architecture, plans, runbooks, status, policy and project documentation."
@@ -619,7 +619,7 @@ lifecycle = "canonical"
 
 [[zone]]
 name = "tooling"
-prefixes = ["scripts/", ".cursor/", ".dockerignore", ".env.example", ".gitattributes", ".gitignore", ".gitleaks.toml", ".pre-commit-config.yaml", "Dockerfile", "Makefile", "docker-compose", "pyproject.toml", "requirements", "setup.cfg", "tools/", "package.json"]
+prefixes = ["scripts/", ".cursor/", ".dockerignore", ".env.example", ".gitattributes", ".gitignore", ".gitleaks.toml", ".pre-commit-config.yaml", "Dockerfile", "Makefile", "docker-compose", "pyproject.toml", "requirements", "setup.cfg", "tools/", "package.json", ".mise.toml", "ruff.toml", "volume_forge/"]
 owner = "developer-tooling"
 criticality = "medium"
 purpose = "Local/CI tooling, repository scripts, environment configuration and developer entrypoints."
@@ -664,7 +664,7 @@ lifecycle = "support"
 
 [[zone]]
 name = "game-simulation-extensions"
-prefixes = ["skeleton/cs300/", "skeleton/emulation/", "skeleton/frontier_nav/", "skeleton/gameforge/", "skeleton/godot/", "skeleton/godot_export/"]
+prefixes = ["skeleton/provider_environment.py", "skeleton/cs300/", "skeleton/emulation/", "skeleton/frontier_nav/", "skeleton/gameforge/", "skeleton/godot/", "skeleton/godot_export/"]
 owner = "simulation-runtime"
 criticality = "high"
 purpose = "Game-engine, frontier navigation, emulator and gameforge simulation surfaces."
@@ -709,7 +709,7 @@ lifecycle = "canonical"
 
 [[zone]]
 name = "foundation-extensions"
-prefixes = ["skeleton/compat/", "skeleton/dna/", "skeleton/domains/", "skeleton/errors/", "skeleton/house/", "skeleton/layers/", "skeleton/organs/", "skeleton/runtime/", "skeleton/runtimes/", "skeleton/tutolage/"]
+prefixes = ["skeleton/compat/", "skeleton/dna/", "skeleton/domains/", "skeleton/errors/", "skeleton/house/", "skeleton/layers/", "skeleton/organs/", "skeleton/runtime/", "skeleton/runtimes/", "skeleton/tutolage/", "skeleton/compat_datetime.py"]
 owner = "core-runtime"
 criticality = "medium"
 purpose = "Core compatibility, domains, structured error handling and runtime support."
@@ -742,6 +742,45 @@ criticality = "critical"
 purpose = "Host-local transactional admission ledger and expiring push leases; remote expected-head enforcement remains independently mandatory."
 audience = "both"
 lifecycle = "canonical"
+
+[[zone]]
+name = "evaluation-evidence"
+prefixes = ["artifacts/", "reports/"]
+owner = "quality-plane"
+criticality = "medium"
+purpose = "Historical analysis, arena exercises and completion evidence retained for review."
+audience = "both"
+lifecycle = "historical"
+
+[[zone]]
+name = "source-corpora"
+prefixes = ["data/conversational/", "data/game_building/", "data/game_data_v2/"]
+owner = "ai-runtime"
+criticality = "high"
+purpose = "Source corpora and their manifests. Data admission, licensing and provenance require independent verification before use."
+audience = "internal"
+lifecycle = "transitional"
+
+[[zone]]
+name = "prototype-sources"
+prefixes = [
+  "100x/", "10x/", "advanced/", "adversarial/", "all-logic/", "alot-more/",
+  "augmented/", "best-possible/", "beta-stress/", "beyond/", "clocked/",
+  "complete-vision/", "decompiler/", "deep-mined/", "draft-beta/", "draft-full/",
+  "draft-verticals/", "educated/", "emergency/", "error-predict/", "evolutionary/",
+  "excruciating/", "expectation/", "extensive/", "frontier/", "full-mode/",
+  "game-builder/", "game-theory/", "gaps/", "highest/", "hyper/", "impress/",
+  "intelligent/", "jeeves-app/", "library-pass/", "library/", "local-inference/",
+  "longform/", "massive-logic/", "massive-patch/", "masterwork/", "max/", "mined/",
+  "more/", "narrative/", "nash/", "new-batch/", "one-delivery/", "optimized/",
+  "pareto/", "perspectives/", "polish/", "refine-5min/", "refined/", "safeguards/",
+  "senior/", "sota/", "systems/", "ten-x/",
+]
+owner = "repository-control-plane"
+criticality = "medium"
+purpose = "Original vertical prototypes kept for lineage and review. Port validated behavior through the corresponding application owner."
+audience = "internal"
+lifecycle = "transitional"
 
 [ignore]
 prefixes = [

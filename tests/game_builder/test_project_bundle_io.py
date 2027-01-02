@@ -165,23 +165,34 @@ def test_bundle_atomic_publication_holds_parent_descriptor_during_swap(tmp_path,
     outside = tmp_path / "outside"
     outside.mkdir()
     target = root / "hero.gfbundle.json"
-    original_rename = bio.os.rename
+    # Swap immediately after staging is durable and before publication.
+    # Replacing os.rename itself invalidates its os.supports_dir_fd identity.
+    original_fsync = os.fsync
     changed = [False]
 
-    def swap_parent(src, dst, **kwargs):
-        if not changed[0] and kwargs.get("src_dir_fd") is not None:
-            changed[0] = True
+    def swap_parent(fd):
+        original_fsync(fd)
+        if not changed[0]:
+            assert os.fstat(fd).st_size == len(b'{"safe":true}')
             root.rename(tmp_path / "retired")
             root.symlink_to(outside, target_is_directory=True)
-        return original_rename(src, dst, **kwargs)
+            changed[0] = True
 
-    monkeypatch.setattr(bio.os, "rename", swap_parent)
+    monkeypatch.setattr(bio.os, "fsync", swap_parent)
     bio.write_bundle(target, '{"safe":true}')
     assert changed[0]
     assert (tmp_path / "retired" / target.name).read_text() == '{"safe":true}'
     assert not (outside / target.name).exists()
     with pytest.raises(BundleError):
         bio.read_bundle(target)
+
+
+def test_bundle_publication_refuses_missing_descriptor_rename(tmp_path, monkeypatch):
+    target = tmp_path / "tenant" / "hero.gfbundle.json"
+    monkeypatch.setattr(bio.os, "supports_dir_fd", bio.os.supports_dir_fd - {bio.os.rename})
+    with pytest.raises(BundleError, match="descriptor-anchored"):
+        bio.write_bundle(target, '{"safe":true}')
+    assert not target.parent.exists()
 
 
 def test_bundle_import_rejects_signed_but_malformed_payload_shape(saver):

@@ -273,6 +273,9 @@ def dlq_snapshot() -> list[dict]:
 # ════════════════════════════════════════════════════════════════════════════
 #  6. GRACEFUL SIGTERM DRAIN
 # ════════════════════════════════════════════════════════════════════════════
+_drain_started = False
+
+
 def install_graceful_drain(app, *, grace_seconds: float = 30.0):
     """Wire SIGTERM/SIGINT so inflight requests finish before uvicorn exits.
 
@@ -304,6 +307,8 @@ def install_graceful_drain(app, *, grace_seconds: float = 30.0):
             forward(sig, frame, previous)
             return
         started = True
+        global _drain_started
+        _drain_started = True
         logger.info(f"[drain] signal {sig.name} received — beginning {grace_seconds}s graceful drain")
         try:
             app.state._shedding = True

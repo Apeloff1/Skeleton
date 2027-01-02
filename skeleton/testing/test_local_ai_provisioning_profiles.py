@@ -24,6 +24,23 @@ provisioner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(provisioner)
 
 
+def test_windows_pinned_download_preserves_system_dns_environment_without_other_credentials(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(provisioner.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("UNRELATED_PRIVATE_CREDENTIAL", "must-not-reach-the-download")
+    process = SimpleNamespace(wait=lambda **kwargs: 0, poll=lambda: 0)
+    monkeypatch.setattr(provisioner.subprocess, "Popen", lambda *args, **kwargs: calls.append((args, kwargs)) or process)
+    provisioner._download_pinned(tmp_path / "download.bin", {"url": "https://example.invalid/pinned", "bytes": 1})
+    assert calls[0][1]["env"]["SystemRoot"] == str(tmp_path)
+    assert "UNRELATED_PRIVATE_CREDENTIAL" not in calls[0][1]["env"]
+    assert calls[0][0][0][1:3] == ["-I", "-S"]
+    monkeypatch.delenv("SystemRoot")
+    with pytest.raises(ValueError, match="Windows system directory"):
+        provisioner._download_pinned(tmp_path / "another.bin", {"url": "https://example.invalid/pinned", "bytes": 1})
+    assert len(calls) == 1
+
+
 def test_provisioning_help_runs_before_site_packages_or_application_dependencies_exist():
     result = subprocess.run(
         [sys.executable, "-S", str(ROOT / "scripts/provision_local_ai.py"), "--help"],
@@ -31,6 +48,7 @@ def test_provisioning_help_runs_before_site_packages_or_application_dependencies
     )
     assert result.returncode == 0, result.stderr
     assert "--profile" in result.stdout and "--download" in result.stdout
+    assert "--include-server" in result.stdout
     assert result.stderr == ""
 
 
@@ -51,6 +69,10 @@ def test_coding_recipe_is_official_revision_pinned_and_declared_without_changing
     assert provisioner.CODING_MODEL["sha256"] == "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046"
     assert provisioner.CODING_MODEL["bytes"] == 1_117_320_768
     assert provisioner.RUNTIME["sha256"] == "f6d25dde8f51133143d1453da4fd5f73b145127177612a283bf7995957af3392"
+    server = declared["resident_server"]
+    assert provisioner.SERVER_SHA256 == server["sha256"]
+    assert provisioner.SERVER_BYTES == server["bytes"] == 17864
+    assert server["runtime_archive_sha256"] == provisioner.RUNTIME["sha256"]
 
 
 def test_coding_template_does_not_inject_qwen3_thinking_tokens_and_preserves_runtime_flags():
@@ -73,6 +95,7 @@ def test_coding_template_does_not_inject_qwen3_thinking_tokens_and_preserves_run
 @pytest.fixture
 def artifacts(tmp_path, monkeypatch):
     executable = b"#!/usr/bin/env python3\nraise SystemExit('must never execute during preparation')\n"
+    server = b"#!/usr/bin/env python3\nraise SystemExit('server preparation must not execute')\n"
     model = (struct.pack("<4sIQQ", b"GGUF", 3, 2, 1)
              + struct.pack("<Q", len(b"general.architecture")) + b"general.architecture"
              + struct.pack("<I", 8) + struct.pack("<Q", len(b"qwen2")) + b"qwen2")
@@ -81,7 +104,7 @@ def artifacts(tmp_path, monkeypatch):
     model_path.write_bytes(model)
     archive = tmp_path / "operator-runtime.tar.gz"
     with tarfile.open(archive, "w:gz") as bundle:
-        for name, data in (("llama-completion", executable), ("LICENSE", b"MIT fixture license\n"),
+        for name, data in (("llama-completion", executable), ("llama-server", server), ("LICENSE", b"MIT fixture license\n"),
                            ("libfixture.so", b"operator test fixture library")):
             member = tarfile.TarInfo("llama-b11429/" + name)
             member.size = len(data)
@@ -94,6 +117,8 @@ def artifacts(tmp_path, monkeypatch):
     monkeypatch.setattr(provisioner, "CODING_MODEL", recipe("optional-coder.gguf", model_path))
     monkeypatch.setattr(provisioner, "RUNTIME", recipe("fixture-runtime.tar.gz", archive))
     monkeypatch.setattr(provisioner, "EXECUTABLE_SHA256", hashlib.sha256(executable).hexdigest())
+    monkeypatch.setattr(provisioner, "SERVER_SHA256", hashlib.sha256(server).hexdigest())
+    monkeypatch.setattr(provisioner, "SERVER_BYTES", len(server))
     monkeypatch.setattr(provisioner.subprocess, "Popen", lambda *a, **kw: pytest.fail("No inference, transfer or service process may start"))
     monkeypatch.setattr(provisioner.shutil, "disk_usage", lambda path: SimpleNamespace(free=8*1024**3))
     monkeypatch.setattr(provisioner.platform, "system", lambda: "Linux")
@@ -339,3 +364,81 @@ def test_atomic_publication_never_overwrites_a_concurrent_destination(tmp_path, 
     with pytest.raises(FileExistsError):
         provisioner._acquire(target, recipe, None, download=True)
     assert target.read_bytes() == b"concurrent operator file"
+
+
+def test_server_is_opt_in_exactly_pinned_and_reuses_its_immutable_receipt(tmp_path, artifacts):
+    plain = args(tmp_path / "completion-only", artifacts)
+    provisioner.provision(plain)
+    assert not (plain.output / "runtime/llama-server").exists()
+    assert "resident_server" not in json.loads((plain.output / "provisioning.json").read_text())
+    request = args(tmp_path / "with-server", artifacts)
+    request.include_server = True
+    created = provisioner.provision(request)
+    server = request.output / "runtime/llama-server"
+    provisioner._verify(server, provisioner._server_record())
+    assert stat.S_IMODE(server.stat().st_mode) == 0o555
+    receipt = json.loads((request.output / "provisioning.json").read_text())
+    assert receipt["resident_server"] == provisioner._server_record()
+    assert any(record["path"] == "runtime/llama-server" for record in receipt["files"])
+    assert provisioner.provision(request)["receipt_digest"] == created["receipt_digest"]
+    request.include_server = False
+    with pytest.raises(ValueError, match="server selection differs"):
+        provisioner.provision(request)
+
+
+def test_completion_only_installation_cannot_be_extended_in_place(tmp_path, artifacts):
+    request = args(tmp_path / "completion-only", artifacts)
+    provisioner.provision(request)
+    before = (request.output / "provisioning.json").read_bytes()
+    request.include_server = True
+    with pytest.raises(ValueError, match="server selection differs"):
+        provisioner.provision(request)
+    assert (request.output / "provisioning.json").read_bytes() == before
+    assert not (request.output / "runtime/llama-server").exists()
+
+
+def test_selected_server_reuse_verifies_source_and_never_adds_it_to_default_targets(tmp_path, artifacts):
+    source_args = args(tmp_path / "server-source", artifacts)
+    source_args.include_server = True
+    provisioner.provision(source_args)
+    original = (source_args.output / "provisioning.json").read_bytes()
+    for include_server in (False, True):
+        request = args(tmp_path / ("reuse-server" if include_server else "reuse-completion"), artifacts, "coding")
+        request.runtime_archive = None
+        request.runtime_from = source_args.output
+        request.include_server = include_server
+        provisioner.provision(request)
+        assert (request.output / "runtime/llama-server").exists() is include_server
+    assert (source_args.output / "provisioning.json").read_bytes() == original
+
+
+def test_server_reuse_requires_preexisting_pinned_server_before_any_acquisition(tmp_path, artifacts, monkeypatch):
+    source = args(tmp_path / "completion-source", artifacts)
+    provisioner.provision(source)
+    request = args(tmp_path / "server-target", artifacts)
+    request.runtime_archive = None
+    request.runtime_from = source.output
+    request.include_server = True
+    monkeypatch.setattr(provisioner, "_acquire", lambda *a, **kw: pytest.fail("must refuse before transfer"))
+    with pytest.raises(ValueError, match="lacks the selected pinned server"):
+        provisioner.provision(request)
+    assert not request.output.exists()
+
+
+def test_wrong_server_digest_keeps_destination_incomplete_without_deployment(tmp_path, artifacts, monkeypatch):
+    request = args(tmp_path / "wrong-server", artifacts)
+    request.include_server = True
+    monkeypatch.setattr(provisioner, "SERVER_SHA256", "0" * 64)
+    with pytest.raises(ValueError, match="bytes or SHA256"):
+        provisioner.provision(request)
+    assert (request.output / ".incomplete").is_file()
+    assert not (request.output / "deployment.json").exists()
+
+
+@pytest.mark.parametrize("selection", [1, "true", None])
+def test_server_selection_is_not_coerced(tmp_path, artifacts, selection):
+    request = args(tmp_path / "invalid-selection", artifacts)
+    request.include_server = selection
+    with pytest.raises(ValueError, match="explicit boolean"):
+        provisioner.provision(request)
+    assert not request.output.exists()

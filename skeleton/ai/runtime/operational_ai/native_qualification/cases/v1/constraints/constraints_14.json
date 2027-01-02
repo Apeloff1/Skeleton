@@ -3,14 +3,14 @@
   "id": "constraints_14",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 14",
+  "objective": "Reverse a mixed-case substring.",
   "steps": [
     {
-      "prompt": "Reverse all letters of \"maple\", without changing case. Reply with only the reversed word.",
+      "prompt": "Take the final four letters of \"AirShip\". Reverse those four letters, preserving case. Output just the result.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "elpam"
+          "expected": "pihS"
         }
       ],
       "intermediate": false

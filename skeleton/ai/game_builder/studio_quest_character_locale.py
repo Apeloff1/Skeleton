@@ -16,7 +16,7 @@ from .studio_ecosystem_quest import StudioQuestError
 from .studio_ecosystem_scene_schedule import (
     _canonical, _digest, _open_directory, _write_all,
 )
-from .studio_quest_private_io import read_studio_private_json
+from .studio_quest_private_io import MAX_PRIVATE_JSON_BYTES, read_studio_private_json
 from .studio_quest_character_experience import (
     compile_quest_character_experience_handoff,
 )
@@ -26,7 +26,7 @@ from .studio_quest_dialogue_localization import (
 
 SCHEMA = "skeleton.game_builder.studio_quest_character_locale_handoff.v1"
 FILENAME = "studio_quest_character_locale.json"
-MAX_RECEIPT = 524288
+MAX_RECEIPT = MAX_PRIVATE_JSON_BYTES
 MAX_HTML = 524288
 
 

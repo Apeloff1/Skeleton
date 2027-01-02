@@ -8,12 +8,11 @@ import json
 import os
 from pathlib import Path
 import secrets
-import stat
 from typing import Any
 
 from skeleton.ai.game_builder.studio_ecosystem_quest import StudioQuestError
 from skeleton.ai.game_builder.studio_ecosystem_scene_schedule import (
-    _canonical, _open_directory, _write_all,
+    _canonical, _open_directory, _read_private, _write_all,
 )
 from skeleton.ai.game_builder.studio_world_dependency import (
     SCHEMA, MAX_GRAPH_BYTES, replay_dependency_world_batch,
@@ -47,7 +46,7 @@ def render_dependency_editor(proof: object, *, authorized: bool) -> tuple[bytes,
         "const url=URL.createObjectURL(blob);const a=document.createElement('a');"
         "a.href=url;a.download='studio_world_dependency_edit.json';a.click();"
         "setTimeout(()=>URL.revokeObjectURL(url),1000);"
-        "document.getElementById('status').textContent='Exported; canonical replay required';"
+        "document.getElementById('status').textContent='Keep the export private (0600) and replay it with the CLI.';"
         "}catch(e){document.getElementById('status').textContent='Invalid dependency JSON';}"
         "});"
     )
@@ -105,6 +104,9 @@ def publish_dependency_editor(
             os.close(out)
         os.link(temp, FILENAME, src_dir_fd=fd, dst_dir_fd=fd,
                 follow_symlinks=False)
+        # Persist the finished directory state, including temporary link cleanup.
+        os.unlink(temp, dir_fd=fd)
+        created = False
         os.fsync(fd)
     finally:
         try:
@@ -124,33 +126,13 @@ def load_dependency_editor_export(
 ) -> dict[str, Any]:
     if authorized is not True:
         raise PermissionError("dependency editor import requires authorization")
+    if not isinstance(path, Path):
+        raise StudioQuestError("dependency editor import path required")
     baseline = replay_dependency_world_batch(baseline_proof, authorized=True)
     if baseline["catalog_digest"] != expected_catalog_digest:
         raise StudioQuestError("stale dependency editor catalog lease")
-    if type(path) is not Path:
-        # pathlib subclasses are accepted (PosixPath/WindowsPath), but never
-        # accept an untrusted string as a path without explicit CLI parsing.
-        if not isinstance(path, Path):
-            raise StudioQuestError("dependency editor import path required")
-    fd = _open_directory(path.parent)
-    try:
-        handle = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                         dir_fd=fd)
-        try:
-            info = os.fstat(handle)
-            if (not stat.S_ISREG(info.st_mode)
-                    or not 0 < info.st_size <= MAX_EXPORT_BYTES
-                    or (os.name == "posix"
-                        and (info.st_uid != os.getuid() or info.st_mode & 0o077
-                             or info.st_nlink != 1))):
-                raise StudioQuestError("dependency editor import must be private")
-            raw = os.read(handle, MAX_EXPORT_BYTES + 1)
-        finally:
-            os.close(handle)
-    finally:
-        os.close(fd)
-    if not raw or len(raw) > MAX_EXPORT_BYTES:
-        raise StudioQuestError("invalid dependency editor import size")
+    raw = _read_private(path, MAX_EXPORT_BYTES, "dependency editor import")
+
     def unique(pairs):
         output = {}
         for key, value in pairs:

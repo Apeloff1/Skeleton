@@ -9,16 +9,14 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
-import tempfile
 
 from skeleton.jeeves.game_frontier_expedition import ExpeditionError, Traveler, _json
 from skeleton.jeeves.game_frontier_expedition_generation import (
     ArchipelagoProfile, author_archipelago, playtest_archipelago,
 )
 from skeleton.jeeves.game_frontier_expedition_godot import (
-    emit_expedition_godot_project, verify_expedition_godot_project,
+    emit_expedition_godot_project, export_new_game, verify_expedition_godot_project,
 )
 from skeleton.jeeves.game_frontier_expedition_native_runner import run_headless_expedition
 
@@ -69,28 +67,6 @@ def build_original_expedition(
     }
     report["receipt_digest"]=sha256(_json(report)).hexdigest()
     return files,report
-
-
-def export_new_game(destination: Path, files: dict[str,str]) -> None:
-    """Atomically publish a never-before-existing game, without overwrites."""
-    if not isinstance(destination,Path):
-        raise ExpeditionError("export destination must be a path")
-    target=destination.absolute()
-    if target.exists() or target.is_symlink():
-        raise ExpeditionError("destination exists; game source not replaced")
-    target.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        dir=target.parent,prefix=".original-expedition-",
-    ) as folder:
-        root=Path(folder)
-        for relative,source in files.items():
-            path=Path(relative)
-            if path.is_absolute() or ".." in path.parts or not path.parts:
-                raise ExpeditionError("unsafe generated game file path")
-            output=root/path
-            output.parent.mkdir(parents=True,exist_ok=True)
-            output.write_text(source,encoding="utf-8")
-        os.replace(root,target)
 
 
 def main(argv=None) -> int:

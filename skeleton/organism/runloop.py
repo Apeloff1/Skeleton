@@ -136,9 +136,6 @@ def walk(org=None, *, neo=None, stimulus: str = "", n: int = 4,
         limit = walk_limit(live_caps().tier, int(n or 4))
     except Exception:
         limit = max(1, min(8, int(n or 4)))
-    if not (org.galaxy.mesh.wiki.topics or {}):
-        from skeleton.social.seed import seed_field
-        seed_field(org.galaxy)
     queue: List[str] = []
     try:
         from skeleton.organism.scope import compose
@@ -156,19 +153,23 @@ def walk(org=None, *, neo=None, stimulus: str = "", n: int = 4,
             cards.append({"code": "dump", "G": round(org.G, 6)})
             used.append("dump")
             continue
-        stim = rotate_stimulus(i, stimulus, root=getattr(org, "root", None))
-        used.append(stim.split()[0])
-        card = pulse(org, neo=neo, stimulus=stim, persist=persist)
+        card = pulse(org, neo=neo, stimulus=stimulus, persist=persist)
+        action = card["acted"]
+        used.append(action.get("stimulus") or action.get("code") or "unknown")
         cards.append({
             "code": (card.get("acted") or {}).get("code"),
             "G": card.get("G"),
         })
         code = str((card.get("acted") or {}).get("code") or "")
+        if not card.get("ok", True):
+            stopped = "error"
+            break
         if code in STOP:
             stopped = code
             break
     return {
         "kind": "run",
+        "ok": int(stopped != "error"),
         "n": len(cards),
         "limit": limit,
         "stopped": stopped,

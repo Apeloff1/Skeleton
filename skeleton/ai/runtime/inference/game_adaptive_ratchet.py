@@ -13,6 +13,7 @@ import copy
 import json
 import math
 import os
+import tempfile
 import time
 from collections import deque
 from collections.abc import Mapping
@@ -94,7 +95,7 @@ class AdaptiveRatchet:
         gains = {name: float(before[name]) - float(after[name]) for name in before}
         mean_gain = sum(gains.values()) / len(gains)
         worst = min(gains.values())
-        accepted = mean_gain > self.margin and worst >= -self.slack
+        accepted = all(math.isfinite(gain) for gain in gains.values()) and math.isfinite(mean_gain) and mean_gain > self.margin and worst >= -self.slack
         self.recent.append(int(accepted))
         if accepted:
             self.accepts += 1
@@ -149,6 +150,8 @@ class AdaptiveRatchet:
             "accepts": self.accepts,
             "rejects": self.rejects,
             "reject_streak": self.reject_streak,
+            "stall": self.stall,
+            "steps_since_adapt": self.steps_since_adapt,
             "accept_rate": rate,
             "recent": [int(item) for item in self.recent],
         }
@@ -260,45 +263,52 @@ def _maximal_round(
     origin = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
     best: dict[str, Any] | None = None
     attempted_bytes = 0
-    for mode in modes:
-        for name, domains in groups.items():
-            rows: list[tuple[str, str]] = []
-            for domain in domains:
-                for _ in range(source_docs):
-                    text, _kinds = stream.next_from(domain)
-                    rows.append((domain, text))
-                    attempted_bytes += len(text.encode("utf-8"))
-            model.load_state_dict(origin)
-            _pin(model)
-            opt = _fresh_optimizer(parameters, peak_lr)
-            loss = _prediction_loss(model, [text for _domain, text in rows], mode)
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
-            opt.step()
-            _pin(model)
-            value = float(loss.detach())
-            if not math.isfinite(value):
-                continue
-            scores = _scores(model, tracks)
-            gains = {track: float(best_scores[track]) - float(scores[track]) for track in best_scores}
-            worst = min(gains.values())
-            mean = sum(gains.values()) / len(gains)
-            rank = (worst, mean)
-            if best is None or rank > best["rank"]:
-                best = {
-                    "rank": rank,
-                    "worst": worst,
-                    "mean": mean,
-                    "source": name,
-                    "mode": mode,
-                    "loss": value,
-                    "scores": scores,
-                    "rows": rows,
-                    "state": {key: value.detach().cpu().clone() for key, value in model.state_dict().items()},
-                }
-    model.load_state_dict(origin)
-    _pin(model)
+    try:
+        for mode in modes:
+            for name, domains in groups.items():
+                rows: list[tuple[str, str]] = []
+                for domain in domains:
+                    for _ in range(source_docs):
+                        text, _kinds = stream.next_from(domain)
+                        rows.append((domain, text))
+                        attempted_bytes += len(text.encode("utf-8"))
+                model.load_state_dict(origin)
+                _pin(model)
+                opt = _fresh_optimizer(parameters, peak_lr)
+                loss = _prediction_loss(model, [text for _domain, text in rows], mode)
+                opt.zero_grad(set_to_none=True)
+                value = float(loss.detach())
+                if not math.isfinite(value):
+                    continue
+                loss.backward()
+                if not _clip_finite_gradients(parameters):
+                    continue
+                opt.step()
+                _pin(model)
+                if not _optimizer_is_finite(opt) or not all(bool(torch.isfinite(p).all()) for p in parameters):
+                    continue
+                scores = _scores(model, tracks)
+                gains = {track: float(best_scores[track]) - float(scores[track]) for track in best_scores}
+                worst = min(gains.values())
+                mean = sum(gains.values()) / len(gains)
+                if not all(math.isfinite(gain) for gain in gains.values()) or not math.isfinite(mean):
+                    continue
+                rank = (worst, mean)
+                if best is None or rank > best["rank"]:
+                    best = {
+                        "rank": rank,
+                        "worst": worst,
+                        "mean": mean,
+                        "source": name,
+                        "mode": mode,
+                        "loss": value,
+                        "scores": scores,
+                        "rows": rows,
+                        "state": {key: value.detach().cpu().clone() for key, value in model.state_dict().items()},
+                    }
+    finally:
+        model.load_state_dict(origin)
+        _pin(model)
     if best is None:
         return {"kept": False, "attempted_bytes": attempted_bytes, "worst": 0.0, "mean": 0.0, "source": "", "mode": "", "loss": 0.0, "scores": dict(best_scores), "rows": []}
     return {"kept": False, "attempted_bytes": attempted_bytes, **best}
@@ -306,12 +316,13 @@ def _maximal_round(
 
 def _scores(model: ByteRNN, tracks: Mapping[str, tuple[str, ...]]) -> dict[str, float]:
     _require_torch()
+    was_training = model.training
     model.eval()
     try:
         with torch.no_grad():
             return {name: float(_batch_loss(model, list(texts))) for name, texts in tracks.items()}
     finally:
-        model.train()
+        model.train(was_training)
 
 
 def _pin(model: ByteRNN) -> None:
@@ -355,6 +366,31 @@ def network_digest(model: ByteRNN) -> str:
     return official.model_digest
 
 
+def _atomic_publish(path: Path, writer: Any) -> None:
+    """Publish one complete file; preserve the previous file on write failure."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            writer(handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _atomic_text(path: Path, value: str) -> None:
+    _atomic_publish(path, lambda handle: handle.write(value.encode("utf-8")))
+
+
 def _save_checkpoint(
     path: Path,
     *,
@@ -384,9 +420,7 @@ def _save_checkpoint(
         "replay": list(replay),
         "domain_ema": dict(domain_ema),
     }
-    tmp = path.with_suffix(".tmp")
-    torch.save(payload, tmp)
-    os.replace(tmp, path)
+    _atomic_publish(path, lambda handle: torch.save(payload, handle))
 
 
 def _restore_learning(
@@ -415,18 +449,29 @@ def _restore_learning(
 def _restore_ratchet(ratchet: AdaptiveRatchet, saved: Mapping[str, Any]) -> None:
     state = saved.get("ratchet", {})
     if not isinstance(state, dict):
-        return
-    ratchet.margin = float(state.get("margin", ratchet.margin))
-    ratchet.slack = float(state.get("slack", ratchet.slack))
-    ratchet.accepts = int(state.get("accepts", 0))
-    ratchet.rejects = int(state.get("rejects", 0))
-    ratchet.scale = float(state.get("scale", 1.0))
-    ratchet.ceiling = float(state.get("ceiling", ratchet.ceiling))
-    ratchet.reject_streak = int(state.get("reject_streak", 0))
-    ratchet.recent.clear()
+        raise ValueError("checkpoint ratchet must be a mapping")
+    numeric = {
+        "margin": float(state.get("margin", ratchet.margin)),
+        "slack": float(state.get("slack", ratchet.slack)),
+        "scale": float(state.get("scale", 1.0)),
+        "ceiling": float(state.get("ceiling", ratchet.ceiling)),
+    }
+    if not all(math.isfinite(value) and value > 0 for value in numeric.values()):
+        raise ValueError("checkpoint ratchet values must be positive and finite")
+    counters = {
+        key: int(state.get(key, 0))
+        for key in ("accepts", "rejects", "reject_streak", "stall", "steps_since_adapt")
+    }
+    if any(value < 0 for value in counters.values()):
+        raise ValueError("checkpoint ratchet counters must be non-negative")
     recent = state.get("recent", [])
-    if isinstance(recent, list):
-        ratchet.recent.extend(int(item) for item in recent)
+    if not isinstance(recent, list) or any(item not in (0, 1) for item in recent):
+        raise ValueError("checkpoint ratchet history must contain acceptance bits")
+    # Validate the complete saved gate before changing the live gate.
+    for key, value in {**numeric, **counters}.items():
+        setattr(ratchet, key, value)
+    ratchet.recent.clear()
+    ratchet.recent.extend(int(item) for item in recent)
     ratchet.scale = min(max(ratchet.scale, ratchet.min_scale), ratchet.ceiling)
 
 
@@ -439,7 +484,25 @@ def _warmup(cycle_bytes: int, *, continuation: bool) -> float:
 
 
 def _append_ledger(path: Path, receipt: Mapping[str, Any]) -> None:
+    """Serialize read-modify-publish across cooperating local processes."""
+    path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the lock inode stable across atomic ledger replacements and crashes.
+    with path.with_name(path.name + ".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        # Closing the handle releases the OS lock even on an exception.
+        _append_ledger_locked(path, receipt)
+
+
+def _append_ledger_locked(path: Path, receipt: Mapping[str, Any]) -> None:
     rows: list[dict[str, Any]] = []
     if path.exists():
         loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -497,13 +560,34 @@ def _append_ledger(path: Path, receipt: Mapping[str, Any]) -> None:
     ):
         if key in receipt and receipt[key] is not None:
             row[key] = receipt[key]
-    if rows and rows[-1].get("model_digest") == row["model_digest"] and rows[-1].get("bytes_trained") == row["bytes_trained"]:
-        rows[-1] = row
+    for index, previous in enumerate(rows):
+        if all(previous.get(key) == row[key] for key in ("model_digest", "bytes_trained", "cycle_start", "goal")):
+            rows[index] = row
+            break
     else:
         rows.append(row)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_text(path, json.dumps(rows, indent=2) + "\n")
+
+
+def _clip_finite_gradients(parameters: list[torch.nn.Parameter]) -> bool:
+    """Reject missing or poisoned gradients before an optimizer can mutate state."""
+    gradients = [p.grad for p in parameters if p.grad is not None]
+    if not gradients or not all(bool(torch.isfinite(g).all()) for g in gradients):
+        return False
+    norm = torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
+    return math.isfinite(float(norm)) and all(
+        bool(torch.isfinite(g).all()) for g in gradients
+    )
+
+
+def _optimizer_is_finite(opt: torch.optim.Optimizer) -> bool:
+    """Reject poisoned AdamW moments even when model weights remain finite."""
+    return all(
+        bool(torch.isfinite(value).all())
+        for state in opt.state.values()
+        for value in state.values()
+        if torch.is_tensor(value)
+    )
 
 
 def _fresh_optimizer(parameters: list[torch.nn.Parameter], peak_lr: float) -> torch.optim.AdamW:
@@ -547,7 +631,7 @@ def train_budget(
     """
     if isinstance(budget_bytes, bool) or not isinstance(budget_bytes, int) or budget_bytes < 1:
         raise ValueError("budget_bytes must be a positive int")
-    if additional_bytes is not None and (isinstance(additional_bytes, bool) or additional_bytes < 1):
+    if additional_bytes is not None and (isinstance(additional_bytes, bool) or not isinstance(additional_bytes, int) or additional_bytes < 1):
         raise ValueError("additional_bytes must be a positive int")
     if not isinstance(peak_lr, (int, float)) or isinstance(peak_lr, bool) or not 0.0 < float(peak_lr) <= 1.0:
         raise ValueError("peak_lr must be in (0, 1]")
@@ -617,6 +701,8 @@ def train_budget(
         if int(saved["hidden"]) != hidden:
             raise ValueError("checkpoint hidden size does not match")
         model.load_state_dict(saved["best_state"])
+        if not all(bool(torch.isfinite(value).all()) for value in model.state_dict().values()):
+            raise ValueError("checkpoint contains non-finite best weights")
         _pin(model)
         bytes_done = int(saved["bytes_done"])
         best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
@@ -626,8 +712,12 @@ def train_budget(
         same_cycle = int(saved.get("goal", -1)) == goal
         if same_cycle:
             model.load_state_dict(saved["model"])
+            if not all(bool(torch.isfinite(value).all()) for value in model.state_dict().values()):
+                raise ValueError("checkpoint contains non-finite current weights")
             _pin(model)
             opt.load_state_dict(saved["optimizer"])
+            if not _optimizer_is_finite(opt):
+                raise ValueError("checkpoint optimizer contains non-finite state")
             _restore_ratchet(ratchet, saved)
             cycle_start = int(saved.get("cycle_start", bytes_done))
         else:
@@ -670,10 +760,7 @@ def train_budget(
                 replay=replay,
                 domain_ema=domain_ema,
             )
-            status_path.write_text(
-                json.dumps({"state": "paused", "bytes_done": bytes_done, "goal": goal}) + "\n",
-                encoding="utf-8",
-            )
+            _atomic_text(status_path, json.dumps({"state": "paused", "bytes_done": bytes_done, "goal": goal}) + "\n")
             if log is not None:
                 print(f"paused bytes={bytes_done}", file=log, flush=True)
             while pause.exists():
@@ -681,6 +768,7 @@ def train_budget(
             if log is not None:
                 print("resumed", file=log, flush=True)
         if selection == "maximal":
+            ratchet.tighten(max(0, bytes_done - cycle_start), max(1, goal - cycle_start))
             found = _maximal_round(
                 model,
                 parameters,
@@ -695,24 +783,23 @@ def train_budget(
             batch_bytes = int(found["attempted_bytes"])
             bytes_done += batch_bytes
             domain_loss = float(found["loss"])
-            kept = float(found["worst"]) > 0.0 and float(found["mean"]) > ratchet.margin
+            # Preserve maximal mode's strict all-track improvement policy while
+            # using the same acceptance history and adaptive scale as greedy mode.
+            candidate_scores = found["scores"] if float(found["worst"]) > 0.0 else best_scores
+            kept = ratchet.observe(best_scores, candidate_scores)
             if kept:
                 model.load_state_dict(found["state"])
                 _pin(model)
+                # Maximal candidates use fresh optimizers; do not retain moments
+                # belonging to a different set of accepted weights.
+                opt = _fresh_optimizer(parameters, peak_lr)
                 best_scores = found["scores"]
                 best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
-                ratchet.accepts += 1
-                ratchet.reject_streak = 0
-                ratchet.stall = 0
                 for domain, text in found["rows"]:
                     replay.append((domain, text))
                     previous = domain_ema.get(domain, domain_loss)
                     domain_ema[domain] = 0.9 * previous + 0.1 * domain_loss
                     mastery.record_attempt(domain, success=True, weight=0.08)
-            else:
-                ratchet.rejects += 1
-                ratchet.reject_streak += 1
-                ratchet.stall += 1
             plateau = ratchet.stall >= plateau_rejects and (ratchet.accepts > 0 or cycle_start > 0 or continuation is True)
             boundary = bytes_done // log_bytes != (bytes_done - batch_bytes) // log_bytes or bytes_done >= goal or plateau
             if boundary:
@@ -772,30 +859,36 @@ def train_budget(
         warmup = _warmup(cycle_bytes, continuation=cycle_start > 0 if continuation is None else continuation)
         ratchet.tighten(cycle_bytes, cycle_budget)
         opt.param_groups[0]["lr"] = peak_lr * warmup * ratchet.scale
-        loss = _batch_loss(
-            model,
-            [text for _domain, text, _kinds in batch],
-            kinds=[kinds for _domain, _text, kinds in batch],
-            keep=kept_bytes,
-        )
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(parameters, GRAD_CLIP)
-        opt.step()
-        _pin(model)
-        domain_loss = float(loss.detach())
-        if not math.isfinite(domain_loss):
+        valid_step = False
+        try:
+            loss = _batch_loss(
+                model,
+                [text for _domain, text, _kinds in batch],
+                kinds=[kinds for _domain, _text, kinds in batch],
+                keep=kept_bytes,
+            )
+            opt.zero_grad(set_to_none=True)
+            domain_loss = float(loss.detach())
+            if math.isfinite(domain_loss):
+                loss.backward()
+                if _clip_finite_gradients(parameters):
+                    opt.step()
+                    _pin(model)
+                    valid_step = _optimizer_is_finite(opt) and all(bool(torch.isfinite(p).all()) for p in parameters)
+            after_scores = _scores(model, tracks) if valid_step else dict(best_scores)
+            kept = ratchet.observe(best_scores, after_scores)
+        except BaseException:
             model.load_state_dict(before)
             opt.load_state_dict(opt_state)
+            opt.zero_grad(set_to_none=True)
             _pin(model)
+            raise
+        if not valid_step:
             ratchet.scale = max(ratchet.min_scale, ratchet.scale * 0.5)
-            bytes_done += batch_bytes
-            continue
-        after_scores = _scores(model, tracks)
-        kept = ratchet.observe(best_scores, after_scores)
         for domain, _text, _kinds in batch:
-            previous = domain_ema.get(domain, domain_loss)
-            domain_ema[domain] = 0.9 * previous + 0.1 * domain_loss
+            if valid_step:
+                previous = domain_ema.get(domain, domain_loss)
+                domain_ema[domain] = 0.9 * previous + 0.1 * domain_loss
             mastery.record_attempt(domain, success=kept, weight=0.08 if kept else 0.02)
         if kept:
             best_scores = after_scores
@@ -804,9 +897,9 @@ def train_budget(
                 replay.append((domain, text))
         else:
             model.load_state_dict(before)
-            # A rejected step's moments would replay the same overshoot.
-            # The next chunk gets a fresh Adam step at the current rate.
-            opt = _fresh_optimizer(parameters, peak_lr)
+            # Restore the last accepted optimizer history, not the rejected update.
+            opt.load_state_dict(opt_state)
+            opt.zero_grad(set_to_none=True)
             _pin(model)
         bytes_done += batch_bytes
         plateau = ratchet.stall >= plateau_rejects and (ratchet.accepts > 0 or cycle_start > 0 or continuation is True)
@@ -850,6 +943,8 @@ def train_budget(
         parameters=model.numpy_parameters(),
     )
     official_scores = {name: float(official.loss(texts)) for name, texts in tracks.items()}
+    if not all(math.isfinite(value) for value in official_scores.values()):
+        raise ValueError("official holdout scores must be finite before publication")
     _save_checkpoint(
         ckpt_path,
         model=model,
@@ -864,9 +959,7 @@ def train_budget(
         domain_ema=domain_ema,
     )
     weights_path = root / "model.json"
-    tmp = weights_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(official.to_dict(), separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, weights_path)
+    _atomic_text(weights_path, json.dumps(official.to_dict(), separators=(",", ":")))
     receipt = {
         "schema": SCHEMA,
         "budget_bytes": budget_bytes,
@@ -899,10 +992,10 @@ def train_budget(
         "perfect_builder_claimed": False,
         "service_checkpoint_touched": False,
     }
-    (root / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    status_path.write_text(json.dumps({"state": "complete", "bytes_done": bytes_done}) + "\n", encoding="utf-8")
+    _atomic_text(root / "receipt.json", json.dumps(receipt, indent=2) + "\n")
     if ledger_path is not None:
         _append_ledger(Path(ledger_path), receipt)
+    _atomic_text(status_path, json.dumps({"state": "complete", "bytes_done": bytes_done}) + "\n")
     return receipt
 
 

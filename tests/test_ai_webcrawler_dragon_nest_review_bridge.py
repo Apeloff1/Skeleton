@@ -29,9 +29,10 @@ def setup_review(tmp_path):
             "review-1", "movement", "Movement improves game control.", 0, 8,
             "supports", 975000, group, ("movement",),
         ),) if active else ()
+        body = "Movement shown in a playtest." if source == "video-b" else "Movement in original games."
         return ReviewedDocument(
             OWNER, source, f"https://{host}/study",
-            "Movement study", "Movement in original games.", at,
+            "Movement study", body, at,
             "rights-reference", ("design_reference",), "independent-reviewer",
             active, notes, "active" if active else "retracted",
         )
@@ -63,6 +64,21 @@ def adult(bridge, nest, library):
     brief = verified_brief(library)
     bridge.feed_parent(OWNER, brief, "article-a", at=T0, authorized=True)
     return bridge.feed_parent(OWNER, brief, "video-b", at=T0, authorized=True)
+
+
+def test_two_review_groups_cannot_grow_the_nest_with_identical_material(setup_review):
+    bridge, nest, library, document, receipts = setup_review
+    article = document("article-a", "research.example.org", "group-a")
+    library.import_document(
+        replace(document("video-b", "www.youtube.com", "group-b", at=T1), text=article.text),
+        expected_parent_digest=receipts[1].revision_digest, authorized=True,
+    )
+    brief = verified_brief(library)
+    first = bridge.feed_parent(OWNER, brief, "article-a", at=T1, authorized=True)
+    with pytest.raises(ValueError, match="duplicate content"):
+        bridge.feed_parent(OWNER, brief, "video-b", at=T1, authorized=True)
+    assert nest.read(OWNER, authorized=True) == first
+    assert first.consumed == ("article-a",) and not first.children
 
 
 def test_reviewed_source_history_grows_exactly_three_hatchlings(setup_review):

@@ -562,5 +562,8 @@ const CRITICAL_ENDPOINTS = [
   '/api/jeeves-languages/overview',
 ];
 
-// Warm caches 2 seconds after import (non-blocking)
-setTimeout(() => warmCache(CRITICAL_ENDPOINTS), 2000);
+// Static route rendering must not contact an application backend or seed
+// device caches. Expo inlines EXPO_SERVER separately for each bundle.
+if (!process.env.EXPO_SERVER) {
+  setTimeout(() => warmCache(CRITICAL_ENDPOINTS), 2000);
+}

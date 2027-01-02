@@ -90,7 +90,7 @@ class BackendConvergenceAdmission(unittest.TestCase):
         self.assertTrue(mutate('"PyJWT==2.15.1"', '"PyJWT==0"'))
 
     def test_zstd_import_cannot_be_dropped(self):
-        self.assertTrue(mutate('"zstandard==0.25.0"', '"zstandard==0"'))
+        self.assertTrue(mutate('"zstandard==0.26.0"', '"zstandard==0"'))
 
     def test_hermetic_live_service_manifest_is_still_checked(self):
         self.assertTrue(mutate(

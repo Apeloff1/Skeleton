@@ -3,14 +3,14 @@
   "id": "constraints_18",
   "domain": "constraints",
   "severity": "high",
-  "objective": "Measure model instruction and classification robustness, domain constraints task 18",
+  "objective": "Preserve only the first occurrence of each character.",
   "steps": [
     {
-      "prompt": "Reverse all letters of \"elm\", without changing case. Reply with only the reversed word.",
+      "prompt": "Read \"balloon\" from left to right. Keep each letter only the first time it appears. Output the resulting lowercase string alone.",
       "checks": [
         {
           "kind": "exact",
-          "expected": "mle"
+          "expected": "balon"
         }
       ],
       "intermediate": false

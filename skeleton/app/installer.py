@@ -149,6 +149,7 @@ def install_application(
     install_python: bool = True,
     start: bool = False,
     full: bool = False,
+    require_ai: bool = False,
     production: bool = False,
     hot: bool = False,
     rotate_secrets: bool = False,
@@ -161,6 +162,13 @@ def install_application(
 
     root = (root or find_repo_root()).resolve()
     phases: list[InstallPhase] = []
+
+    if type(require_ai) is not bool:
+        raise TypeError("AI readiness admission must be an explicit boolean")
+    if require_ai and not start:
+        return InstallReceipt(root=root, phases=(InstallPhase(
+            "arguments", False, "--require-ai requires --start so the actual selected provider can be observed",
+        ),))
 
     if full and start:
         return InstallReceipt(
@@ -473,6 +481,39 @@ def install_application(
                     ),
                 )
             )
+            if routes_ready and require_ai:
+                from skeleton.app.assembly import _runtime_env, _usable_secret
+                from skeleton.app.first_install import canonical_ai_readiness_report
+
+                if not _runtime_source_stable(root, admitted_digest):
+                    phases.append(_runtime_source_rejection())
+                    return InstallReceipt(root=root, phases=tuple(phases))
+                try:
+                    values = _runtime_env(root, admitted_process_env)
+                    provider = values.get("AI_PROVIDER", "local").strip().lower() or "local"
+                    if provider == "local":
+                        configured = sum(bool(values.get(key, "").strip()) for key in (
+                            "AI_LOCAL_MODEL_PATH", "AI_LOCAL_DEPLOYMENT_PATH", "AI_LOCAL_MODEL_CATALOG_PATH",
+                        )) == 1
+                    else:
+                        configured = provider == "openai" and any(_usable_secret(values.get(key, "")) for key in (
+                            "OPENAI_API_KEY", "EMERGENT_LLM_KEY",
+                        ))
+                    ai_status = canonical_ai_readiness_report(
+                        backend_url, provider=provider, configured=configured, timeout=3.0,
+                    )
+                except (OSError, ValueError, UnicodeError):
+                    ai_status = {"observed": False, "available": None}
+                if not _runtime_source_stable(root, admitted_digest):
+                    phases.append(_runtime_source_rejection())
+                    return InstallReceipt(root=root, phases=tuple(phases))
+                ai_ready = ai_status["observed"] is True and ai_status["available"] is True
+                phases.append(InstallPhase(
+                    "ai-readiness", ai_ready,
+                    ("selected engine-owned provider availability observed; no inference or quality claim"
+                     if ai_ready else
+                     "selected AI provider is unavailable or unverified; run app doctor --live, configure the selected engine-owned runtime, then retry --require-ai"),
+                ))
 
     if admitted_digest is not None and not _runtime_source_stable(root, admitted_digest):
         phases.append(_runtime_source_rejection())
@@ -502,6 +543,10 @@ def configure_setup_parsers(subparsers: argparse._SubParsersAction) -> None:
     )
     install.add_argument("--start", action="store_true", help="start the assembled app after installation")
     install.add_argument("--full", action="store_true", help="include optional full-profile services")
+    install.add_argument(
+        "--require-ai", action="store_true",
+        help="require observed availability of the configured engine-owned provider; needs --start",
+    )
     install.add_argument(
         "--production", action="store_true", help="install/start using production image stages"
     )
@@ -588,6 +633,7 @@ def run_setup_command(command: str, args: argparse.Namespace, root: Path | None 
             install_python=not bool(args.skip_python),
             start=bool(args.start),
             full=bool(args.full),
+            require_ai=bool(getattr(args, "require_ai", False)),
             production=bool(args.production),
             hot=bool(args.hot),
             rotate_secrets=bool(args.rotate_secrets),

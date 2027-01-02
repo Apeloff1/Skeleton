@@ -44,6 +44,46 @@ from core.compressed_vault import (
 COLD_TTL_SEC = int(os.environ.get("COLD_TTL_SEC", "600"))  # 10 min idle → re-freeze
 SHARD_PREFIX = "coll__"  # to distinguish from swarm-agent shards
 
+# These are canonical authorities, never cold-storage candidates. Unlike the
+# hot-data PROTECTED policy below, neither an administrator nor force=True may
+# export, erase or restore them. Their migration belongs to source custody.
+CANONICAL_SOURCE_COLLECTIONS = frozenset({
+    "conversation_threads", "conversation_messages", "conversation_memento_frames",
+    "memento_frames",
+    "canonical_memory_records", "canonical_memory_idempotency",
+    "canonical_memory_revisions", "canonical_memory_projection_outbox",
+    "canonical_source_epochs", "canonical_source_writer_sessions",
+    "canonical_source_custody_challenges", "canonical_source_custody_responses",
+    "canonical_source_migrations",
+})
+_CANONICAL_SOURCE_PREFIXES = ("canonical_memory_", "canonical_source_")
+
+
+def _require_cold_collection(name: str) -> None:
+    """Validate before any DB/shard access; never normalize a namespace."""
+    if type(name) is not str:
+        raise ValueError("Invalid cold-storage collection name")
+    try:
+        valid = (0 < len(name) <= 255 and name == name.strip()
+                 and len(name.encode("utf-8", "strict")) <= 255
+                 and not any(ord(ch) < 32 or ord(ch) == 127 or ch in "/\\" for ch in name))
+    except UnicodeError:
+        valid = False
+    if not valid:
+        raise ValueError("Invalid cold-storage collection name")
+    if name in CANONICAL_SOURCE_COLLECTIONS or name.startswith(_CANONICAL_SOURCE_PREFIXES):
+        raise ValueError("Canonical source collections cannot use cold storage")
+
+
+def _cold_collection_candidate(name: object) -> bool:
+    """Skip reserved/malformed registry entries without probing their data."""
+    try:
+        _require_cold_collection(name)
+    except ValueError:
+        return False
+    return True
+
+
 # Mongo handles stay unset until the first cold-storage operation. Importing
 # this module must not select a server or create indexes.
 _db_handle = None
@@ -126,11 +166,13 @@ PROTECTED = {
 
 
 def _shard_name(coll: str) -> str:
+    _require_cold_collection(coll)
     return f"{SHARD_PREFIX}{coll}"
 
 
 def _iter_coll(coll_name: str, batch_size: int = 2000) -> Iterator[dict]:
     """Stream docs out of a Mongo collection, stripping _id to plain dicts."""
+    _require_cold_collection(coll_name)
     _db, _registry = _handles()
     del _registry
     cur = _db[coll_name].find({}, batch_size=batch_size)
@@ -151,11 +193,13 @@ def freeze(
 
     drop_after=True : drop the collection to reclaim Mongo storage (recommended)
     compact=True    : run Mongo compact to release WiredTiger space to OS
-    force=True      : allow freezing PROTECTED collections
+    force=True      : allow freezing hot-data PROTECTED collections only;
+                      canonical source namespaces are always denied
     """
-    _db, _registry = _handles()
+    _require_cold_collection(name)
     if not force and name in PROTECTED:
         raise ValueError(f"Collection '{name}' is protected; pass force=True to override")
+    _db, _registry = _handles()
 
     if name not in _db.list_collection_names():
         return {"name": name, "status": "missing", "rows": 0}
@@ -228,6 +272,7 @@ def freeze(
 
 def thaw(name: str, *, batch_size: int = 2000, mark_hot: bool = True) -> dict:
     """Restore a frozen collection back into Mongo (idempotent)."""
+    _require_cold_collection(name)
     _db, _registry = _handles()
     # Already live?
     if name in _db.list_collection_names() and _db[name].estimated_document_count() > 0:
@@ -301,6 +346,7 @@ def cold_query(name: str, filter: dict | None = None, limit: int = 50, offset: i
 
 def heat_touch(name: str, hydrate: bool = True) -> None:
     """Record an access, optionally thawing the collection."""
+    _require_cold_collection(name)
     _db, _registry = _handles()
     _registry.update_one(
         {"name": name},
@@ -318,9 +364,12 @@ def evictor_tick(ttl: int = COLD_TTL_SEC, max_freeze: int = 10) -> dict:
     frozen = 0
     candidates: list[str] = []
     for reg in _registry.find({"hot": True, "locked": {"$ne": True}}):
+        name = reg.get("name")
+        if not _cold_collection_candidate(name):
+            continue
         la = reg.get("last_accessed", 0)
         if la and now - la > ttl:
-            candidates.append(reg["name"])
+            candidates.append(name)
     for name in candidates[:max_freeze]:
         try:
             freeze(name, drop_after=True, compact=False, force=True)
@@ -331,9 +380,11 @@ def evictor_tick(ttl: int = COLD_TTL_SEC, max_freeze: int = 10) -> dict:
     # Purge phantom re-creations: collections in registry as frozen but
     # now exist in Mongo with 0 docs (recreated by startup indexes/seeders).
     phantoms = 0
-    live = set(_db.list_collection_names())
+    live = {name for name in _db.list_collection_names() if _cold_collection_candidate(name)}
     for reg in _registry.find({"status": {"$in": ["frozen", "dropped_empty"]}}):
-        name = reg["name"]
+        name = reg.get("name")
+        if not _cold_collection_candidate(name):
+            continue
         if name not in live:
             continue
         try:
@@ -359,6 +410,8 @@ def freeze_all(
     all_names = _db.list_collection_names()
     work: list[tuple[str, int]] = []
     for n in all_names:
+        if not _cold_collection_candidate(n):
+            continue
         if skip_protected and n in PROTECTED:
             continue
         if n.startswith(SHARD_PREFIX):

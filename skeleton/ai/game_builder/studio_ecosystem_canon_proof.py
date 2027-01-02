@@ -32,6 +32,83 @@ def _text(value: object) -> str:
     return value
 
 
+def canon_scene_view(documents: Mapping[str, Any]) -> tuple[dict, dict, bool]:
+    """Bind the two original three-act templates without rewriting quest sources.
+
+    The guide or witness frames discovery and restoration. The opposing NPC
+    owns the dispute. These are staging roles only, never evidence of speech.
+    Require the full original ordering before assigning any positional IDs.
+    """
+    narrative, scene = documents["narrative"], documents["scene"]
+    canon = narrative.get("canon")
+    if type(canon) is not dict or not ({"causal_order", "no_unresolved_plot_threads"} & canon.keys()):
+        return narrative, scene, False
+
+    cast, quest = documents["cast"], documents["quest"]
+    project = narrative.get("project_id")
+    if (project != f"studio_{narrative.get('genre')}_{narrative.get('biome')}"
+            or any(part.get("project_id") != project
+                   or part.get("genre") != narrative.get("genre")
+                   or part.get("biome") != narrative.get("biome")
+                   or part.get("release_certified") is not False
+                   or part.get("schema") != f"skeleton.game_builder.studio_ecosystem.{key}.v1"
+                   for key, part in (("cast", cast), ("scene", scene),
+                                     ("quest", quest), ("narrative", narrative)))):
+        raise StudioQuestError("inconsistent legacy canon ownership")
+
+    if "causal_order" in canon:
+        order = ["arrival", "dispute", "repair"]
+        stages = order
+        actors = ["guide", "antagonist"]
+        stage_key, site_key = "quest", "location"
+        episode_keys = {"id", "location", "quest", "trigger", "objects"}
+        continuity = scene.get("continuity")
+        if (set(canon) != {"landmark", "critical_resource", "causal_order", "continuity_review_required"}
+                or canon["causal_order"] != order or type(continuity) is not dict
+                or set(continuity) != {"state_keys", "carry_forward"}
+                or "cross_scene_state" in scene or "stages" in quest):
+            raise StudioQuestError("ambiguous legacy causal order")
+    else:
+        order = ["arrival", "negotiation", "restoration"]
+        stages = ["survey", "mediate", "deliver"]
+        actors = ["witness", "rival"]
+        stage_key, site_key = "quest_stage", "setting"
+        episode_keys = {"id", "setting", "quest_stage", "environmental_trigger", "interactive_objects"}
+        continuity = {"state_keys": scene.get("cross_scene_state")}
+        if (set(canon) != {"immutable_location", "critical_resource", "no_unresolved_plot_threads"}
+                or "continuity" in scene or "stage_graph" in quest):
+            raise StudioQuestError("ambiguous legacy continuity")
+
+    beats, episodes = narrative.get("plot_beats"), scene.get("episode_plan")
+    hero, support = cast.get("protagonist"), cast.get("support")
+    states = continuity["state_keys"]
+    if (type(hero) is not dict or hero.get("id") != "hero"
+            or type(support) is not list or any(type(npc) is not dict for npc in support)
+            or [npc.get("id") for npc in support] != actors
+            or type(states) is not list or not states or any(type(k) is not str or not k for k in states)
+            or len(set(states)) != len(states)
+            or type(episodes) is not list or type(beats) is not list
+            or len(episodes) != 3 or len(beats) != 3):
+        raise StudioQuestError("invalid legacy cast, state or acts")
+    linked = []
+    speakers = (actors[0], actors[1], actors[0])
+    for index, (episode, beat) in enumerate(zip(episodes, beats, strict=True)):
+        if (type(episode) is not dict or set(episode) != episode_keys
+                or episode["id"] != order[index] or episode[stage_key] != stages[index]
+                or type(beat) is not dict or set(beat) != {"act", "name", "cause", "effect"}
+                or type(beat["act"]) is not int or beat["act"] != index + 1):
+            raise StudioQuestError("ambiguous legacy scene or beat order")
+        linked.append({**episode, "quest_stage": stages[index], "site": _text(episode[site_key]),
+                       "dialogue_hook": speakers[index]})
+
+    return (
+        {**narrative, "canon": {**canon, "era_order": order, "critical_characters": ["hero", *actors]},
+         "plot_beats": [{**beat, "id": sid} for beat, sid in zip(beats, order, strict=True)]},
+        {**scene, "episode_plan": linked, "continuity": {**continuity, "canonical_order": order}},
+        True,
+    )
+
+
 def audit_canon_source(documents: Mapping[str, Any], *, authorized: bool) -> dict[str, object]:
     """Check era/scene/quest/cast consistency and explicit ending obligations."""
     if authorized is not True:
@@ -48,7 +125,8 @@ def audit_canon_source(documents: Mapping[str, Any], *, authorized: bool) -> dic
     source_digest = sha256(raw).hexdigest()
     program = compile_quest_program(documents)
     story = story_source(documents)
-    narrative, cast, scene = (sections[name] for name in ("narrative", "cast", "scene"))
+    narrative, scene, _ = canon_scene_view(sections)
+    cast = sections["cast"]
     episodes = scene.get("episode_plan")
     beats = narrative.get("plot_beats")
     canon = narrative.get("canon")

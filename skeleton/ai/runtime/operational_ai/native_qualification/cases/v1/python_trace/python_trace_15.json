@@ -3,14 +3,14 @@
   "id": "python_trace_15",
   "domain": "python_trace",
   "severity": "high",
-  "objective": "Measure Python program interpretation and finite logical inference python_trace case 15",
+  "objective": "Trace a negative slice step in Python.",
   "steps": [
     {
-      "prompt": "Mentally run this Python 3 program without executing external code. Return exactly what the print call emits on one line. Program:\ntext = \"planet\"\nprint(text[2:5])",
+      "prompt": "Mentally trace this Python 3 program without running it. Reply only with the single line printed by the program.\ntext = \"orchard\"\nprint(text[::-2])",
       "checks": [
         {
           "kind": "exact",
-          "expected": "ane"
+          "expected": "daco"
         }
       ],
       "intermediate": false

@@ -40,7 +40,7 @@ jobs:
           python -m pip install --disable-pip-version-check
           -e ".[dev]"
           "httpx==0.28.1"
-          "bcrypt==4.3.0"
+          "bcrypt>=5.0.0,<6"
           "PyJWT==2.14.0"
 
       - name: Compile REL-01 contracts

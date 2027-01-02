@@ -5,12 +5,11 @@ No symlink paths, hardlink aliases, truncation, overwrite or provider fallback.
 """
 from __future__ import annotations
 from pathlib import Path
+from ..model.gguf.file_guard import is_artifact_path, open_private_artifact_root, private_artifact_file
 import os
 import hashlib
-import stat
 
 from skeleton.ai.model_runtime.native_llm_runtime import NativeLLMRuntime
-from ..model.gguf.file_guard import open_trusted_root,regular_beneath
 from .canonical import encode,bytes_sha,require_sha
 from .errors import reject
 
@@ -18,19 +17,12 @@ MAX_BYTES=256000000
 
 
 def _root(directory:Path,*,create:bool)->int:
-    if type(directory) is not Path or not directory.is_absolute():
+    if not is_artifact_path(directory):
         reject("store-absolute-path")
-    if create:
-        directory.mkdir(mode=0o700,parents=False,exist_ok=True)
     try:
-        fd=open_trusted_root(directory)
-    except (OSError,ValueError):
+        return open_private_artifact_root(directory, create=create)
+    except (OSError, ValueError):
         reject("store-parent-custody")
-    st=os.fstat(fd)
-    if not stat.S_ISDIR(st.st_mode) or st.st_mode&0o077 or st.st_uid!=os.geteuid():
-        os.close(fd)
-        reject("store-private-directory")
-    return fd
 
 
 def _exclusive(fd:int,name:str,data:bytes)->None:
@@ -63,6 +55,8 @@ def publish(
         reject("store-artifact-kind")
     if training_receipt_sha256 is not None:
         require_sha(training_receipt_sha256,"training-receipt")
+    if kind=="untrained-genesis" and training_receipt_sha256 is not None:
+        reject("store-genesis-training-receipt")
     if kind=="sft-candidate" and training_receipt_sha256 is None:
         reject("store-candidate-requires-training")
     restored=NativeLLMRuntime.restore_json(checkpoint.decode("utf-8"))
@@ -119,7 +113,7 @@ def read(directory:Path,expected_sha256:str,*,max_bytes:int=MAX_BYTES)->bytes:
             reject("store-byte-ceiling")
         h=hashlib.sha256()
         segments=[]
-        with regular_beneath(root,leaf,st.st_size) as child:
+        with private_artifact_file(root,leaf,st.st_size) as child:
             remain=st.st_size
             while remain:
                 part=os.read(child,min(65536,remain))
@@ -137,14 +131,26 @@ def read(directory:Path,expected_sha256:str,*,max_bytes:int=MAX_BYTES)->bytes:
         manifest_st=os.stat(manifest_leaf,dir_fd=root,follow_symlinks=False)
         if not 1<=manifest_st.st_size<=8192:
             reject("store-manifest-size")
-        with regular_beneath(root,manifest_leaf,manifest_st.st_size) as child:
+        with private_artifact_file(root,manifest_leaf,manifest_st.st_size) as child:
             manifest_raw=os.read(child,8193)
+            if len(manifest_raw) != manifest_st.st_size:
+                reject("store-manifest-length")
         from .canonical import decode
         metadata=decode(manifest_raw)
         if type(metadata) is not dict or metadata.get("checkpoint_sha256")!=expected_sha256:
             reject("store-manifest-mismatch")
-        if metadata.get("release_certified") is not False:
+        if (metadata.get("release_certified") is not False
+                or metadata.get("production_authorized") is not False):
             reject("store-manifest-release-fraud")
+        if metadata.get("schema") != "skeleton.native-supervised.artifact-manifest.v1":
+            reject("store-manifest-schema")
+        require_sha(metadata.get("source_sha256"), "source")
+        kind = metadata.get("kind")
+        receipt = metadata.get("training_receipt_sha256")
+        if kind == "sft-candidate":
+            require_sha(receipt, "training-receipt")
+        elif kind != "untrained-genesis" or receipt is not None:
+            reject("store-manifest-kind")
         content=b"".join(segments)
         native=NativeLLMRuntime.restore_json(content.decode("utf-8"))
         if native.model_digest!=metadata.get("model_sha256"):

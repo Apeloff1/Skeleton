@@ -61,7 +61,7 @@ function invalidateSessionReads(abortPending = true): void {
 
 /** Only the configured application backend's API namespace receives the JWT.
  * The shared-origin /api/v1 engine namespace keeps its own authority boundary;
- * conversation persistence is the documented backend exception. */
+ * conversations and delivery operations have explicit backend locations. */
 function trustedBackendApi(url: string): boolean {
   try {
     const backend = new URL(BACKEND);
@@ -76,8 +76,10 @@ function trustedBackendApi(url: string): boolean {
     if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return false;
     const engine = `${prefix}/v1`;
     const conversations = `${engine}/conversations`;
+    const core = `${engine}/core/`;
     return !(pathname === engine || pathname.startsWith(`${engine}/`))
-      || pathname === conversations || pathname.startsWith(`${conversations}/`);
+      || pathname === conversations || pathname.startsWith(`${conversations}/`)
+      || pathname.startsWith(core);
   } catch { return false; }
 }
 
@@ -168,6 +170,8 @@ interface RequestOpts {
   cacheKey?: string;
   cacheTtlMs?: number;
   maxResponseChars?: number;
+  /** Never forward a one-shot operation or its custom credentials to a redirect. */
+  rejectRedirects?: boolean;
   /** Parse bounded plain text without interpreting JSON-looking HTML. */
   responseType?: 'json' | 'text';
   /** Explicit opt-in only when server-side idempotent replay is verified. */
@@ -470,7 +474,7 @@ async function fetchInSession<T>(
       const { res, text, oversized } = await Promise.race([
         (async () => {
           const res = await fetch(url, {
-            method, headers, signal, redirect: session.redirect,
+            method, headers, signal, redirect: opts.rejectRedirects ? 'error' : session.redirect,
             body: body == null ? undefined : JSON.stringify(body),
           });
           const bounded = await readBoundedResponseText(res, maxResponseChars);

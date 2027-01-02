@@ -8,7 +8,7 @@ import { API_BASE as CANONICAL_API_BASE } from '../src/utils/apiBase';
  *   • Security  — audit ring, rate-limit state, error rate
  *   • Modals    — top modals by event count
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, ActivityIndicator,
   StyleSheet, SafeAreaView, RefreshControl, Platform,
@@ -29,9 +29,15 @@ export default function TelemetryRoute() {
   const log = useModalLogger('TelemetryRoute');
   const health = useBackendHealth(10_000);
   const [tab, setTab] = useState<Tab>('live');
-  const [data, setData] = useState<any>(null);
-  const [busy, setBusy] = useState(false);
-  const [, setFetchErr] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<{ tab: Tab; data: any; error: boolean } | null>(null);
+  const [pendingTab, setPendingTab] = useState<Tab | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const logger = useRef(log);
+  useEffect(() => { logger.current = log; }, [log]);
+  const current = snapshot?.tab === tab ? snapshot : null;
+  const data = current?.data ?? null;
+  const busy = pendingTab === tab;
+  const fetchErr = current?.error ?? false;
 
   const endpoint = {
     live:     '/api/telemetry/recent?limit=80',
@@ -41,24 +47,40 @@ export default function TelemetryRoute() {
   }[tab];
 
   const load = useCallback(async () => {
-    setBusy(true);
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setPendingTab(tab);
+    const timeout = setTimeout(() => controller.abort(), 10000);
     try {
-      const r = await fetch(`${BACKEND}${endpoint}`);
+      const r = await fetch(`${BACKEND}${endpoint}`, { signal: controller.signal });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
-      setData(j);
-      setFetchErr(null);
-    } catch (e: any) {
-      log.error(e);
-      setFetchErr(String(e?.message || e).slice(0, 100));
+      if (active.current === controller) setSnapshot({ tab, data: j, error: false });
+    } catch (e: unknown) {
+      if (active.current !== controller) return;
+      setSnapshot(previous => ({ tab, data: previous?.tab === tab ? previous.data : null, error: true }));
+      logger.current.error(e instanceof Error ? e : new Error('Telemetry request failed'));
     } finally {
-      setBusy(false);
+      clearTimeout(timeout);
+      if (active.current === controller) {
+        active.current = null;
+        setPendingTab(null);
+      }
     }
-  }, [endpoint, log]);
+  }, [endpoint, tab]);
 
-  useEffect(() => { load(); const id = setInterval(load, 5000); return () => clearInterval(id); }, [load]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { log.action('tab_change', { tab }); setData(null); setFetchErr(null); }, [tab]);
+  useEffect(() => {
+    void load();
+    const id = setInterval(load, 5000);
+    return () => {
+      clearInterval(id);
+      const controller = active.current;
+      active.current = null;
+      controller?.abort();
+    };
+  }, [load]);
+  useEffect(() => { logger.current.action('tab_change', { tab }); }, [tab]);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -79,6 +101,7 @@ export default function TelemetryRoute() {
         {(['live', 'sessions', 'security', 'modals'] as Tab[]).map(t => (
           <TouchableOpacity accessibilityRole="button"
             key={t}
+            accessibilityState={{ selected: tab === t }}
             onPress={() => { setTab(t); }}
             style={[styles.tab, tab === t && styles.tabActive]}
           >
@@ -92,10 +115,21 @@ export default function TelemetryRoute() {
         contentContainerStyle={{ padding: breathing.gutter }}
         refreshControl={<RefreshControl refreshing={busy} onRefresh={load} tintColor={palette.ink[200]} />}
       >
-        {tab === 'live' && <LiveView data={data} />}
-        {tab === 'sessions' && <SessionsView data={data} />}
-        {tab === 'security' && <SecurityView data={data} />}
-        {tab === 'modals' && <ModalsView data={data} />}
+        {fetchErr && (
+          <View style={styles.card}>
+            <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.eventTitle}>
+              {data ? 'Refresh failed. Showing last successful results.' : 'Unable to load telemetry.'}
+            </Text>
+            <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: busy }} disabled={busy} onPress={load} style={styles.tab}>
+              <Text style={styles.tabText}>Retry telemetry</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        {!current && <Text accessibilityLiveRegion="polite" style={styles.muted}>Loading telemetry…</Text>}
+        {data !== null && tab === 'live' && <LiveView data={data} />}
+        {data !== null && tab === 'sessions' && <SessionsView data={data} />}
+        {data !== null && tab === 'security' && <SecurityView data={data} />}
+        {data !== null && tab === 'modals' && <ModalsView data={data} />}
         <View style={{ height: 40 }} />
       </ScrollView>
     </SafeAreaView>

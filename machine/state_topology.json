@@ -1366,6 +1366,13 @@
     "recovery": "reconcile owned durable jobs and exact artifact identities without automatic inference replay; close drains the existing game worker before closing workspace authority",
     "ui": "explicit reviewed brief before submit; bounded status/history reads, exact immutable retry, availability and failures shown honestly, source ZIP size/hash verified before download; lock clears private form/history and pending callbacks",
     "qualification": "schema and source-control success never imply trained-model quality, native device qualification, distribution rights or competitor superiority",
+    "gameplay_sound": {
+      "consumer": "skeleton/forge/playable_runtime.py",
+      "canonical_owner": "skeleton/audio/original_synthesis.py",
+      "boundary": "Offline materialisation of six fixed CC0-1.0 effects. The existing design theme chooses a bounded tuning. No speech, downloaded assets, network, model or caller-selected paths.",
+      "artifact": "data/forge_sounds.json inside the existing UTF-8 source manifest. PCM is mono 8 kHz signed 16-bit little-endian. Maximum 32768 bytes including provenance.",
+      "state": "Per-run sound players and one session volume setting. Missing or malformed cues leave visual play, scoring and records intact."
+    },
     "player_progression_profile": {
       "canonical_owner": "skeleton/forge/playable_runtime.py",
       "schema": "skeleton.forge.save.v2",
@@ -1382,6 +1389,27 @@
       "isolation": "native qualification requires owned temporary child-only userdata; Linux XDG_DATA_HOME supported and checked before profile access; no global or HOME mutation; unsupported isolation cannot qualify native save/load",
       "authority": "derived game-local records contain no consent, credentials, execution grants, model policy or proof flags; no new app store, provider or promotion authority"
     }
+  },
+  "frontier_game_saves_2026_12_12": {
+    "status": "implementation-candidate",
+    "canonical_owner": "backend/core/game_frontier_authoring.py",
+    "http_owner": "backend/routes/game_frontier_authoring.py",
+    "gameplay_owner": "skeleton/kernel/game_save_plane.py",
+    "client_owner": "frontend/src/product/gameFrontierAuthoringClient.ts",
+    "frontend_owner": "frontend/src/features/Jeeves/GameFrontierAuthoringPanel.tsx",
+    "presentation": "Save and restore simulation inputs separately from editor source. A replay must rerun the existing reference simulation and compare receipts. Project or account changes invalidate in-flight responses. Simulation results cannot prove native engine execution.",
+    "persistence_owner": "skeleton/persistence/game_save_sqlite.py",
+    "interface": "Authenticated GET and POST under /api/game-frontier-authoring/projects/{project_id}/saves/{slot} and /replays/{stream}. Reads page existing receipts or frames. Writes validate closed payloads, increasing checkpoint sequences and replay identity.",
+    "authority": "The existing project source check and role gate precede access. Viewers read, editors write. Partition records by tenant, actor, project and slot or stream. A checkpoint or replay cannot grant project access or commit source revisions.",
+    "storage": "Use the existing GF-B SQLite adapter in the backend data directory. SKELETON_GAME_SAVE_DB is a server-side path override. Keep checkpoint and replay state separate from editor revisions, memory and model authority.",
+    "limits": "At most 1 MiB per payload, 64 sections, 10000 receipts and 500 receipts per page. Keep eight checkpoints per slot. Limit replay batches to 4096 frames, pages to 512, context to 64 and streams to 65536 frames or 16 MiB. Reject conflicts and invalid ranges. No inference or new service.",
+    "recovery": "Commit durably before acknowledging writes. Roll back failed transactions, verify stored content on read, and preserve prior SQLite records on restart or application rollback.",
+    "acceptance": [
+      "authenticated save and paged restore",
+      "replay conflict and range checks",
+      "closed body, role and cross-project denial",
+      "restart, integrity and failed-write recovery"
+    ]
   },
   "frontier_authoring_retry_2026_11_27": {
     "status": "implementation-candidate",
@@ -1421,5 +1449,35 @@
     "effects": "read-only source audit; no storage admission, source mutation, transfer application, model call, provider, native engine execution, new collection or physical store",
     "failure": "deny unauthenticated or foreign ownership, malformed or out-of-bounds proposals, stale source interpretation and divergent independent replay; never replace strict protocol validation with a stub",
     "qualification": "source_reference_only true, native_engine_executed false, transport_actions_applied false and release_certified false; source connectivity is not a native Godot journey or competitive-quality qualification"
+  },
+  "guarded_local_stack_v2_2026_11_27": {
+    "contract": "machine/ai_app_construction.json#guarded_local_stack_v2_2026_11_27",
+    "status": "construction-in-progress",
+    "activation_authorized_by_declaration": false,
+    "local_only": true,
+    "existing_planes": [
+      "model-provider",
+      "prompt-context",
+      "memory",
+      "retrieval",
+      "data-persistence",
+      "security-safety",
+      "application-api",
+      "engine-api",
+      "operator-control",
+      "deployment-release"
+    ],
+    "physical_store": "mongo",
+    "shared_epoch_and_custody_collections": [
+      "canonical_source_epochs",
+      "canonical_source_writer_sessions",
+      "canonical_source_custody_challenges",
+      "canonical_source_custody_responses",
+      "canonical_source_migrations"
+    ],
+    "retained_source_namespaces": "explicit deployment bindings preserve current application and engine source databases",
+    "migration_and_new_actor": "Fresh isolated namespaces require proven new deployment custody. Upgrades preserve all source databases/data, inventory actual scopes, require backup/restore references and verifiable old-process/credential/session retirement, initialize absent epochs create-only and quarantine uncertain records. No caller quiescent boolean, heartbeat-only proof, automatic WRITING reset, merge or lease takeover. Explicit authenticated onboarding, not source reads, may create an initial epoch only for an admitted new identity after deployment migration, with no pre-existing canonical data and no existing/malformed/writing epoch; concurrency remains create-only.",
+    "reviewer_secrets": "existing operator secret filesystem owner; separate private reviewer role mounts",
+    "vector_authority": "derived only; real /data service; canonical source checked after retrieval"
   }
 }

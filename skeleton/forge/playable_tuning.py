@@ -4,7 +4,7 @@ Only explicit slider edits tune a prototype. Untouched sliders keep the
 original generated source byte-for-byte unchanged; GameForge's existing
 10-axis tensor remains the sole authority for all other build planning.
 
-Supported direct effects:
+Historical cockpit v1 direct effects:
   tempo -> player movement speed (all 8)
   risk -> extraction heat, racing deadline, stealth detection radius
   scarcity -> survival hydration depletion
@@ -12,6 +12,9 @@ Supported direct effects:
   grind -> racing lap count, arena waves, factory shipment quota
   opacity -> puzzle switch hints and stealth danger-zone visibility
 
+Canonical operator edits preserve the current extraction heat and pickup
+curves, combat contact damage, attack range and wave count, plus pipeline
+quota, interaction radius and time budget. Both use the same emitter.
 Other axes remain in the canonical tensor and are explicitly identified as
 not yet connected to a native mini-game mechanic; they are never silently
 reinterpreted as a different kind of player control.
@@ -23,12 +26,10 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+from skeleton.context.tensor import AXES
+
 SCHEMA = "skeleton.gameforge.playable_tuning.v1"
 SOURCE_PATH = "data/playable_tuning.json"
-_AXES = frozenset((
-    "risk", "tempo", "lethality", "opacity", "scarcity",
-    "agency", "spectacle", "intimacy", "grind", "authorial",
-))
 
 
 def _fixed(value: float, digits: int = 2) -> float:
@@ -50,6 +51,7 @@ def compile_playable_tuning(
     speed: float,
     player: str,
     loop: str,
+    operator: bool = False,
 ) -> tuple[str, str, dict[str, Any] | None]:
     """Compile controlled scalar tuning into real Godot source, if edited.
 
@@ -63,13 +65,14 @@ def compile_playable_tuning(
     if not source_axes:
         return player, loop, None
 
+    current = operator and name in {"extraction", "combat_loop", "pipeline"}
     axes: dict[str, float] = {}
     for key, value in source_axes.items():
-        if type(key) is not str or key not in _AXES:
+        if type(key) is not str or key not in AXES:
             raise ValueError("unsupported playable tuning axis")
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("playable tuning axes must be finite and in [0,1]")
-        axes[key] = _fixed(float(value))
+        axes[key] = float(value) if current else _fixed(float(value))
     axes = dict(sorted(axes.items()))
 
     effects: dict[str, float] = {}
@@ -85,9 +88,24 @@ def compile_playable_tuning(
         effects["player.speed"] = effective
         used.add("tempo")
 
-    if "risk" in axes and name == "extraction":
-        # Risk 0.5 is neutral, 0 lowers heat pressure, 1 raises it.
-        effective = _fixed(6.0 * (0.75 + 0.5 * axes["risk"]))
+    if current and "agency" in axes:
+        key, baseline, start, span = {
+            "extraction": ("PICKUP_RADIUS", 12.0, 8.0, 12.0),
+            "combat_loop": ("ATTACK_RANGE", 24.0, 16.0, 24.0),
+            "pipeline": ("RADIUS", 12.0, 8.0, 12.0),
+        }[name]
+        effective = _fixed(start + span * axes["agency"])
+        loop = _replace_exact(loop, f"const {key} := {baseline}", f"const {key} := {effective:.2f}")
+        effects[f"{name}.{key.lower()}"] = effective
+        used.add("agency")
+
+    if current and "risk" in axes and name == "pipeline":
+        frames = round(3600 * (1.5 - 0.5 * axes["risk"]))
+        loop = _replace_exact(loop, "const MAX_FRAMES := 3600", f"const MAX_FRAMES := {frames}")
+        effects["pipeline.max_frames"] = frames
+        used.add("risk")
+    elif "risk" in axes and name == "extraction":
+        effective = _fixed(3.0 + 7.0 * axes["risk"] if current else 6.0 * (0.75 + 0.5 * axes["risk"]))
         loop = _replace_exact(
             loop, "const HEAT_PER_SECOND := 6.0",
             f"const HEAT_PER_SECOND := {effective:.2f}",
@@ -112,7 +130,12 @@ def compile_playable_tuning(
         effects["stealth.detection_radius"] = effective
         used.add("risk")
 
-    if "scarcity" in axes and name == "survival":
+    if current and "scarcity" in axes and name == "extraction":
+        effective = _fixed(120.0 - 50.0 * axes["scarcity"])
+        loop = _replace_exact(loop, "const HEAT_LIMIT := 100.0", f"const HEAT_LIMIT := {effective:.2f}")
+        effects["extraction.heat_limit"] = effective
+        used.add("scarcity")
+    elif "scarcity" in axes and name == "survival":
         effective = _fixed(2.0 * (0.5 + axes["scarcity"]))
         loop = _replace_exact(
             loop, "const DRAIN_PER_SECOND := 2.0",
@@ -121,7 +144,12 @@ def compile_playable_tuning(
         effects["survival.hydration_drain_per_second"] = effective
         used.add("scarcity")
 
-    if "lethality" in axes and name == "combat_loop":
+    if current and "lethality" in axes and name == "combat_loop":
+        damage = 1 + int(4.0 * axes["lethality"] + 0.5)
+        loop = _replace_exact(loop, "const CONTACT_DAMAGE := 1", f"const CONTACT_DAMAGE := {damage}")
+        effects["combat_loop.contact_damage"] = damage
+        used.add("lethality")
+    elif "lethality" in axes and name == "combat_loop":
         effective = int(round(100 * (1.25 - 0.5 * axes["lethality"])))
         loop = _replace_exact(
             loop, "var player_hp: int = 100",
@@ -131,10 +159,9 @@ def compile_playable_tuning(
         used.add("lethality")
 
     if "grind" in axes:
-        # A bounded progression-depth axis changes the *real* win condition,
-        # not only its HUD copy. 0.5 is the original challenge length.
+        # Preserve the older cockpit progression curves for direct replay.
         if name == "combat_loop":
-            waves = 2 + round(2 * axes["grind"])
+            waves = 2 + (int(3 * axes["grind"] + 0.5) if current else round(2 * axes["grind"]))
             loop = _replace_exact(loop, "const WAVES := 3", f"const WAVES := {waves}")
             effects["combat_loop.waves"] = float(waves)
             used.add("grind")
@@ -144,7 +171,7 @@ def compile_playable_tuning(
             effects["racing.goal_laps"] = float(laps)
             used.add("grind")
         elif name == "pipeline":
-            quota = 2 + round(4 * axes["grind"])
+            quota = 2 + (int(6 * axes["grind"] + 0.5) if current else round(4 * axes["grind"]))
             loop = _replace_exact(loop, "const QUOTA := 4", f"const QUOTA := {quota}")
             effects["pipeline.shipment_quota"] = float(quota)
             used.add("grind")
@@ -169,6 +196,7 @@ def compile_playable_tuning(
     return player, loop, {
         "schema": SCHEMA,
         "mode": name,
+        **({"mapping": "operator_axes"} if current else {}),
         "axes": axes,
         "applied": dict(sorted(effects.items())),
         "mapped_axes": sorted(used),

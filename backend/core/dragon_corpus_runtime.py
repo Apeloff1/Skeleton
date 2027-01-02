@@ -62,7 +62,8 @@ async def _bounded(work):
     return await asyncio.shield(task)
 
 
-async def release_call(scope,operation,*args,**kwargs):
+async def release_call(scope,operation,/,*args,**kwargs):
+    """Keep the method positional so kwargs can carry the caller’s operation ID."""
     if operation not in {"enqueue","status"}:
         raise ValueError("release operation")
     def work():
@@ -260,7 +261,8 @@ async def pulse_lead_graph():
         return {"held":True,"reason":"lead_store_unavailable","network_executed":False}
 
 
-async def lead_graph_call(scope,operation,*args,**kwargs):
+async def lead_graph_call(scope,operation,/,*args,**kwargs):
+    """Keep the method positional so kwargs can carry the caller’s operation ID."""
     from core.dragon_lead_graph import LeadGraph
     if operation not in {"configure","status","page","edges","begin","snapshot","append","seal","revoke","review","review_batch","dataset_candidates","register_target","bundle_status","enable_bundle"}:
         raise ValueError("lead graph operation")

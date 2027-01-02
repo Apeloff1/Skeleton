@@ -6,15 +6,15 @@ import {
   controlForgeBuild, createForgeProject, downloadForgeBuild, forgeJobTerminal,
   getForgeBuild, getForgeProject, listForgeBuilds, listForgeProjects, savedForgeRequestKey,
   sourceOnlyForgeRequest, submitForgeBuild,
-  ForgeClientError,
+  ForgeClientError, matchesForgeSubmission, verifyForgeContinuation, type ForgeSubmissionRef,
   type ForgeProject, type ForgeProjectDetail, type SavedForgeJob, type SavedForgeRequest,
 } from '../durableForgeClient';
 import type { RunRequest } from '../types';
 import { Banner, Button, Card, SectionTitle, StatusPill } from './primitives';
 import ForgeRunPanel from './ForgeRunPanel';
+import SourceDraftPanel from './SourceDraftPanel';
+import { matchesSourceReview, sourceEditorKey, sourceReviewKey } from '../sourceDraft';
 import { C } from './theme';
-
-type PendingBuild = { key: string; projectId: string; run: SavedForgeRequest };
 
 export async function shareSavedForgeZip(
   bytes: Uint8Array, jobId: string, current: () => boolean,
@@ -52,8 +52,8 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
   const [name, setName] = React.useState('');
   const [projectQuery, setProjectQuery] = React.useState('');
   const [projectLimit, setProjectLimit] = React.useState(12);
-  const [sourceAcknowledged, setSourceAcknowledged] = React.useState(false);
-  const [savedBrief, setSavedBrief] = React.useState<SavedForgeRequest | null>(null);
+  const [savedBrief, setSavedBrief] = React.useState<SavedForgeJob | null>(null);
+  const [protectEdits, setProtectEdits] = React.useState(false);
   const [busy, setBusy] = React.useState('');
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
@@ -61,14 +61,14 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
   const alive = React.useRef(true);
   const sequence = React.useRef(0);
   const actionController = React.useRef<AbortController | null>(null);
-  const pending = React.useRef<PendingBuild | null>(null);
+  const pending = React.useRef<ForgeSubmissionRef | null>(null);
   const pendingCreate = React.useRef<{ key: string; name: string } | null>(null);
   const visible = React.useRef<{ projectId: string | null; jobId: string | null }>({ projectId: null, jobId: null });
   const adoptJob = (next: SavedForgeJob | null) => {
     visible.current.jobId = next?.job_id || null;
     if (next) visible.current.projectId = next.project_id;
     setJob(next);
-    if (next && pending.current?.projectId === next.project_id && pending.current.key === next.request_id) {
+    if (next && pending.current && matchesForgeSubmission(next, pending.current)) {
       pending.current = null; setUncertain(false);
       setNotice('The original saved submission was recovered. No second build was requested.');
     }
@@ -80,7 +80,7 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
       sequence.current++; actionController.current?.abort(); pending.current = null; pendingCreate.current = null;
       visible.current = { projectId: null, jobId: null };
       setProjects([]); setDetail(null); setJob(null); setSavedBrief(null); setName(''); setProjectQuery(''); setProjectLimit(12);
-      setSourceAcknowledged(false); setUncertain(false); setBusy(''); setError(null); setNotice(null);
+      setUncertain(false); setBusy(''); setError(null); setNotice(null);
       setScope(getAuthEpoch());
     });
     return () => { alive.current = false; sequence.current++; actionController.current?.abort(); unsubscribe(); };
@@ -110,13 +110,9 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
     if (!current()) return;
     visible.current.projectId = next.project.project_id;
     setDetail(next); adoptJob(next.builds[0] || null); setSavedBrief(null); setError(null);
-    if (pending.current?.projectId === projectId) {
-      const recovered = next.builds.find(row => row.request_id === pending.current!.key);
-      if (recovered) {
-        adoptJob(recovered); pending.current = null; setUncertain(false);
-        setNotice('The original saved submission was recovered. No second build was requested.');
-      }
-    }
+    const original = pending.current;
+    const recovered = original && next.builds.find(row => matchesForgeSubmission(row, original));
+    if (recovered) adoptJob(recovered);
   });
 
   React.useEffect(() => {
@@ -128,7 +124,7 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
     const started = Date.now();
     const observe = async () => {
       try {
-        const next = await getForgeBuild(job.project_id, job.job_id, controller.signal);
+        const next = verifyForgeContinuation(job, await getForgeBuild(job.project_id, job.job_id, controller.signal));
         if (!sameView()) return;
         failures = 0;
         if (forgeJobTerminal(next)) {
@@ -174,12 +170,18 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
       throw reason;
     }
   });
-  const submit = () => act('submit', async (signal, current) => {
+  const submit = (selected: RunRequest | SavedForgeRequest, review: string) => act('submit', async (signal, current) => {
     if (!detail) throw new Error('Create or open a saved source project first.');
     if (pending.current) throw new Error('Check the original uncertain submission before starting another build.');
-    const run = sourceOnlyForgeRequest(savedBrief || request, sourceAcknowledged);
+    if (scope !== getAuthEpoch()) throw new Error('The account changed. Select your project again.');
+    const run = sourceOnlyForgeRequest(selected, review === sourceReviewKey(detail.project, scope, selected));
     const fresh = await getForgeProject(detail.project.project_id, signal);
-    const admission = { key: savedForgeRequestKey(), projectId: fresh.project.project_id, run };
+    if (!current() || scope !== getAuthEpoch()) return;
+    if (!matchesSourceReview(detail.project, fresh.project)) {
+      setDetail(fresh); setSavedBrief(null); adoptJob(fresh.builds[0] || null);
+      throw new Error('The project changed. Review the current version before starting a source build.');
+    }
+    const admission = { key: savedForgeRequestKey(), projectId: fresh.project.project_id, version: fresh.project.version };
     pending.current = admission;
     try {
       const next = await submitForgeBuild(fresh.project, run, admission.key, signal);
@@ -201,13 +203,18 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
   });
   const check = () => act('check', async (signal, current) => {
     if (!detail) return;
-    const next = await getForgeProject(detail.project.project_id, signal);
     const original = pending.current;
-    const recovered = original ? next.builds.find(row => row.request_id === original.key) : job ? next.builds.find(row => row.job_id === job.job_id) : next.builds[0];
+    const next = await getForgeProject(original?.projectId ?? detail.project.project_id, signal);
+    const recovered = original ? next.builds.find(row => matchesForgeSubmission(row, original))
+      : job ? next.builds.find(row => row.job_id === job.job_id) : next.builds[0];
     if (!current()) return;
+    if (next.project.project_id !== detail.project.project_id) {
+      visible.current.projectId = next.project.project_id;
+      adoptJob(null); setSavedBrief(null);
+    }
     setDetail(next);
     if (recovered) {
-      adoptJob(recovered); pending.current = null; setUncertain(false);
+      adoptJob(!original && job ? verifyForgeContinuation(job, recovered) : recovered);
       setNotice('The original saved receipt was read without starting a build.');
     } else if (original) setNotice('The original request is not yet visible. Keep its identity and check again; no second build was submitted.');
   });
@@ -224,24 +231,23 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
       return { ...previous, builds: merged, next_cursor: page.next_cursor };
     });
     const original = pending.current;
-    const recovered = original?.projectId === projectId ? merged.find(row => row.request_id === original.key) : null;
+    const recovered = original?.projectId === projectId ? merged.find(row => matchesForgeSubmission(row, original)) : null;
     if (recovered) adoptJob(recovered);
   });
   const control = (action: 'cancel' | 'resume') => act(action, async (signal, current) => {
     if (!job) return;
-    const next = await controlForgeBuild(job.project_id, job.job_id, action, signal);
+    const next = verifyForgeContinuation(job, await controlForgeBuild(job.project_id, job.job_id, action, signal));
     if (current()) { setJob(next); setNotice(action === 'cancel' ? 'Cancellation requested. A committed source archive remains the original result.' : 'Exact prepared source publication resumed. Model generation was not requested.'); }
   });
   const download = () => act('download', async (signal, current) => {
     if (!job) return;
-    const exact = await getForgeBuild(job.project_id, job.job_id, signal);
+    const exact = verifyForgeContinuation(job, await getForgeBuild(job.project_id, job.job_id, signal));
     const bytes = await downloadForgeBuild(exact, signal);
     if (!current()) return;
     await shareSavedForgeZip(bytes, exact.job_id, current);
     if (current()) setNotice('The original source ZIP passed its byte-count and SHA-256 checks. Extract it and open project.godot in Godot.');
   });
 
-  const selectedRequest = savedBrief || request;
   const active = !!job && !forgeJobTerminal(job);
   const filteredProjects = projects.filter(project => (project.name + ' ' + project.project_id).toLowerCase().includes(projectQuery.trim().toLowerCase()));
   return (
@@ -256,7 +262,7 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
           <Button label="Refresh saved projects" tone="ghost" compact onPress={() => void refresh()} busy={busy === 'refresh'} disabled={!!busy} testID="forge-library-refresh" />
           {filteredProjects.slice(0, projectLimit).map(project => <Button key={project.project_id} label={project.name}
             tone={detail?.project.project_id === project.project_id ? 'secondary' : 'ghost'} compact
-            onPress={() => void openProject(project.project_id)} disabled={!!busy} testID={`forge-project-${project.project_id}`} />)}
+            onPress={() => void openProject(project.project_id)} disabled={!!busy || protectEdits} testID={`forge-project-${project.project_id}`} />)}
         </View>
         {filteredProjects.length > projectLimit ? <Button label="Show more saved projects" tone="ghost" compact
           onPress={() => setProjectLimit(value => value + 12)} testID="forge-projects-more" /> : null}
@@ -268,25 +274,21 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
           style={st.input} testID="forge-project-name" />
         {pendingCreate.current ? <Text style={st.muted}>Uncertain original creation: {pendingCreate.current.name}. Recovery uses its exact original request; your edited name is preserved.</Text> : null}
         <Button label={pendingCreate.current ? 'Recover original project creation' : 'Create saved source project'}
-          onPress={() => void create()} disabled={!!busy || (!pendingCreate.current && !name.trim())} busy={busy === 'create'} testID="forge-project-create" />
+          onPress={() => void create()} disabled={!!busy || protectEdits || (!pendingCreate.current && !name.trim())} busy={busy === 'create'} testID="forge-project-create" />
       </Card>
       {error ? <Banner tone="bad" testID="forge-library-error">{error}</Banner> : null}
       {notice ? <Banner tone="idle" testID="forge-library-notice">{notice}</Banner> : null}
       {detail ? <Card label={detail.project.name}>
         <Text style={st.muted}>Saved project v{detail.project.version} · {detail.project.project_id}</Text>
-        <Text style={st.label}>{savedBrief ? 'Explicitly selected saved brief' : 'Current questionnaire'}</Text>
-        <Text style={st.copy}>{selectedRequest.vision || 'Describe your game in the questionnaire.'}</Text>
-        <Text style={st.muted}>Godot source · {selectedRequest.playable_archetype || selectedRequest.archetype} · {selectedRequest.era || 'Automatic era'}{selectedRequest.quest_content ? ` · ${selectedRequest.quest_length || 3} quest steps` : ''}</Text>
-        {savedBrief ? <Button label="Use current questionnaire instead" tone="ghost" compact onPress={() => setSavedBrief(null)} disabled={!!busy} /> : null}
-        <Button label={sourceAcknowledged ? '✓ Saved source-only scope reviewed' : 'Review: create source, run native tests separately'}
-          tone="ghost" compact onPress={() => setSourceAcknowledged(value => !value)} disabled={!!busy}
-          testID="forge-source-scope" />
-        <Button label="Start saved source build" onPress={() => void submit()}
-          disabled={!!busy || active || uncertain || !sourceAcknowledged || selectedRequest.target !== 'godot' || !selectedRequest.vision.trim()}
-          busy={busy === 'submit'} testID="forge-saved-build-start" />
-        {selectedRequest.target !== 'godot' ? <Text style={st.muted}>Select Godot in the questionnaire to use this source-build library.</Text> : null}
+        {savedBrief ? <Text style={st.muted}>Brief from build {savedBrief.job_id} · v{savedBrief.project_version}</Text> : null}
+        {protectEdits ? <Text style={st.muted}>Finish saving or close the editor before changing projects or briefs.</Text> : null}
+        <SourceDraftPanel key={sourceEditorKey(detail.project, scope, savedBrief)}
+          project={detail.project} epoch={scope} request={savedBrief?.brief ?? request} busy={busy}
+          onProtectEdits={setProtectEdits}
+          blocked={active || uncertain} onSubmit={submit}
+          onQuestionnaire={savedBrief ? () => setSavedBrief(null) : undefined} />
         {uncertain ? <Text style={st.muted}>Original request: {pending.current?.key}. Keep checking this receipt before starting another build.</Text> : null}
-        <Button label="Check original submission" tone="secondary" compact onPress={() => void check()} disabled={!!busy} testID="forge-build-check" />
+        <Button label="Check original submission" tone="secondary" compact onPress={() => void check()} disabled={!!busy || (protectEdits && !!pending.current && pending.current.projectId !== detail.project.project_id)} testID="forge-build-check" />
         <Text style={st.label}>Original build history</Text>
         {!detail.builds.length ? <Text style={st.muted}>No saved builds yet.</Text> : null}
         {detail.builds.map(record => <View style={st.history} key={record.job_id}>
@@ -306,8 +308,8 @@ export default function DurableForgePanel({ request }: { request: RunRequest }) 
         <View style={st.row}>
           {active ? <Button label="Request cancellation" tone="ghost" compact disabled={!!busy} onPress={() => void control('cancel')} testID="forge-build-cancel" /> : null}
           {job.resume_available ? <Button label="Resume exact prepared publication" tone="secondary" compact disabled={!!busy} onPress={() => void control('resume')} testID="forge-build-resume" /> : null}
-          <Button label="Use this saved brief for a new build" tone="ghost" compact disabled={!!busy || active}
-            onPress={() => { setSavedBrief(job.brief); setSourceAcknowledged(false); setNotice('Saved brief selected. Review its source scope before explicitly starting another build.'); }} testID="forge-brief-reuse" />
+          <Button label="Use this saved brief for a new build" tone="ghost" compact disabled={!!busy || active || protectEdits}
+            onPress={() => { setSavedBrief(job); setNotice('Saved brief selected. Review its source scope before explicitly starting another build.'); }} testID="forge-brief-reuse" />
           {job.status === 'completed' ? <Button label="Download original Godot ZIP" disabled={!!busy} busy={busy === 'download'}
             onPress={() => void download()} testID="forge-saved-download" /> : null}
         </View>

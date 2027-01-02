@@ -12,7 +12,7 @@ import { API_BASE as CANONICAL_API_BASE } from '../src/utils/apiBase';
  *
  * Tap a tile → drill into rows with search.
  */
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ActivityIndicator, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -63,23 +63,46 @@ export default function AgentCodexRoute() {
   const [query, setQuery] = useState('');
   const [totalRows, setTotalRows] = useState(0);
 
-  useEffect(() => {
-    (async () => {
+  const [collectionError, setCollectionError] = useState(false);
+  const [rowError, setRowError] = useState(false);
+  const collectionRequest = useRef<AbortController | null>(null);
+  const rowRequest = useRef<AbortController | null>(null);
+  const submittedQuery = useRef('');
+
+  const loadCollections = useCallback(async () => {
+    collectionRequest.current?.abort();
+    const request = new AbortController();
+    collectionRequest.current = request;
+    setLoading(true);
+    setCollectionError(false);
       try {
-        const r = await apiFetch(`${API_URL}/api/knowledge/collections`);
+        const r = await apiFetch(`${API_URL}/api/knowledge/collections`, { signal: request.signal });
+        if (!r.ok) throw new Error('Collection request failed');
         const d = await r.json();
+        if (request.signal.aborted) return;
+        if (!Array.isArray(d?.collections)) throw new Error('Invalid collections response');
         setColls(d.collections || []);
         setTotalRows(d.total_rows || 0);
       } catch (e) {
-        console.warn('codex.collections failed', e);
+        if (!request.signal.aborted) setCollectionError(true);
       } finally {
-        setLoading(false);
+        if (!request.signal.aborted) setLoading(false);
       }
-    })();
   }, []);
 
+  useEffect(() => {
+    void loadCollections();
+    return () => { collectionRequest.current?.abort(); rowRequest.current?.abort(); };
+  }, [loadCollections]);
+
   const openCollection = useCallback(async (slug: string, q = '') => {
+    rowRequest.current?.abort();
+    const request = new AbortController();
+    rowRequest.current = request;
+    submittedQuery.current = q;
     setActiveSlug(slug);
+    setRows([]);
+    setRowError(false);
     setDrillLoading(true);
     try {
       // Use generic /c/{slug} for extension collections,
@@ -107,22 +130,26 @@ export default function AgentCodexRoute() {
         };
         url = `${API_URL}${map[slug] || ''}?limit=30`;
       }
-      const r = await apiFetch(url);
+      const r = await apiFetch(url, { signal: request.signal });
+      if (!r.ok) throw new Error('Row request failed');
       const d = await r.json();
+      if (request.signal.aborted) return;
       const arr = d.rows || d.refs || d.patches || d.templates || d.diagnostics
                   || d.recipes || d.items || d.patterns || d.curves || d.engines
-                  || d.schemas || d.oracles || d.weights || d.languages || [];
-      setRows(arr);
+                  || d.schemas || d.oracles || d.weights || d.languages;
+      if (!Array.isArray(arr)) throw new Error('Invalid rows response');
+      const needle = q.trim().toLowerCase();
+      setRows(!EXT_SLUGS.has(slug) && needle
+        ? arr.filter(row => JSON.stringify(row).toLowerCase().includes(needle)) : arr);
     } catch (e) {
-      console.warn('codex.drill failed', e);
-      setRows([]);
+      if (!request.signal.aborted) setRowError(true);
     } finally {
-      setDrillLoading(false);
+      if (!request.signal.aborted) setDrillLoading(false);
     }
   }, []);
 
   const close = () => {
-    if (activeSlug) { setActiveSlug(null); setRows([]); setQuery(''); }
+    if (activeSlug) { rowRequest.current?.abort(); setActiveSlug(null); setRows([]); setQuery(''); setRowError(false); }
     else router.back();
   };
 
@@ -149,16 +176,19 @@ export default function AgentCodexRoute() {
             value={query}
             onChangeText={setQuery}
             onSubmitEditing={() => openCollection(activeSlug, query)}
-            placeholder="Filter rows…"
+            placeholder={EXT_SLUGS.has(activeSlug) ? 'Filter rows…' : 'Filter first 30 rows…'}
             placeholderTextColor={T.muted}
             style={s.searchInput}
             returnKeyType="search"
           />
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Search rows" onPress={() => openCollection(activeSlug, query)}><Text style={s.tileCount}>Search</Text></TouchableOpacity>
         </View>
       )}
 
       {loading ? (
         <ActivityIndicator accessibilityLabel="Loading" color={T.accent} style={{ marginTop: 80 }} />
+      ) : collectionError ? (
+        <View style={s.rowCard}><Text accessibilityRole="alert" style={s.rowTitle}>Could not load collections. Check the local service.</Text><TouchableOpacity accessibilityRole="button" onPress={loadCollections}><Text style={s.tileCount}>Retry collections</Text></TouchableOpacity></View>
       ) : !activeSlug ? (
         <FlatList
           data={colls}
@@ -178,6 +208,8 @@ export default function AgentCodexRoute() {
         />
       ) : drillLoading ? (
         <ActivityIndicator accessibilityLabel="Loading" color={T.accent} style={{ marginTop: 60 }} />
+      ) : rowError ? (
+        <View style={s.rowCard}><Text accessibilityRole="alert" style={s.rowTitle}>Could not load rows. Check the local service.</Text><TouchableOpacity accessibilityRole="button" onPress={() => openCollection(activeSlug, submittedQuery.current)}><Text style={s.tileCount}>Retry rows</Text></TouchableOpacity></View>
       ) : (
         <ScrollView contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 60 }}>
           {rows.length === 0 ? (

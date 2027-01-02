@@ -6,7 +6,7 @@ import unittest
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 DOCKER=ROOT/"backend"/"Dockerfile"
-PIN="python:3.14-alpine@sha256:f6a589d43c42b9e7f7dc67a12d37132491f362859a5d750607710cc56da3bc72"
+PIN="python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
 
 class BackendDockerPythonPin(unittest.TestCase):
     def test_all_backend_stages_use_same_supported_pinned_abi(self):

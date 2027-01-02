@@ -61,10 +61,453 @@ roguelike RPG) have targeted tests. CI coverage is being restored separately
 by #4109 and extended by #4114; a local build must not be called fully
 verified until the relevant tests and Godot smoke pass.
 
-Still data, not a finished commercial game: sprites, meshes, audio, full
-input-driven play, multiplayer, and a driving simulation. The compiler is
-deterministic; it does not call a model provider.
+## Play and inspect a Forge export
 
+In Studio, sign in, open the project notes and select **Mechanic lab**. Pick a
+rule, run a preview and use **Compare changes** to test another input. **Draft
+note** copies both results into an editable note. Save it to keep the comparison.
+Editors and admins can select **Build a game**, choose a game style and press
+**Build Godot project**. Use **Save ZIP** to download the project. When two
+previews are visible the build uses comparison B. Your notes stay unchanged.
+
+The game includes a field challenge based on the selected calculation. Press
+H, then J, read the clue and press 1, 2 or 3. A correct answer awards 250
+points once per run. The underlying combat, movement and level rules belong
+to the chosen game style. Playtest the exported project before sharing it.
+
+In Dragon, reviewed references can flag shared documents, repeated quotations
+and years mentioned only in a note. Check the cited passage before reusing a
+claim. These hints confer no permission to train or publish.
+
+Export **Godot source** from Forge. Extract the ZIP into its own folder,
+import `project.godot` in Godot 4 and press F5. Open the field guide with H.
+While paused, C uses supplies after damage and V trades vitality for a bonus
+on victory. Press N to toggle sound, M to reduce flashes and R to restart.
+Read `PLAY.md` in each project for the goal and genre controls.
+
+| Game | First move |
+| --- | --- |
+| Platformer | Move with A or D and jump with Space. Collect the crystals before reaching the landmark. |
+| Puzzle | Move onto a pad with the arrow keys and press Space to enter the sequence. |
+| Top-down shooter | Move with WASD, aim with the mouse and fire with a click. Q vents heat. |
+| Roguelike | Approach a sentinel, strike with Space and dash with Shift. Collect the relic before leaving. |
+
+These commands run in the Python checkout or installed Python package.
+Replace the ZIP names with your own exports.
+
+```sh
+python -m skeleton app inspect-build current.zip --contracts --against previous.zip
+python -m skeleton app inspect-build current.zip --check-layers --json
+python -m skeleton games --help
+python -m skeleton games world --show-map
+python -m skeleton app ai-diagnostics --suite all --json
+```
+
+The inspector reads the archive as data. It checks the source manifest, lists
+changed files and can replay the selected expedition rules against the installed
+profiles. A failed check names the affected property. Compare with the builder
+version used for that export. The optional layer tests check local validator
+behavior under invalid inputs and recovery. They do not run the game or
+approve a release. The diagnostics use bounded local examples and never
+activate inference or approve a reviewer.
+
+### Open the game builder
+
+On Windows, open **Skeleton Game Builder** from the Start menu. From a
+Python installation run `python -m skeleton app creator`. Choose a game,
+set the controls, review the preview and play or save a new ZIP. The desktop
+uses your local browser for play. No account or running model is required.
+
+- **Jeeves Expedition** has 108 combinations of era, starting kit, map size
+  and difficulty. Select a contract for extra goals. Try a speedrun, avoid
+  damage, pursue salvage, collect signal shards or take on sentinels.
+  Seeded contracts mix objectives. Each preview replays a winning route.
+  Save a run in the browser or press F2 in Godot 4. Resume with the run
+  JSON in either player (F3 in Godot) or use **Open design** in Creator.
+  Creator regenerates the expedition and replays the moves before export.
+  Changing a setting starts a new run.
+- **Dragon Original** builds a platformer, action game or exploration map.
+  Select **Level editor** under **Open**. Paint tiles, play the result
+  and choose **Export Map**. Use **Edited map** in the desktop app to
+  reopen that JSON file with the same base settings. Preview it again
+  before saving. The ZIP includes a browser game and `godot/project.godot`.
+- **Studio Story** opens the story, walkable world or rehearsal directly.
+  Enable the route challenge for eight routes and their guide. Select the
+  maze for a separate collectible game.
+- **Mechanic Lab** offers 7,248 variants across 144 families. Choose a
+  family, adjust the inputs and preview the results alongside the defaults.
+  **Try challenge** plays the field question in your browser. To play the
+  full platformer, puzzle, shooter or roguelike, extract the saved ZIP,
+  import `project.godot` into Godot 4 and press F5. Press H and then J
+  to open the challenge in the game.
+- **Sprites** animates a scout, sprout, owl or beetle. Pick a kit, palette,
+  frame rate, scale and padding. Play Lantern Trail, step through frames,
+  inspect hitboxes or save a PNG. The project includes two palettes,
+  animation resources, source pixels and an independently checked art ZIP.
+- **3D props** builds six shapes in five arrangements. Set pigment, material,
+  size, bounce and round segments. Rotate the model, toggle wireframe and
+  save a GLB. Rounded props include lower-detail models. Try the physics
+  scene in Godot 4.
+- **Frontier** pairs 50 quest templates with 50 terrain generators. Choose
+  chart size, fuel budget, palette and seed. Collect the gold signal and
+  reach the gate. Press H for a route, U to undo and R to retry. The project
+  includes a six-chapter campaign and 12 verified route segments.
+- **Delve** builds a dungeon with numbered keys, locked doors, treasure
+  and encounters. Pick a room layout, map size, terrain, difficulty, door
+  count, treasure budget, palette and seed. Reach the warden before the
+  torch runs out. H shows the solution, U undoes a turn, M changes zoom,
+  P replays your moves and R starts over. The ZIP includes the Forge plan,
+  route, tile checks, loot records and both players.
+- **Quest** builds a four, six or eight chapter adventure in Lanternwake.
+  Choose a homeland, crew role, cargo, fuel budget and target ending.
+  Your choices change trust, fuel and the fate of the city. Edit the
+  writing in the browser and export the revised HTML. The Godot project
+  keeps the original script.
+- **Arcade** builds three, five or seven Dragon stages. Combine action,
+  exploration and platforming or choose one style. Set a linear, forked or
+  open route, then pick a kit, theme and encounter counts. Use the browser
+  editor to export individual maps. **Plan route** lets you pick the order
+  of first clears and see XP, levels and skill points before you play.
+  **Follow route** guides Next stage without awarding any clears. **Save plan**
+  downloads a separate itinerary. **Load plan** checks that the campaign
+  and maps match, skips stages you have since cleared and previews the
+  remaining order. Choose **Follow route** to apply it. Keep your progress
+  file separately. The ZIP includes a progression review.
+  Grid paths show connectivity only. Test jumps and combat during play.
+  Godot progress lasts for the session.
+- **Sky** builds a Sky Atlas archipelago. Choose five to nine islands,
+  chart aids, terrain detail, foliage, shadows and a Godot control profile.
+  Pick a promise and steer by compass in the browser to find three endings.
+  Explore freely in the separate Godot 4 project. The ZIP includes the
+  session histories and replay checks. These leave device approval open.
+- **Tides** builds a sailing course. Choose a coastline, light, wind,
+  boat, course length, difficulty, sail color and seed. Steer between
+  the markers and rescue the crew in your browser or Godot 4.
+
+To edit a Frontier campaign, set a character on **Sprites**, then select
+**Frontier → Preview remix editor**. Review and accept the combination.
+**Open locally** starts the editor. **Save editor** makes an offline HTML
+copy with the selected campaign, character and two costumes. Paint a chart,
+move the beacon, set fuel, change the mission and try the result. The editor
+checks for a walkable route through the beacon and gate on every chart.
+Reachable treasure can still require more fuel than a direct crossing.
+Keep the editor HTML and its **Save remix** JSON together. Reopen that JSON
+in the same editor to keep working. Export the playable HTML or the combined
+Godot and web ZIP from inside the editor.
+
+For any tab, choose **Save design** to keep your settings in a new JSON
+file. **Open design** also accepts Game Room mechanic inputs and unchanged
+workshop or native Expedition ZIPs. The builder reads the settings and
+rebuilds the ZIP locally before using it. It never executes imported code.
+If a different builder version produces different bytes, open the extracted
+`design.json` instead. Preview and accept again. Keep edited Dragon maps
+separately and clear **Edited map** to save the base template.
+
+Use **Build collection** to combine up to 32 distinct designs, expedition
+runs, unchanged workshop ZIPs, project lists or editable bundles. Check
+the rebuilt projects, then approve the plan. Choose **Save as** to export.
+
+- **Playable HTML** opens the Game Room offline. Pin favorites, select
+  **Collections** and reorder them. **Save collection HTML** keeps a smaller
+  playable library. **Save project list** brings the pinned designs back
+  to the desktop in that order, including their starting expedition runs.
+- **Project list** saves a small JSON file for **Build collection**. It
+  keeps the original settings. Save in-game edits and new moves separately.
+- **Editable ZIP** includes the library, a project list, numbered inputs
+  and the original project ZIPs. Extract and open `index.html` to play.
+  To edit one design use **Open design** on a file in `inputs/`. To
+  rebuild everything, select the bundle ZIP with **Build collection**.
+
+To check pacing in Game Room, open **Playtest timer** above the game.
+Choose a target, time the same task each run and select **Finish run** at
+the goal. **Undo last** removes a mistaken finish. Each project activity
+keeps its own 256-run history in this tab. Hiding the page or switching
+activities cancels a live timer. Refreshing clears all times.
+
+Use **Save times**, then **Playtests** in Game Creator to open the JSON.
+The report shows the median, missed targets and, from four runs, an estimate
+for the next run. After twelve runs it uses previous prediction errors
+to estimate a range. Practice, different players and abandoned attempts
+can bias these estimates. Times are self-reported. The report cannot
+verify who played or certify completion. Playtest data stays out of shared
+collections. The console reads the same file with
+`python -m skeleton app playtest-times times.json --trusted-local-operator --json`.
+
+Bundles are unsigned. The reader checks the file inventory and hashes,
+then rebuilds from the inputs with the installed tools. No imported
+HTML or script runs in the builder. Review the new result before saving.
+
+To test a crafting recipe before adding it to a game, try the offline economy lab.
+
+```sh
+python -m skeleton app economy-lab --quantity 5 --ore 100 --coal 40 --tick 100 --price 50
+```
+
+Each ingot costs three ore and one coal before waste. Vary
+`--waste-bps` (1000 means 10 percent), stock, time and unit price to see
+which constraint prevents a trade. Try `--price 80` to see how a refused
+sale affects the seller's inventory. Use `--json` for automated checks.
+Exit code 0 indicates a sale, 1 a blocked scenario and 2 invalid settings.
+Each run uses a fresh local economy.
+
+Signal Deep keeps a timeline in the browser and Godot. Undo across rooms
+with U, redo with Y or revisit a room you reached. Moving in a new
+direction replaces the later path. Save a run to keep the selected moves.
+
+Switching tabs preserves your settings until you close the window. A change
+to the design clears your acceptance. The **Open** menu selects an activity
+from the same reviewed ZIP without changing the design.
+
+The Windows console also accepts the following creator commands. Replace
+`python -m skeleton app` with the path to `SkeletonOffline.exe` in the install
+folder. Choose a writable output folder outside Program Files.
+
+```sh
+python -m skeleton app creator --check
+python -m skeleton app workshop sprite --list
+python -m skeleton app workshop sprite --trusted-local-operator --set actor=owl --set gear=wings --json
+python -m skeleton app workshop mesh --trusted-local-operator --set layout=ring --out ring.zip
+python -m skeleton app workshop frontier --trusted-local-operator --set seed=84 --out reef.zip
+python -m skeleton app workshop frontier --trusted-local-operator --editor --out reef-editor.html
+python -m skeleton app workshop delve --trusted-local-operator --set layout=graph --set terrain=atoll --out atoll.zip
+python -m skeleton app workshop quest --trusted-local-operator --set length=saga --out journey.zip
+python -m skeleton app workshop arcade --trusted-local-operator --set chapters=7 --out relay.zip
+python -m skeleton app workshop sky --trusted-local-operator --set navigation=guided --out atlas.zip
+python -m skeleton app workshop tides --trusted-local-operator --set coast=atoll --out regatta.zip
+python -m skeleton app collection journey.zip relay.zip regatta.zip --trusted-local-operator --json
+python -m skeleton app expedition --resume run.json --godot --out continued.zip
+python -m skeleton app expedition --resume run.json --at-room 2 --save-run branch.json
+python -m skeleton app expedition --contract seeded --seed 84 --rooms 5 --era crystal --kit runner --out lighthouse.zip
+python -m skeleton app dragon-game --trusted-local-operator --original --genre exploration --rooms 6 --json
+python -m skeleton app godot-check --cases
+```
+
+To save a collection, repeat the preview with `--accept-plan DIGEST --out
+library.html` using the returned `plan_sha256` and the same project order.
+Use `library.zip` for an editable bundle or `library.json` for its inputs.
+An optional `--title "My collection"` must match across preview and export.
+For Expedition, add `--godot` to include the native player, design and run
+with the browser game. A resumed run supplies its own settings.
+
+Use `frontier --editor --hero owl.json` with a saved Sprites design or
+replace the JSON path with an unchanged sprite project ZIP. Omit `--hero`
+for the default character. An editor preview reports `editor_sha256` and
+accepts `--accept-sha256` when saving its HTML file.
+
+For a workshop preview omit `--out`. To export exactly what you reviewed,
+repeat the command with `--accept-sha256 DIGEST --out project.zip`, replacing
+DIGEST with the displayed archive SHA-256. Use `--design` with a saved design
+or workshop ZIP and repeat `--set NAME=VALUE` for distinct overrides. Extract
+a saved project and open `index.html` locally or import `project.godot` in
+Godot 4 and press F5.
+
+Review the Dragon preview, then repeat the same command with
+`--accept-plan DIGEST --out island.zip`, replacing DIGEST with the displayed
+`plan_digest`. To tune a build, include `--feedback playtest.json` in both
+preview and export. For a reviewed local library use `--database LIBRARY
+--owner OWNER --query QUERY` in place of `--original`. The operator checks the
+review evidence again before saving. To inspect your own Godot project,
+use `godot-check --trusted-local-operator PATH --json`. This runs static
+checks only. Engine testing and release approval are separate steps.
+
+### Build locally without a server
+
+Use a new output filename in an existing writable folder. The exporter publishes
+the complete ZIP with a no-replace rename on Windows or a hard link on Unix.
+
+```sh
+python -m skeleton app mechanic-game combat --list
+python -m skeleton app mechanic-game combat --variant 2 --set attack=40 --genre puzzle --out tides.zip
+python -m skeleton app inspect-build tides.zip --contracts --json
+python -m skeleton app story --list
+python -m skeleton app story studio_investigative_journalism_copper_mesa --campaign --maze --trusted-local-operator --out ledger.zip
+```
+
+Omit `--out` on a mechanic to preview it. Save that preview with `--json`
+and pass it on stdin to `mechanic-game --sample --out second.zip` to rebuild
+from its inputs. Jeeves recalculates the answer from installed rules.
+The inspector checks the challenge, answer, reward, runtime and design identity.
+
+For an offline story, extract the ZIP and open `index.html` in your browser.
+The campaign option creates a separate version with eight choice routes and
+a route guide. The original story remains available. The maze is optional.
+Use `--trusted-local-operator` only for local actions you intend to authorize.
+
+Choose **Rehearse the scenes** in the exported story to see the cast and
+adjust the reading time, earliest start and actor break. The editor keeps
+the quest order intact. It saves a timing JSON file and shows the exact
+PowerShell command to check it against the installed story. On older
+three-act projects, the guide or witness leads the first and last scenes.
+The opposing character leads the middle one. These assignments leave the
+original story and existing saves unchanged.
+
+### Preview a world graph and its scene schedule
+
+These commands print JSON without writing files. The Windows console
+accepts the same arguments after `SkeletonOffline.exe` in place of
+`python -m skeleton app`.
+
+```sh
+python -m skeleton app world-tools --trusted-local-operator --catalog
+python -m skeleton app world-tools --trusted-local-operator --example studio_arena_fighting_glacial_fjord
+python -m skeleton app scene-schedule --trusted-local-operator --project studio_arena_fighting_glacial_fjord --example
+```
+
+Review the example first. Run `world-tools` with its `graph` JSON as
+`--graph` and its `catalog_digest` as `--expected-catalog`. For a rehearsal,
+pass the example's `source_digest` and `session_digest` as `--expected-source`
+and `--expected-session` and pipe the edited timing JSON to `--schedule -`.
+The result includes the timeline in seconds when using the story editor.
+Publishing and restoring private receipts through these commands requires
+a POSIX filesystem with directory descriptor support. Use a fresh private
+directory for each publication.
+
+Run `python -m skeleton app workspace --help` to manage projects and reviewed
+edits, `quest-director --help` to author quests, or `dragon-almanac --help`
+to work with owner-scoped evidence. The existing model operators are available
+under `jeeves-desktop`, `jeeves-native` and `laptop-runtime`. Their regular
+model and state requirements still apply.
+
+### Edit and replay game systems
+
+```sh
+python -m skeleton app editor list
+python -m skeleton app editor template --editor sports
+python -m skeleton app editor play --editor parkour --actions moves.json
+python -m skeleton app editor upgrade --document previous.json
+```
+
+For the parkour example, put `["run"]` in `moves.json`. All 43 editors
+support bounded local simulations. Maze and RPG use their reference layouts.
+For a previous five-setting document from sports, parkour, procedural world,
+voxel, ecosystem, NPC society or dialogue, review the proposed defaults.
+Repeat with `--accept-defaults` to print the replacement document. Save it
+under a new name and review dependent scenes and saves against its new checksum.
+The command leaves your original project untouched.
+
+### Trace source files and mirrors
+
+From a Git checkout, run the following command after committing your changes.
+The trace reads the committed tree and writes to `.machine/tracked-inventory`.
+Use `--output` to choose another folder.
+
+```sh
+python -m skeleton app paths --require-trace skeleton/forge/mechanic_game.py --require-mirror skeleton/ai/forge/mechanic_game.py --explain skeleton/ai/forge/mechanic_game.py
+```
+
+`routes.json` shows the direct caller chain separately from the mapped source
+chain. The mirror check requires a current Git file or tree pin, matching
+content and mode, and a complete static route to the original. Use
+`--require-implementation PATH` when either a direct route or this mirror
+check is sufficient. Use `--require-facade PATH` for a declared compatibility
+wrapper. It checks the source pin and a top-level import of the linked owner.
+The wrapper still needs separate behavioral testing.
+
+Add `--review-gaps` to write `review.jsonl`. Each row carries a Git blob ID.
+Follow a mirror's `source` to the original. For unresolved originals, start
+with `kind=root` and follow `dependencies` or inspect a whole `component`.
+A cycle may have no root. An isolated file can still depend on linked code.
+This second graph never supplies evidence for the strict checks. The trace
+records declarations and imports. Confirm execution with a real workflow.
+
+To follow an entire integration review across revisions, keep the original
+inventory in a separate trusted folder. Run this in the new checkout.
+
+```sh
+python -m skeleton app paths --review-against ../previous-inventory --output ../current-inventory --require-integrated
+```
+
+Read `launch-review.jsonl` alongside `review.jsonl`. Each old path and each
+new gap appears once. A path that vanished or changed role stays blocked.
+The group column assigns shared dependencies to one nearest starting point
+and includes exact pinned copies. For cycles the starting point is the first
+path in lexical order. The original graph preserves other callers.
+Python test and tool references are pointers for validation only. The command
+checks the old review against its manifest digest but cannot authenticate
+a manifest from an unknown source. Exit 2 leaves the report available when
+gaps or trace issues remain. A clean trace alone cannot authorize a launch.
+
+When maintaining a declared mirror, stage the reviewed source and copy first.
+Run `python scripts/reconcile_ai_tree_source_pins.py --check --all-mappings`
+to compare the index against all declared Git objects. After reviewing any
+drift, use `--write --all-mappings` to refresh pins and review the manifest
+diff before staging it. Refreshing a pin cannot fix a divergent copy.
+
+### Use the local studio and inspection commands
+
+Run `python -m skeleton app studio-tools --list` for game authoring, Dragon
+lessons, captions, accessibility labels, story checkpoints and campaign
+checks. Use `local-audit --list` for the Jeeves and inference diagnostics.
+Use the tool name and `--help` to see individual requirements. Acknowledge
+local control before the name to run the tool. Its own permission flags,
+source checks and review steps still apply.
+
+```sh
+python -m skeleton app studio-tools captions --help
+python -m skeleton app studio-tools --trusted-local-operator consoles summary
+python -m skeleton app local-audit --trusted-local-operator events --input capture.jsonl
+python -m skeleton app local-audit --trusted-local-operator laptop --catalog
+python -m skeleton app local-audit --trusted-local-operator trust selftest
+python -m skeleton app resource-check --sample-recovery --json
+```
+
+The console catalog describes declared profiles. It never downloads firmware or starts a core.
+The events command checks a local JSONL capture with one v1 envelope per line.
+It reports recovery signals and channel counts without printing payloads.
+A filtered capture cannot establish that all events arrived.
+
+The resource report samples local pressure and estimates background capacity.
+Missing readings remain unknown. The report never changes worker limits.
+
+### Check Jeeves before starting a model
+
+In a Python installation run `python -m skeleton app model-lab guards` for
+the request policy scenarios. Use `genesis` for policy vectors, `candidate`
+or `supervised` for training inventories, and `qualification` for the benchmark
+inventory. None of those defaults starts inference or trains weights. For
+example, `python -m skeleton app model-lab qualification --help` explains the
+native measurement inputs. Put `--trusted-local-operator` before the owner
+for operator actions. Measurement requires a checkpoint and tokenizer pin.
+Training requires separate candidate approval. A passing policy check gives
+no model or reviewer release approval.
+
+Use `python -m skeleton app ai-diagnostics --suite payloads` to check the
+200 numbered handlers for the shared input validator, local tool responses
+and desktop message limits without starting a worker.
+
+Run `python -m skeleton app ai-diagnostics --suite preflight` to check 364
+laptop scenarios and 240 trust rules and examples. It also verifies the
+contents and limits of the 480-case native benchmark. Those 480 cases still
+require a real model run. A zero exit status covers the requested local
+checks only. Add `--require-qualified` to list the independent evidence
+requirements and exit with status 3 while qualification remains unverified.
+This read-only command cannot certify a release.
+
+To check a proposed CPU configuration, save this example as `profile.json`.
+
+```json
+{
+  "n_ctx": 2048,
+  "max_new_tokens": 256,
+  "threads": 2,
+  "gpu_layers": 0,
+  "capacity_slots": 1,
+  "capacity_budget_bytes": 2147483648,
+  "inference_ms": 90000
+}
+```
+
+In Linux or WSL2, replace the example path with your existing state folder.
+
+```sh
+python -m skeleton app ai-diagnostics --check-profile --state-dir /absolute/state/folder --json < profile.json
+```
+
+With `--state-dir`, the report checks CPU affinity and quota, available
+memory after the proposed budget and system reserve, and free disk space.
+Omit it to validate the seven profile fields alone. These checks leave
+settings unchanged. Model fit, GPU capacity and actual performance still
+require separate verification.
 
 ## First install
 

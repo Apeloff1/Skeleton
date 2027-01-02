@@ -88,6 +88,9 @@ def cycle(org=None, *, neo=None, force: bool = False, cue: str = "",
     n = nrem(org, neo=neo)
     r = rem(org, neo=neo, cue=cue)
     org.last_dream_step = int(org.steps or 0)
+    if org.persist_on:
+        from skeleton.organism.shelf import save
+        save(org, root=org.root)
     return {
         "kind": "sleep",
         "ran": 1,

@@ -1,14 +1,14 @@
-"""
-Operational status aggregator. Single call for full health.
-"""
-from .full_stack import get_stack
+"""Inspect compatibility components without opening a stack, cache or session."""
+from .gap_filler import GapFiller
+from .health_monitor import HealthMonitor
 from .ops_index import OPS
 
+
 def status() -> dict:
-    stack = get_stack()
+    health = HealthMonitor().check()
     return {
         "ops_components": len(OPS),
-        "health": stack.health.check(),
-        "seams": stack.gaps.list().__len__(),
-        "operational": True
+        "health": health,
+        "seams": len(GapFiller().list()),
+        "operational": health["healthy"],
     }

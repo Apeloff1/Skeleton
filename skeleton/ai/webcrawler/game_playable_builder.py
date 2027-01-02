@@ -261,8 +261,10 @@ function restart(){
   state.enemies=scene.entities.filter(e=>e.type==="enemy")
     .map(e=>({...e,x:e.x+4,y:e.y+6,w:24,h:26,
                home:e.x+4,direction:1,active:true}));
-  state.goal=scene.entities.find(e=>e.type==="goal");
-  state.hazards=scene.entities.filter(e=>e.type==="hazard");
+  // Static scene entities use width/height. The collision loop expects w/h.
+  const tileBox=e=>({...e,w:e.width,h:e.height});
+  state.goal=tileBox(scene.entities.find(e=>e.type==="goal"));
+  state.hazards=scene.entities.filter(e=>e.type==="hazard").map(tileBox);
   state.score=0;state.lives=scene.physics.max_lives|0;
   state.attackCooldown=0;
   state.won=false;state.paused=false;
@@ -277,6 +279,7 @@ function loseLife(){
   p.vx=0;p.vy=0;p.invincible=1.5;
 }
 function updateGameState(){
+  if(state.won||!state.player.alive)return;
   if(state.player.alive&&state.player.invincible<=0){
     for(const hazard of state.hazards){
       if(intersects(state.player,hazard)){loseLife();break}
@@ -358,7 +361,9 @@ function draw(){
   ctx.fillStyle="#e8f4ff";ctx.font="bold 18px system-ui";
   ctx.fillText("Score: "+state.score+"    Lives: "+state.lives,20,32);
   ctx.font="14px system-ui";
-  ctx.fillText("A/D: move   Space: jump   Shift: dash   J: attack   P: pause   R: restart",20,54);
+  const motion=scene.genre==="exploration"?"WASD: move":"A/D: move   Space: jump";
+  const burst=scene.mechanics.includes("dash")?"   Shift: dash":"";
+  ctx.fillText(motion+burst+"   J: attack   P: pause   R: restart",20,54);
   if(scene.genre==="puzzle"){
     const remaining=state.pickups.filter(i=>i.active).length;
     ctx.fillText("Puzzle: collect all tokens to unlock the goal ("+remaining+" left)",20,76);
@@ -401,6 +406,12 @@ def build_playable_web_game(blueprint: GameBlueprint) -> CompiledGame:
     runtime=r"""
 const canvas=document.getElementById("game"),ctx=canvas.getContext("2d");
 const state={paused:false,won:false};
+for(const button of document.querySelectorAll("[data-button]")){
+  const key=button.dataset.button;
+  if(key==="dash")button.hidden=!scene.mechanics.includes("dash");
+  if(key==="jump")button.hidden=scene.genre==="exploration";
+  if(key==="up"||key==="down")button.hidden=scene.genre!=="exploration";
+}
 const camera={x:0,y:0};
 restart();
 let accumulator=0,last=0;

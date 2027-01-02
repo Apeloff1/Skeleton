@@ -90,3 +90,44 @@ authority boundary or enabling remote path writes.
 Project validation is covered by
 skeleton/testing/test_game_creator_cli.py and intentionally does not
 require a model checkpoint or installed Godot binary.
+
+## Offline Game Creator labs
+
+Open **Game Creator**, confirm that you have permission to build locally, and select **Labs**. Experiments leave your open design unchanged. You can also use the bundled console. In a source checkout, replace `SkeletonOffline` with `python -m skeleton app`.
+
+| Lab | Try this | What to check |
+| --- | --- | --- |
+| Salvage run | Use seed 9 and keep the starting settings. Then raise guard speed. | Compare three escape routes. Save the HTML replay to inspect the chase and download the individual runs offline. |
+| Crafting and trade | Set the tick to 10, then 100. Lower the price to 40. | Check the completion time, materials, tax, break-even price and any refused trade. Each experiment starts with fresh accounts. |
+| Sky Atlas voyage | Use seed 84 and seven islands. Choose preview, QA or review. | Check the route and blocked scenarios. The review lists outstanding release checks. |
+| Jeeves project check | Choose a Signal Deep design, saved run or ZIP. | Rebuild the game and check the proposed solution. Examine each outstanding finding before making changes. |
+| Compare playtests | Save two Game Room timer exports for one activity. Choose the earlier file first. | Both sessions use the later deadline. When the second file starts with the entire first session, only the appended runs count as new. Identical or reversed snapshots are refused. |
+
+### Play a saved voyage
+
+Choose a new folder name in a private local directory. Starting a voyage creates the folder. The numbered menu saves each accepted move. Press **Q** to leave and use the same play command to return. Project data stays on this machine.
+
+~~~text
+SkeletonOffline frontier-voyage start voyage --trusted-local-operator
+SkeletonOffline frontier-voyage play voyage --trusted-local-operator
+SkeletonOffline frontier-voyage resume voyage --trusted-local-operator
+SkeletonOffline frontier-voyage export voyage Map --trusted-local-operator
+~~~
+
+Import `voyage/Map/project.godot` in Godot 4. The export contains the playable route map. Your journal, dialogue and story progress stay in the save folder. Use a new folder name for a second export. To recover after a stale turn, resume the voyage and check its current generation before retrying.
+
+### Compare and review
+
+~~~text
+SkeletonOffline encounter-lab --seed 9 --guards 3 --route north --json
+SkeletonOffline economy-lab --quantity 5 --price 50 --tick 100
+SkeletonOffline playtest-times later.json --baseline earlier.json --trusted-local-operator
+SkeletonOffline quality-lab --trusted-local-operator --json
+SkeletonOffline quality-lab Signal-Deep.zip --trusted-local-operator --require-clean
+~~~
+
+Timer limits show the shortest observed time covering each fraction of recorded completions. They exclude abandoned runs. Changes can reflect practice, overlapping sessions or different players. The timer cannot establish the cause.
+
+The default quality review covers 13 checks. Use `--suite` to select deep, frontier, complete, advanced or expanded. Higher levels require additional local observations in `--evidence` tied to the exact source SHA-256 in the report. The expanded review covers 84 checks. Dragon challenges run only after all selected checks pass. Local observations remain unverified. No command here can sign a review, promote a model or authorize production release.
+
+The quality command normally exits successfully when it produces a report. With `--require-clean`, exit 1 means findings remain. An invalid project or evidence file returns 2. Resolve missing evidence and rerun the same check. Removing an observation cannot grant approval.
